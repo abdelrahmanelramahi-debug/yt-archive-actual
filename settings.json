@@ -605,5 +605,6 @@
   "tag_workers": 12,
   "retag_old": false,
   "tag_mode": "auto",
-  "auto_nest": true
+  "auto_nest": true,
+  "live_data_gb": 5.455
 }
