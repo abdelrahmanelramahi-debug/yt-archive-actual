@@ -6667,6 +6667,7 @@ def _gh_api(method, url, token, data=None, content_type=None, length=None):
 
 
 GH_PART_MAX = 1_900_000_000  # GitHub refuses release files of 2 GiB or more: bigger archives go up in parts
+STORAGE_HEADROOM = 0.10  # keep this share of the server's storage free (its answer cache, file system overhead)
 
 
 class _ProgressReader:
@@ -6783,6 +6784,47 @@ class _ParallelGzip:
             self.f.close()
 
 
+def _storage_ok(settings, data_bytes):
+    """Will the unpacked data fit on the website server's storage (its Railway volume)? If it doesn't,
+    the server can't unpack it and stops answering, as on 2026-10-31. The storage size is asked for
+    once and kept in settings.json (server_storage_gb). Without it, data no bigger than what is live
+    now (live_data_gb, recorded at each publish) is known to fit; anything bigger needs the size."""
+    need = data_bytes / 1e9  # GB, the unit Railway shows
+    live = float(settings.get("live_data_gb") or 0)
+    vol = float(settings.get("server_storage_gb") or 0)
+    say(f"  Unpacked on the website's server it takes {need:.2f} GB.")
+    while True:
+        if vol:
+            room = vol * (1 - STORAGE_HEADROOM)
+            if need <= room:
+                ok(f"Fits on the server's storage: {need:.2f} of {vol:g} GB (keeping {STORAGE_HEADROOM:.0%} free).")
+                return True
+            err(f"Too big for the server's storage: it needs {need:.2f} GB, but only {room:.2f} of its "
+                f"{vol:g} GB can be used.")
+            say("  Grow the storage on Railway first: open your project, click the volume under the server,")
+            say("  and make it bigger. Or publish fewer channels.")
+        elif live and need <= live:
+            ok(f"No bigger than the data already live ({live:.2f} GB), so it fits.")
+            return True
+        else:
+            warn("This is bigger than the data live now, and I don't know how big the server's storage is.")
+            say("  To find it: on railway.com open your project and click the volume under the server.")
+        if os.getenv("AUTO_YES") == "1" or not sys.stdin.isatty():
+            warn("Not publishing." if vol else "Not publishing: I can't ask for the storage size in an unattended run.")
+            return False
+        a = input("  Type the storage size in GB (e.g. 10), or press Enter to stop: ").strip().lower()
+        if not a:
+            return False
+        try:
+            v = float(a.replace("gb", "").strip())
+        except ValueError:
+            continue
+        if v > 0:
+            vol = v
+            settings["server_storage_gb"] = v
+            save_settings(settings)
+
+
 def publish_data(settings):
     """Package the search data and put it live on the website in one go.
 
@@ -6830,6 +6872,7 @@ def publish_data(settings):
         if QUOTE_DB.exists():  # which moments recite a verse / hadith, and those texts
             tar.add(QUOTE_DB, arcname="library/quotes.db")
         tar.close()  # writes the tar end-of-archive blocks into the gzip stream
+        data_bytes = sum(m.size for m in tar.members if m.isfile())  # what the server unpacks
     finally:
         gz.close()
     if not added:
@@ -6844,6 +6887,9 @@ def publish_data(settings):
     ok(f"Built {out.name}: {added} channel(s), {size_mb:,.0f} MB in {fmt_duration(time.time() - t0)}")
     if missing:
         warn(f"Skipped (no search index yet): {', '.join(missing)}")
+    if not _storage_ok(settings, data_bytes):
+        warn(f"Nothing was uploaded, so the website keeps its current data. (Built file: {out})")
+        return
 
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
@@ -6868,6 +6914,8 @@ def publish_data(settings):
         warn(f"The archive is built at {out} - you can still upload it by hand:")
         warn(f"  {GH_RELEASE_URL}")
         return
+    settings["live_data_gb"] = -(-data_bytes // 1_000_000) / 1000  # this size is live now (rounded up)
+    save_settings(settings)  # the push below commits it with settings.json
     try:
         _git_push_settings()
         ok("Pushed - Railway is redeploying the brain.")
