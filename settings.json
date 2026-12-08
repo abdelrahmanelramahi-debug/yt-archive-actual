@@ -627,6 +627,22 @@
       "title_include": [],
       "title_exclude": [],
       "search": "semantic"
+    },
+    {
+      "handle": "@Dr.AymanSwaid",
+      "slug": "DrAymanSwaid",
+      "name": "د. أيمن سويد Dr. Ayman Swaid",
+      "language": "ar",
+      "videos": true,
+      "lives": true,
+      "shorts": false,
+      "max_videos": 0,
+      "full_refresh": false,
+      "min_minutes": 7,
+      "playlist": null,
+      "title_include": [],
+      "title_exclude": [],
+      "search": "keyword"
     }
   ],
   "answer_language": "auto",
@@ -638,6 +654,6 @@
   "retag_old": false,
   "tag_mode": "auto",
   "auto_nest": true,
-  "live_data_gb": 5.593,
+  "live_data_gb": 5.631,
   "server_storage_gb": 100.0
 }
