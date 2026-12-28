@@ -6104,8 +6104,10 @@ def _head_clips(ctx, found):
 def _head_text(desk, found):
     """What the searches found as text for the answer model: the closest passages with the minutes around
     them, then others as they are."""
-    pool, order = found["pool"], list(found["picks"])
-    picks, spare = order[:HEAD_PICKS], order[HEAD_PICKS:]  # spare: picked, but past what is read around
+    pool, off = found["pool"], found.get("off") or set()  # off: the panel read around these and found no ruling
+    order = sorted(found["picks"], key=lambda n: n in off)
+    picks = [n for n in order if n not in off][:HEAD_PICKS]
+    spare = [n for n in order if n not in picks]  # picked, but not read around
     parts, read = [], set()
     for c in (pool[n - 1] for n in picks):
         if c["chunk_id"] not in read:  # not already inside the minutes read around an earlier pick
@@ -6131,7 +6133,7 @@ PANEL_TIMEOUT = 40
 PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
 {q}
 
-Below is what one speaker said, from automatic captions, as numbered lines of about a minute each. Report his answer to that question, from these lines alone. You are not a mufti: add nothing of your own.
+Below is what one speaker said, from automatic captions, as numbered lines of about a minute each. A quick first look pointed to {flagged}: start there, and read on to where the answer is finished. Report his answer to that question, from these lines alone. You are not a mufti: add nothing of your own.
 
 - The captions can be garbled. ">>" marks a change of speaker. In Q&A the caller speaks first, and the answer can come minutes later.
 - A caller's words, a view he only reports, or a view he goes on to reject are not his ruling. Read on to where he settles it.
@@ -6217,24 +6219,29 @@ def _panel_answer(ctx, q, desk, found, timing):
     for n in found["picks"]:  # by speaker, closest to the question first
         c = found["pool"][n - 1]
         known = ctx["by_video"].get((c["_slug"], c["video_id"]))
-        groups.setdefault(c["channel"] if known else (c["channel"], c["video_id"]), []).append(c)
+        groups.setdefault(c["channel"] if known else (c["channel"], c["video_id"]), []).append(n)
     if len(groups) < PANEL_MIN:
         return "", 0.0
-    jobs = []
-    for cs in list(groups.values())[:PANEL_SCHOLARS]:
-        lines, windows = {}, []
+    jobs, given = [], list(groups.values())[:PANEL_SCHOLARS]
+    for ns in given:
+        cs, lines, windows = [found["pool"][n - 1] for n in ns], {}, []
         for c in cs:
             if len(windows) < PANEL_READS and c["chunk_id"] not in lines:
                 window, more = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": HEAD_MINUTES})[1]
                 windows.append(desk.show("read", (window, more)))
                 lines.update({w["chunk_id"]: w for w in window})
-        jobs.append((cs[0]["channel"], windows, {desk.number[cid]: " ".join((w.get("text") or "").split()) for cid, w in lines.items()}))
+        # where the first look saw something: the line, with the words that seemed to carry the ruling
+        flagged = [f"[{desk.number[at]}]" + (f' ("{found["picks"][n]}")' if found["picks"][n] and found["picks"][n] in " ".join((c.get("text") or "").split()) else "")
+                   for n, c in zip(ns, cs) for at in [next((i for i in c.get("_merged") or [c["chunk_id"]] if i in lines), None)] if at]
+        jobs.append((cs[0]["channel"], windows, {desk.number[cid]: " ".join((w.get("text") or "").split()) for cid, w in lines.items()},
+                     ", ".join(dict.fromkeys(flagged)) or "these lines"))
     language = _agent_reminder(ctx, q)
 
     def write(job, again=True):
-        name, windows, texts = job
+        name, windows, texts, flagged = job
         try:
-            text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(q=q, name=name, language=language, lines="\n\n".join(windows)), "low")
+            text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
+                q=q, name=name, flagged=flagged, language=language, lines="\n\n".join(windows)), "medium")
         except Exception as e:
             if is_credit_error(e):
                 raise
@@ -6271,7 +6278,9 @@ def _panel_answer(ctx, q, desk, found, timing):
     parts = [p for p, _ in written if p and p["fit"] > 1]
     if len(parts) < PANEL_MIN + 1:  # a general rule only stands in where few speak about the case itself
         parts += [p for p, _ in written if p and p["fit"] == 1]
-    timing.append((f"panel: {len(jobs)} writers, {len(parts)} parts, {lost} lost", time.monotonic() - t))
+    found["off"] = {n for ns, (p, _) in zip(given, written) if p and p["fit"] == 0 for n in ns}
+    timing.append((f"panel of {len(jobs)}, {lost} lost (" + ", ".join(
+        f"{job[0]} {p['fit'] if p else '-'}" for job, (p, _) in zip(jobs, written)) + ")", time.monotonic() - t))
     if len(parts) < PANEL_MIN:
         return "", usd
     t = time.monotonic()
