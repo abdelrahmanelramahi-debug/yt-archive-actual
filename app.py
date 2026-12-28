@@ -6134,6 +6134,8 @@ HEAD_OTHERS = 36         # further passages handed over as they are, the quick m
 HEAD_CLIPS = 4           # shown on the page
 HEAD_EACH = 40           # with readers for each scholar: his passages that mention most of the question
 HEAD_EACH_MORE = 15      # and his best from the ordinary searches
+HEAD_OWN = 20            # results of each first search run on PANEL_ALWAYS's talks alone
+HEAD_OWN_MORE = 100      # and how many of his passages are read beyond HEAD_EACH
 HEAD_READERS = 40        # scholars read this way at most, all at once
 HEAD_READER_MAX = 30     # passages for one reader; a scholar with more gets two, side by side
 HEAD_TIMEOUT = 12        # seconds for one quick-model call; past it the answer goes on without a head start
@@ -6233,6 +6235,7 @@ def _head_find(ctx, q, desk, timing, each=False):
     t = time.monotonic()
     with ThreadPoolExecutor(max_workers=HEAD_SEARCHES + 1) as ex:
         meets = ex.submit(desk.meet, words) if each else None
+        own = [ex.submit(desk.run, "search_lectures", {**s, "scholars": [PANEL_ALWAYS]}, HEAD_OWN) for s in searches] if each and PANEL_ALWAYS in desk.people else []
         lists = [found for _, found in ex.map(lambda s: desk.run("search_lectures", s, HEAD_RESULTS), searches)]
     pool, seen = [], set()
     for i in range(max(map(len, lists))):  # best of each search first
@@ -6269,18 +6272,34 @@ def _head_find(ctx, q, desk, timing, each=False):
     if len(things) > 1:
         hits = {c["chunk_id"]: parts_in(c)[0] for c in pool}
         pool = sorted(pool, key=lambda c: hits[c["chunk_id"]], reverse=True)[:None if each else HEAD_POOL]
-    theirs = {}
+    theirs, always = {}, None  # always: the key in `theirs` of the scholar who is always given a place
     if each:
         for c in pool:
             theirs.setdefault(_head_who(ctx, c), ([], []))[1].append(c)
         for c in meets.result():
             if c["chunk_id"] not in seen:
                 theirs.setdefault(_head_who(ctx, c), ([], []))[0].append(c)
+        # The scholar who is always given a place also has the searches run on his talks alone: among everyone's,
+        # his direct answers can stay below the cut, while passages that share a stray word with the question don't.
+        mine, had = [], set()
+        for i in range(HEAD_OWN):
+            for f in own:
+                c = f.result()[1][i] if i < len(f.result()[1]) else None
+                if c and c["chunk_id"] not in had:
+                    had.add(c["chunk_id"])
+                    mine.append(c)
+        if mine:
+            whose = [_head_who(ctx, c) for c in mine]
+            always = max(whose, key=whose.count)  # a video he shares may carry both names
+            mine = [c for c, k in zip(mine, whose) if k == always]
+            met, ranked = theirs.get(always, ([], []))
+            had = {c["chunk_id"] for c in mine}
+            theirs[always] = ([c for c in met if c["chunk_id"] not in had], mine + [c for c in ranked if c["chunk_id"] not in had])
         score = {c["chunk_id"]: parts_in(c) for pair in theirs.values() for cs in pair for c in cs}
         for k, (met, ranked) in theirs.items():
             best = sorted((c for c in met + ranked if score[c["chunk_id"]][0] > 1), key=lambda c: score[c["chunk_id"]], reverse=True)[:HEAD_EACH]
-            theirs[k] = best + [c for c in ranked if c not in best][:HEAD_EACH_MORE]
-        keep = sorted((k for k in theirs if theirs[k]), key=lambda k: (k == PANEL_ALWAYS, score[theirs[k][0]["chunk_id"]]), reverse=True)[:HEAD_READERS]
+            theirs[k] = best + [c for c in ranked if c not in best][:HEAD_OWN_MORE if k == always else HEAD_EACH_MORE]
+        keep = sorted((k for k in theirs if theirs[k]), key=lambda k: (k == always, score[theirs[k][0]["chunk_id"]]), reverse=True)[:HEAD_READERS]
         pool = sorted((c for k in keep for c in theirs[k]), key=lambda c: score[c["chunk_id"]], reverse=True)
         place = {c["chunk_id"]: n for n, c in enumerate(pool, 1)}
         theirs = {k: [place[c["chunk_id"]] for c in theirs[k]] for k in keep}
@@ -6323,7 +6342,7 @@ def _head_find(ctx, q, desk, timing, each=False):
         picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
     timing.append((f"{batches} readers, {batches - len(chosen)} lost" if readers else
                    "pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
-    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who), "theirs": theirs}, usd
+    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who), "theirs": theirs, "always": always}, usd
 
 
 def _head_clips(ctx, found):
@@ -6362,11 +6381,12 @@ def _head_text(desk, found):
 # only his own scholar's words, so it can't put one man's view under another's name, and every quote is
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
 PANEL_SCHOLARS = 16      # writers at most
-PANEL_ALWAYS = "Dr. Aziz Bin Farhan"  # the scholar this archive is built around is never left out for lack of room
+PANEL_ALWAYS = "aziz-farhan"  # speakers.json id: the scholar this archive is built around is never left out for lack of room
 PANEL_READS = 3          # stretches of transcript each gets
 PANEL_MORE = 12          # further passages of his that mention most of the question, as they are
 PANEL_MAIN = 4           # scholars shown before the page's fold
 PANEL_MIN = 2            # fewer than this ruling on the question or nearly the same case: the searching writer takes over
+PANEL_DIRECT = 4         # with this many ruling on the case itself, general rules are left out
 PANEL_TIMEOUT = 40
 
 PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
@@ -6489,8 +6509,9 @@ def _panel_answer(ctx, q, desk, found, timing):
         groups.setdefault(_head_who(ctx, found["pool"][n - 1]), []).append(n)
     if len(groups) < PANEL_MIN:
         return "", 0.0
-    if found["theirs"].get(PANEL_ALWAYS):  # his writer sees his best passages even where his readers chose none
-        groups = {PANEL_ALWAYS: groups.get(PANEL_ALWAYS) or found["theirs"][PANEL_ALWAYS][:PANEL_READS], **{k: v for k, v in groups.items() if k != PANEL_ALWAYS}}
+    always = found["always"]
+    if always:  # his writer sees his best passages even where his readers chose none
+        groups = {always: groups.get(always) or found["theirs"][always][:PANEL_READS], **{k: v for k, v in groups.items() if k != always}}
     jobs, given = [], list(groups.values())[:PANEL_SCHOLARS]
     cut = [k if isinstance(k, str) else k[0] for k in list(groups)[PANEL_SCHOLARS:]]
 
@@ -6555,7 +6576,8 @@ def _panel_answer(ctx, q, desk, found, timing):
     usd = sum(cost for _, cost in written)
     lost = sum(p is None for p, _ in written)
     parts = [p for p, _ in written if p and p["fit"] > 1]
-    parts += [p for p, _ in written if p and p["fit"] == 1]  # a general rule comes last, and is labelled as one
+    if len(parts) < PANEL_DIRECT:  # a general rule comes last, and is labelled as one; beside many direct answers it only misleads
+        parts += [p for p, _ in written if p and p["fit"] == 1]
     found["off"] = {n for ns, (p, _) in zip(given, written) if p and p["fit"] == 0 for n in ns}
     timing.append((f"panel of {len(jobs)}, {lost} lost (" + ", ".join(
         f"{job[0]} {p['fit'] if p else '-'}" for job, (p, _) in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
