@@ -6002,9 +6002,10 @@ HEAD_BATCH = 60          # passages one quick-model call chooses from; the calls
 HEAD_MINUTES = 5
 HEAD_OTHERS = 36         # further passages handed over as they are, the quick model's other picks first
 HEAD_CLIPS = 4           # shown on the page
-HEAD_EACH = 20           # with a reader for each scholar: his passages that mention most of the question
-HEAD_EACH_MORE = 8       # and his best from the ordinary searches
+HEAD_EACH = 40           # with readers for each scholar: his passages that mention most of the question
+HEAD_EACH_MORE = 15      # and his best from the ordinary searches
 HEAD_READERS = 40        # scholars read this way at most, all at once
+HEAD_READER_MAX = 30     # passages for one reader; a scholar with more gets two, side by side
 HEAD_TIMEOUT = 12        # seconds for one quick-model call; past it the answer goes on without a head start
 
 HEAD_PLAN_TOOL = {
@@ -6114,6 +6115,8 @@ def _head_find(ctx, q, desk, timing, each=False):
     def forms(w):
         """A word, and in Arabic its other shapes with the same letters: اغلق also finds يغلق and اغلاق."""
         w = norm_text(w).lower()
+        if len(w) == 4 and w.startswith("ال") and w != "الله":  # norm_text leaves the article on short words: الحج
+            w = w[2:]
         core = re.sub("[اويءئؤ]", "", w) if re.fullmatch("[ء-ي]+", w) else ""
         other = "|[اينت]?" + "[اوي]*".join(core) + "(?:ه|ها|هم|ك|ت)?(?!\\w)" if 3 <= len(core) <= 5 else ""
         return re.escape(w) + other
@@ -6147,7 +6150,7 @@ def _head_find(ctx, q, desk, timing, each=False):
         for k, (met, ranked) in theirs.items():
             best = sorted((c for c in met + ranked if score[c["chunk_id"]][0] > 1), key=lambda c: score[c["chunk_id"]], reverse=True)[:HEAD_EACH]
             theirs[k] = best + [c for c in ranked if c not in best][:HEAD_EACH_MORE]
-        keep = sorted((k for k in theirs if theirs[k]), key=lambda k: score[theirs[k][0]["chunk_id"]], reverse=True)[:HEAD_READERS]
+        keep = sorted((k for k in theirs if theirs[k]), key=lambda k: (k == PANEL_ALWAYS, score[theirs[k][0]["chunk_id"]]), reverse=True)[:HEAD_READERS]
         pool = sorted((c for k in keep for c in theirs[k]), key=lambda c: score[c["chunk_id"]], reverse=True)
         place = {c["chunk_id"]: n for n, c in enumerate(pool, 1)}
         theirs = {k: [place[c["chunk_id"]] for c in theirs[k]] for k in keep}
@@ -6158,11 +6161,11 @@ def _head_find(ctx, q, desk, timing, each=False):
     if not pool:
         return None, usd
     t = time.monotonic()
-    readers = list(theirs)
+    readers = [ns[i::parts] for ns in theirs.values() for parts in [-(-len(ns) // HEAD_READER_MAX)] for i in range(parts)]
     batches = len(readers) or -(-len(pool) // HEAD_BATCH)  # a shared pool is dealt out like cards, so each holds some of the best
 
     def choose(k):
-        batch = [(n, pool[n - 1]) for n in theirs[readers[k]]] if readers else list(enumerate(pool, 1))[k::batches]
+        batch = [(n, pool[n - 1]) for n in readers[k]] if readers else list(enumerate(pool, 1))[k::batches]
         passages = "\n\n".join(f"[{i}] {c['channel']} | \"{c['title']}\"\n{(c.get('text') or '').strip()[:HEAD_PASSAGE]}" for i, c in batch)
         try:
             data, cost = call_claude_tool(
@@ -6229,6 +6232,7 @@ def _head_text(desk, found):
 # only his own scholar's words, so it can't put one man's view under another's name, and every quote is
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
 PANEL_SCHOLARS = 16      # writers at most
+PANEL_ALWAYS = "Dr. Aziz Bin Farhan"  # the scholar this archive is built around is never left out for lack of room
 PANEL_READS = 3          # stretches of transcript each gets
 PANEL_MORE = 12          # further passages of his that mention most of the question, as they are
 PANEL_MAIN = 4           # scholars shown before the page's fold
@@ -6354,7 +6358,10 @@ def _panel_answer(ctx, q, desk, found, timing):
         groups.setdefault(_head_who(ctx, found["pool"][n - 1]), []).append(n)
     if len(groups) < PANEL_MIN:
         return "", 0.0
+    if found["theirs"].get(PANEL_ALWAYS):  # his writer sees his best passages even where his readers chose none
+        groups = {PANEL_ALWAYS: groups.get(PANEL_ALWAYS) or found["theirs"][PANEL_ALWAYS][:PANEL_READS], **{k: v for k, v in groups.items() if k != PANEL_ALWAYS}}
     jobs, given = [], list(groups.values())[:PANEL_SCHOLARS]
+    cut = [k if isinstance(k, str) else k[0] for k in list(groups)[PANEL_SCHOLARS:]]
 
     # What else he says on it: a condition he gave in another lesson, or the ruling itself where his reader
     # took the wrong passage. Those that mention most of the question first.
@@ -6371,7 +6378,7 @@ def _panel_answer(ctx, q, desk, found, timing):
             windows.append("Single passages from his other talks:\n\n" + desk.show("search", extra))
             lines.update({c["chunk_id"]: c for c in extra})
         # where the first look saw something: the line, with the words that seemed to carry the ruling
-        flagged = [f"[{desk.number[at]}]" + (f' ("{found["picks"][n]}")' if found["picks"][n] and found["picks"][n] in " ".join((c.get("text") or "").split()) else "")
+        flagged = [f"[{desk.number[at]}]" + (f' ("{found["picks"][n]}")' if found["picks"].get(n) and found["picks"][n] in " ".join((c.get("text") or "").split()) else "")
                    for n, c in zip(ns, cs) for at in [next((i for i in c.get("_merged") or [c["chunk_id"]] if i in lines), None)] if at]
         jobs.append((cs[0]["channel"], windows, {desk.number[cid]: " ".join((w.get("text") or "").split()) for cid, w in lines.items()},
                      ", ".join(dict.fromkeys(flagged)) or "these lines", bool(ctx["by_video"].get((cs[0]["_slug"], cs[0]["video_id"])))))
@@ -6420,7 +6427,7 @@ def _panel_answer(ctx, q, desk, found, timing):
     parts += [p for p, _ in written if p and p["fit"] == 1]  # a general rule comes last, and is labelled as one
     found["off"] = {n for ns, (p, _) in zip(given, written) if p and p["fit"] == 0 for n in ns}
     timing.append((f"panel of {len(jobs)}, {lost} lost (" + ", ".join(
-        f"{job[0]} {p['fit'] if p else '-'}" for job, (p, _) in zip(jobs, written)) + ")", time.monotonic() - t))
+        f"{job[0]} {p['fit'] if p else '-'}" for job, (p, _) in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
     if sum(p["fit"] > 1 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
         return "", usd
     t = time.monotonic()
