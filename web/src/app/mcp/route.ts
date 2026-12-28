@@ -20,14 +20,15 @@ const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 // Finding and answering below follow the site's "By scholar" answer (AGENT_PROMPT in the brain's app.py),
 // reworded for an assistant in a chat: when that changes, change this too. Some assistants don't read
 // these instructions, so search_lectures' own description carries the heart of them.
-const INSTRUCTIONS = `La Tafti (لا تفتي, "don't issue fatwas") is a searchable archive of Islamic scholars' lectures, lessons and Q&A sessions, transcribed from tens of thousands of videos in Arabic and English. Use it whenever the user asks what the scholars say about a ruling, a topic, a hadith or a book. Every ruling comes from the archive, never from your own knowledge.
+const INSTRUCTIONS = `La Tafti (لا تفتي, "don't issue fatwas") is a searchable archive of Islamic scholars' lectures, lessons and Q&A sessions, transcribed from tens of thousands of videos in Arabic and English. Use it whenever the user asks what the scholars say about a ruling, a topic, a hadith or a book. Every ruling comes from the archive, never from your own knowledge. In short: search two or three times in different words, read around what you find, and answer in the scholars' own words, each checked and linked to the moment he said it.
 
 What it is for: getting an obscure question answered by a scholar the user trusts, in his own words, one click from the minute he said it. The answer is often in a video about something else: a question about blood on a bandage, answered 23 minutes into a lesson on Hajj because a student asked. So judge a passage by what is said in it, never by the video's title, and when that is where the answer was, name the lesson.
 
 Finding the answer yourself (most questions; doesn't use the account's daily answers):
 1. Two or three search_lectures calls: the user's exact situation, the same in other words, and the general rule behind it. Give each 5 to 8 arabic_terms, mostly one or two words: the fiqh term, the wording of a hadith on it, and the plain words a caller would use, with the everyday verb (ينسى, يشك) and not only the noun. A singular doesn't find a plural built differently (قبر, قبور), nor the reverse: give both. Many channels match only exact Arabic words, and long phrases rarely match, so few results mean the words were too narrow, not that nothing was said.
-2. read_transcript around every passage that could bear on the answer. A passage is about a minute and can stop before the ruling, miss its condition, or be a caller's words or a view the scholar goes on to reject.
+2. read_transcript around every passage that could bear on the answer. A passage is about a minute; most come with the minute before and after it, but the ruling or its condition can lie further on, and the words can be a caller's or a view the scholar goes on to reject.
 3. Search again for what is still open, in the scholars' own wording. Look for each part of the question (is it allowed, is the prayer valid, what to do now). Before leaving a part open, search for it by itself at least twice, in different words.
+4. check_quotes, once, with every quote you are about to give. It says whether the words are really in the transcript and gives the link that opens on them.
 
 Writing it, unless the user wants another layout:
 - First, one to three sentences with the verdict and who says so, naming any scholar who differs.
@@ -60,7 +61,7 @@ const TOOLS = [
     name: "search_lectures",
     title: "Search the scholars' lectures",
     description:
-      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the channel, video title, date, a YouTube link that opens at that moment, and a video_id. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. The answer is often in a video about something else, so go by the words, not the title. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
+      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the minute before and after it (as far as they fit), the channel, video title, date, a YouTube link that opens at that moment, and a video_id. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. The answer is often in a video about something else, so go by the words, not the title. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
     inputSchema: {
       type: "object",
       properties: {
@@ -123,6 +124,33 @@ const TOOLS = [
       required: ["video_id"],
     },
     annotations: { title: "Read a video's transcript", ...READ_ONLY },
+  },
+  {
+    name: "check_quotes",
+    title: "Check quotes against the transcript",
+    description:
+      "Check that quotes are word for word what a video's transcript says, before giving them to the user. For each one: whether it is exact, differs (with the transcript's own words) or isn't in that video, and a YouTube link that opens on the words. Spelling variants and harakat don't matter; the (t=SECONDS) marks are ignored. It checks the words, not who says them.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        quotes: {
+          type: "array",
+          minItems: 1,
+          maxItems: 20,
+          items: {
+            type: "object",
+            properties: {
+              video_id: { type: "string", description: "The video the quote is from (its video_id or YouTube link)." },
+              quote: { type: "string", description: "The quote in its original language, not a translation." },
+            },
+            required: ["video_id", "quote"],
+          },
+          description: "The quotes to check, up to 20.",
+        },
+      },
+      required: ["quotes"],
+    },
+    annotations: { title: "Check quotes against the transcript", ...READ_ONLY },
   },
   {
     name: "research",
@@ -196,7 +224,7 @@ const TOOLS = [
 type Rpc = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: Record<string, unknown> };
 const REVOKED = Symbol("revoked");
 
-const SEARCH_TOOLS = new Set(["search_lectures", "find_videos", "read_transcript", "list_channels"]);
+const SEARCH_TOOLS = new Set(["search_lectures", "find_videos", "read_transcript", "check_quotes", "list_channels"]);
 
 const strList = (v: unknown) =>
   Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && x.trim() !== "").slice(0, 60) : undefined;
