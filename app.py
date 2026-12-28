@@ -5814,6 +5814,7 @@ AGENT_CALLS_MAX = 6      # tool calls run from one turn
 AGENT_EFFORT = "high"     # at "medium" it searched once and wrote from that
 AGENT_MARK = "=== ANSWER ==="  # what the writer puts before the answer; anything earlier is its working
 
+AGENT_HOLD = 150         # characters of an answer checked for its language before any of it is sent
 AGENT_NUDGE = ("Before you write: read around the passages you would rely on, and search for any part of the question "
                "these don't answer.")  # sent once, after the first search
 AGENT_CHECK = ("Go through the question part by part: whether the thing itself is allowed, whether the prayer or act is valid, "
@@ -5821,21 +5822,39 @@ AGENT_CHECK = ("Go through the question part by part: whether the thing itself i
                "by itself, in the plain words a caller would use and in the words the scholars used in what you have read.")  # once, after the second
 
 
-def _agent_reminder(ctx, q):
-    """A line sent with every batch of findings: after pages of Arabic the writer slid into answering an
-    English question in Arabic, whatever the instructions at the top said."""
-    arabic = re.search(r"[؀-ۿ]", q)
-    if "same language" not in ctx["lang"] or (arabic and re.search(r"[A-Za-z]{3}", q)):
-        return ctx["lang"]
+def _agent_language(ctx, q):
+    """The language the answer has to be in: 'Arabic', 'English' (or another language
+    in plain Latin letters: the wording to the writer allows for it), or None when that can't be told."""
+    fixed = re.match(r"Answer in (\w+)\.", ctx["lang"])
+    if fixed:
+        return fixed.group(1)
+    arabic = bool(re.search(r"[؀-ۿ]", q))
     if arabic:
-        return "The question is in Arabic: write the answer in Arabic."
-    return ("The question is not in Arabic, so the answer must not be either: headings, positions, points and translations "
-            "are in the question's language, and only the scholars' quoted words stay in Arabic.")
+        return None if re.search(r"[A-Za-z]{3}", q) else "Arabic"
+    return None if re.search(r"[^\W\d_A-Za-z]", q) else "English"
+
+
+def _agent_reminder(ctx, q):
+    """A line sent with every batch of findings: after pages of Arabic the writer slides into answering
+    an English question in Arabic, whatever the instructions at the top say."""
+    lang = _agent_language(ctx, q)
+    if lang == "English":
+        return ("Write the answer in English (or the question's own language, if that is another one), never in Arabic. Only the "
+                "scholars' quoted words stay in Arabic, each followed by its translation.")
+    return f"Write the answer in {lang}." if lang else ctx["lang"]
+
+
+def _slid_into_arabic(text):
+    """Whether an answer meant to be in English is mostly Arabic, leaving out what it quotes."""
+    own = re.sub(r"“[^”]*”|^>.*$", "", text, flags=re.M)
+    arabic = len(re.findall(r"[؀-ۿ]", own))
+    return arabic > len(re.findall(r"[A-Za-z]", own))
+
 
 AGENT_PROMPT = """You answer questions from La Tafti, an archive of Islamic lectures and Q&A transcribed from YouTube. You find what the scholars said, read it in context, and report it. You are not a mufti: every ruling comes from the archive, never from your own knowledge.
 
 # Finding the answer
-- Most channels are in Arabic and match exact words only. Give each search 5 to 8 short Arabic terms: the fiqh term, the wording of a hadith on it, and the plain words a caller would use. English lectures are matched by meaning, from the query.
+- Most channels are in Arabic and match exact words only. Give each search 5 to 8 short Arabic terms: the fiqh term, the wording of a hadith on it, and the plain words a caller would use. Long phrases rarely match, so make most terms one or two words, and include the everyday verb (ينسى, يشك) and not only the noun. English lectures are matched by meaning, from the query.
 - Work in this order, usually over 3 to 6 turns. First, two or three searches together: the exact situation, the same in other words, and the general rule behind it. Then read around every passage that could bear on the answer, several at once. Then search again for what is still open, with the wording the scholars themselves used. One search is never enough to write from.
 - A question often has more than one part, even when it is asked as one: whether something is allowed, whether the prayer in it is valid, what to do now. Look for each part.
 - When a search is thin, change the words rather than repeating them.
@@ -5861,9 +5880,9 @@ One sentence with his position on exactly what was asked.
 ## Name of the next scholar
 ...
 
-Last, only when it matters: one line on what you didn't find an answer to. Say that you didn't find it, never that the archive or the scholar has nothing on it. If you had to apply a scholar's general rule to this case, say plainly that he didn't speak about the case itself.
+Last, only when it matters: one line on what you didn't find an answer to. Say that you didn't find it, never that the archive or the scholar has nothing on it, and never about something the answer already covers. If you had to apply a scholar's general rule to this case, say plainly that he didn't speak about the case itself.
 
-- Be short. Answer what was asked and leave out what only touches the topic. A practical question needs the few scholars who answer it most directly; a question about a disagreement needs every position.
+- Be short: for a practical question, four people at most, and under 400 words besides the quotes. Answer what was asked and leave out what only touches the topic. A practical question needs the few scholars who answer it most directly; a question about a disagreement needs every position.
 - One section per person, most direct answer first. The name before a video's title is usually the speaker. When it is a channel's name, take the speaker from the title or the words; if nothing names him, head the section with the channel and say the speaker isn't named. Never guess a name.
 - Each section has at least one quote: the words that carry the ruling, usually one or two sentences. It is word for word from ONE passage in its original language, with nothing corrected, joined or cut from the middle. Its first line ends with that passage's number. Every line of a quote and its translation starts with "> ", with a blank line between quotes. Translate only when the quote's language isn't the question's, faithfully and adding nothing.
 - Cite the number of the line where the words are actually said, not the start of the discussion. Cite only what you were shown.
@@ -6046,6 +6065,9 @@ class _ArchiveDesk:
             n, before = self._n(c)
             head = f"[{n}] {c['channel']} | \"{c['title']}\" ({c['date']}) at {c['timestamp']} | video_id: {c['video_id']}"
             blocks.append(head + (" | shown above" if before else "\n" + (c.get("text") or "").strip()))
+        if len(found) < AGENT_RESULTS // 2:
+            blocks.append(f"(Only {len(found)} matched, so these words were too narrow to show that nothing else was said. "
+                          "Search again with shorter, plainer ones.)")
         return "\n\n".join(blocks)
 
 
@@ -6074,6 +6096,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                                  people="\n".join(f"{i} | {name}" for i, name in desk.people.items()))
     messages, reminder = [{"role": "user", "content": q}], _agent_reminder(ctx, q)
     usd, taken, answer, cited, failed = 0.0, 0, "", set(), None
+    english, redone = _agent_language(ctx, q) == "English", False
 
     def new_sources():
         for n in _cited_numbers(answer, len(desk.shown)):
@@ -6083,8 +6106,8 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
 
     yield ("status", "searching")
     try:
-        # two turns past the last search: one to be told to write, one more if it still asks to search
-        for turn in range(rounds + 3):
+        # past the last search: one turn to be told to write, one if it still asks to search, one to translate
+        for turn in range(rounds + 4):
             text, msg = "", None
             for kind, payload in _agent_turn(ctx["anth"], model, system, messages):
                 if kind == "done":
@@ -6093,9 +6116,12 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 text += payload
                 if AGENT_MARK not in text or not turn:  # an answer before any search isn't from the archive
                     continue
+                body = text.split(AGENT_MARK, 1)[1].lstrip()
                 if not answer:
+                    if english and not redone and (len(body) < AGENT_HOLD or _slid_into_arabic(body)):
+                        continue  # held back until its language is known; the end of the turn deals with it
                     yield ("status", "writing")
-                new = text.split(AGENT_MARK, 1)[1].lstrip()[len(answer):]
+                new = body[len(answer):]
                 if new:
                     answer += new
                     yield ("delta", new)
@@ -6104,8 +6130,16 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
             usd += claude_cost(model, msg.usage)
             calls = [b for b in msg.content if getattr(b, "type", "") == "tool_use"]
             if answer or msg.stop_reason != "tool_use" or not calls:
-                if not answer and msg.stop_reason == "end_turn" and text.strip() and desk.shown:
-                    answer = text.strip()  # it answered without the marker line
+                # held back above, or written without the marker line
+                body = text.split(AGENT_MARK, 1)[-1].strip()
+                if not answer and msg.stop_reason == "end_turn" and body and desk.shown:
+                    if english and not redone and _slid_into_arabic(body):
+                        redone = True
+                        messages += [{"role": "assistant", "content": msg.content}, {"role": "user", "content": (
+                            f"That is in Arabic, but the question is not. Write {AGENT_MARK} and the same answer again in the "
+                            "question's language, with the same quotes and numbers, and a translation under each quote.")}]
+                        continue
+                    answer = body
                     yield ("status", "writing")
                     yield ("delta", answer)
                 failed = None if answer else f"stopped without an answer ({msg.stop_reason})"
