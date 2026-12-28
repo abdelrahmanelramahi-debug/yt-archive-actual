@@ -6254,7 +6254,7 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
-FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
+FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention.
@@ -6323,7 +6323,8 @@ def _panel_place(words, n, texts):
 
 # Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
 _PANEL_SILENT = re.compile(
-    r"^(?:(?:but|however),? )?(?:he|she) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? (?:mention|address|discuss|speak|talk|rule)\b|(?:sa(?:ys|id) nothing|g(?:ives|ave) no (?:ruling|answer|view))\b)"
+    r"^(?:(?:but|however|also),? )?(?:in (?:these|the) (?:lines|passages|captions),? )?(?:he|she|the speaker) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? "
+    r"(?:(?:mention|address|discuss|speak|talk|rule(?! out))\b|(?:say|state|specify)(?: in (?:these|the) lines)? whether\b)|(?:sa(?:ys|id) nothing|g(?:ives|ave) no (?:\w+ )?(?:ruling|answer|view))\b)"
     r"|^(?:the|these) (?:available |given )?(?:captions|lines|passages?|transcripts?) (?:do(?:es)? not|don[’']t|doesn[’']t|cut off|break off)\b"
     r"|^و?(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتحدث|يتكلم|يصرح)", re.I)
 
@@ -6331,7 +6332,7 @@ _PANEL_SILENT = re.compile(
 # The same at the end of a sentence: "He permits the miswak; he says nothing about toothpaste in these lines."
 # Never in a sentence with a condition: "excused if he forgot and did not mention Allah's name" is a ruling.
 _PANEL_SILENT_END = re.compile(
-    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:he (?:sa(?:ys|id) nothing (?:about|on)|g(?:ives|ave) no ruling on|(?:does|did) not (?:mention|address|discuss|speak about))"
+    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:he (?:sa(?:ys|id) nothing (?:about|on)|g(?:ives|ave) no (?:\w+ )?ruling on|(?:does|did) not (?:mention|address|discuss|speak about|rule on|(?:say|state|specify)(?: in (?:these|the) lines)? whether))"
     r"|[\w' -]{1,40} (?:is|are) not mentioned in (?:these|the) lines)(?: [^.;,!?]*)?(?=[.!?]?$)", re.I)
 
 
