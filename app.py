@@ -6408,7 +6408,7 @@ FIT: 3 if he rules on this very question, with or without conditions, 2 if on ne
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention.
-QUOTE [number]: the one or two sentences that carry his ruling, exactly as they stand
+QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
 Give no POINT or up to three, only what helps the one asking. If his answer to the same question changed over time, say so in POSITION with the dates, latest first.
@@ -6426,7 +6426,7 @@ These scholars answer it, each in his own part of the page:
 Write what goes above and around those parts, from them alone. You are not a mufti: don't add a ruling, pick a side or smooth over a difference.
 
 Write only these lines, each on one line:
-VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
+VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule, or his ruling on something else, as if he had spoken about this case, never set words in quotation marks, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
 KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
 MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
 Never mention parts, passages, searching or tools.
@@ -6492,12 +6492,17 @@ _PANEL_SILENT_END = re.compile(
     r"|[\w' -]{1,40} (?:is|are) not mentioned in (?:these|the) lines)(?: [^.;,!?]*)?(?=[.!?]?$)", re.I)
 
 
+# "He doesn't speak of cigarettes here, only of a urine sample" has to stay: without it, his ruling on the sample
+# reads as his ruling on cigarettes.
+_PANEL_TURN = re.compile(r"\b(?:but|only|rather|instead|though|while|whereas)\b|[;؛]|لكن|[إا]نما|(?<!\w)(?:بل|فقط|غير أن|إلا أن)(?!\w)", re.I)
+
+
 def _panel_position(part):
     """A part's position without the sentences on what he doesn't say: the writers add them whatever the prompt
     says, and they can be wrong, as he may say it in a talk they weren't given."""
     sentences = re.split(r"(?<!\bDr\.)(?:(?<=[.!?؟])|(?<=[.!?؟][\"”]))\s+", part["position"])
-    kept = [x for x in sentences if not _PANEL_SILENT.search(x) or re.search(r"\bbut\b|لكن", x)]  # what follows may be his ruling
-    kept = [y for y in (_PANEL_SILENT_AR.sub("", x) for x in kept or sentences) if y.strip(" .؛;")] or sentences
+    kept = [x for x in sentences if not _PANEL_SILENT.search(x) or _PANEL_TURN.search(x)]
+    kept = [y for y in (x if re.search("[إا]نما|(?<!\\w)بل(?!\\w)", x) else _PANEL_SILENT_AR.sub("", x) for x in kept or sentences) if y.strip(" .؛;")] or sentences
     return " ".join(x if re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I) else _PANEL_SILENT_END.sub("", x) for x in kept)
 
 
@@ -6571,7 +6576,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         if part["fit"] == 0:
             return part, cost
         if part["fit"] and part.get("position") and part.get("quote"):
-            return {**part, "position": _panel_position(part), "name": name if known else part.get("name") or name}, cost
+            return {**part, "position": _panel_position(part), "whole": part["position"], "name": name if known else part.get("name") or name}, cost
         print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
         if again:  # he may have ruled on it, so an unusable part gets a second try
             part, more = write(job, again=False)
@@ -6592,7 +6597,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         return "", usd
     t = time.monotonic()
     shown = [f"Part {i}: {p['name']} (" + {3: "on this very question", 2: "on nearly the same case", 1: "only a general rule"}[p["fit"]]
-             + f")\n{p['position']} [{p['n']}]\n\"{p['quote'] if p.get('meaning', '-') == '-' else p['meaning']}\""
+             + f")\n{p['whole']} [{p['n']}]\n\"{p['quote'] if p.get('meaning', '-') == '-' else p['meaning']}\""
              + "".join(f"\n- {point} [{n}]" for point, _, n in p["points"]) for i, p in enumerate(parts, 1)]
     try:
         text, cost = _panel_ask(ctx, PANEL_VERDICT_PROMPT.format(q=q, parts="\n\n".join(shown), main=PANEL_MAIN, language=language), "medium")
