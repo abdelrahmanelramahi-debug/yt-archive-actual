@@ -16,8 +16,16 @@ const REFRESH_TTL = 90 * 24 * 3600;
 const CODE_TTL = 300;
 
 // Where Claude's apps (web, Desktop, mobile) come back after sign-in; Claude Code uses a loopback
-// address on any port. Nothing else may register: La Tafti connects to Claude only.
+// address on any port. ChatGPT comes back to one of two addresses of its own. Nothing else may register.
 const HOSTED_CALLBACKS = ["https://claude.ai/api/mcp/auth_callback", "https://claude.com/api/mcp/auth_callback"];
+const CHATGPT_CALLBACK = /^https:\/\/chatgpt\.com\/(connector_platform_oauth_redirect|connector\/oauth\/[\w-]{1,200})$/;
+
+// Whose sign-in a hosted return address belongs to: known from the address itself, not from the name the
+// client gave. Null for a loopback address, which any app on the computer could be using.
+export function hostedApp(uri: string): string | null {
+  if (HOSTED_CALLBACKS.includes(uri)) return "Claude";
+  return CHATGPT_CALLBACK.test(uri) ? "ChatGPT" : null;
+}
 
 let keyCache: Uint8Array | null = null;
 function key(): Uint8Array {
@@ -62,7 +70,7 @@ export function isLoopback(uri: string): boolean {
 
 // May a client register this return address at all?
 export function redirectAllowed(uri: string): boolean {
-  if (HOSTED_CALLBACKS.includes(uri)) return true;
+  if (hostedApp(uri)) return true;
   try {
     const u = new URL(uri);
     return isLoopbackUrl(u) && !u.username && !u.password && !u.hash;

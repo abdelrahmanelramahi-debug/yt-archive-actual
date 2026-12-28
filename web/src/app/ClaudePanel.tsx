@@ -81,6 +81,15 @@ export default function ClaudePanel({ used, cap, onClose }: { used: number; cap:
             </div>
           </div>
 
+          <div>
+            <p dir="auto" className="mb-1.5 text-[12px] font-medium text-ink">{t("claude.gptTitle")}</p>
+            <ol className="list-decimal space-y-1 ps-5">
+              {["claude.gpt1", "claude.gpt2", "claude.gpt3", "claude.gpt4"].map((k) => (
+                <li key={k} dir="auto">{t(k)}</li>
+              ))}
+            </ol>
+          </div>
+
           <p dir="auto" className="text-[12px] text-faint">{t("claude.usage", { used, cap })}</p>
 
           <div className="border-t border-line pt-3">

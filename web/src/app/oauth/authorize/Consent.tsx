@@ -17,6 +17,7 @@ export default function Consent() {
   const { user, loading } = useAuth();
   const request = useMemo(() => Object.fromEntries(PARAMS.map((k) => [k, sp.get(k) || ""])), [sp]);
   const [info, setInfo] = useState<Info | null>(null);
+  const client = info?.client || "Claude";
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -53,7 +54,7 @@ export default function Consent() {
       });
       const d = await r.json().catch(() => ({}));
       if (d.redirect) {
-        window.location.replace(d.redirect); // back to Claude (stays "busy" while the browser leaves)
+        window.location.replace(d.redirect); // back to the client (stays "busy" while the browser leaves)
         return;
       }
       setErr(d.error === "guest" ? "connect.err.guest" : "connect.err.failed");
@@ -72,13 +73,13 @@ export default function Consent() {
     );
   }
   if (loading || (!info && !err)) return <Shell />;
-  if (!user) return <SignIn title={t("connect.signinTitle")} tagline={t("connect.signinTagline")} noGuest />;
+  if (!user) return <SignIn title={t("connect.signinTitle", { client })} tagline={t("connect.signinTagline", { client })} noGuest />;
 
   if (user.isAnonymous) {
     return (
       <Shell>
-        <h1 dir="auto" className="mt-6 font-serif text-[1.6rem] font-medium leading-tight text-ink">{t("connect.title")}</h1>
-        <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">{t("connect.err.guest")}</p>
+        <h1 dir="auto" className="mt-6 font-serif text-[1.6rem] font-medium leading-tight text-ink">{t("connect.title", { client })}</h1>
+        <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">{t("connect.err.guest", { client })}</p>
         <button type="button" onClick={() => signOutUser()} className="mt-6 w-full rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-paper transition hover:bg-accent2">
           {t("connect.signin")}
         </button>
@@ -88,9 +89,9 @@ export default function Consent() {
 
   return (
     <Shell>
-      <h1 dir="auto" className="mt-6 font-serif text-[1.6rem] font-medium leading-tight text-ink">{t("connect.title")}</h1>
+      <h1 dir="auto" className="mt-6 font-serif text-[1.6rem] font-medium leading-tight text-ink">{t("connect.title", { client })}</h1>
       <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">
-        {t("connect.asking", { client: info?.client || "Claude" })}
+        {t("connect.asking", { client })}
       </p>
 
       <div className="mt-6 rounded-xl border border-line bg-raised p-4">
@@ -120,7 +121,7 @@ export default function Consent() {
           {t("connect.loopback", { host: info.host })}
         </p>
       )}
-      {err && <p dir="auto" className="mt-4 text-[13px] text-danger">{t(err)}</p>}
+      {err && <p dir="auto" className="mt-4 text-[13px] text-danger">{t(err, { client })}</p>}
 
       <div className="mt-6 flex gap-2.5">
         <button type="button" onClick={() => decide("deny")} disabled={busy} className="flex-1 rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-muted transition hover:border-line2 hover:text-ink disabled:opacity-60">
@@ -133,7 +134,7 @@ export default function Consent() {
       {info && !info.loopback && (
         <p dir="auto" className="mt-3 text-center text-[11px] text-faint">{t("connect.back", { host: info.host })}</p>
       )}
-      <p dir="auto" className="mt-6 text-[11px] leading-relaxed text-faint">{t("connect.later")}</p>
+      <p dir="auto" className="mt-6 text-[11px] leading-relaxed text-faint">{t("connect.later", { client })}</p>
     </Shell>
   );
 }
