@@ -5052,7 +5052,7 @@ def merge_adjacent(candidates):
     the reader and writer see a sentence that runs across a moment boundary as the one passage it
     is (a moment ending on "...they are called" and the next one carrying on). Keeps the order of
     first appearance; a joined passage keeps its first moment's id, time and link, and lists every
-    moment it holds in `_merged` (for counts and the relevant-moments download)."""
+    moment it holds in `_merged` (for counts and the relevant-moments download) and `_parts` (time, text)."""
     where = {}
     for i, c in enumerate(candidates):
         pos = _chunk_pos(c)
@@ -5082,6 +5082,7 @@ def merge_adjacent(candidates):
             continue
         parts = [candidates[j] for j in run]
         out.append({**parts[0], "text": " ".join(x.get("text", "") for x in parts),
+                    "_parts": [(x.get("timestamp"), x.get("text", "")) for x in parts],
                     "_merged": [x.get("chunk_id") for x in parts]})
     return out
 
@@ -5611,6 +5612,7 @@ MCP_RESULTS_DEFAULT, MCP_RESULTS_MAX = 20, 40
 MCP_PER_VIDEO = 3      # passages from any one video, so one search spans many lectures
 MCP_TEXT_MAX = 60000   # characters returned by one call, at most
 MCP_READ_MINUTES, MCP_READ_MAX_MINUTES = 5, 20
+MCP_MARK_SECONDS = 15  # how often a passage or transcript shows the time it has reached
 MCP_VIDEOS_MAX = 150   # videos listed one by one by find_videos
 
 
@@ -5711,6 +5713,21 @@ def _mcp_clip(blocks, intro, more_note):
     return "\n\n".join(out)
 
 
+def _mcp_timed(parts, end=None):
+    """[(seconds, text)] as one text with a "(t=SECONDS)" mark about every MCP_MARK_SECONDS, so a link can
+    open near the words themselves. The archive only knows when each minute or so of speech starts, so
+    the marks are placed by how far into it the words come. `end`: when the last part ends, if known."""
+    out = []
+    for i, (sec, text) in enumerate(parts):
+        words = (text or "").split()
+        span = (parts[i + 1][0] if i + 1 < len(parts) else end or sec + CHUNK_SECONDS) - sec
+        n = max(1, min(len(words), round(span / MCP_MARK_SECONDS)))
+        for k in range(n):
+            piece = words[len(words) * k // n:len(words) * (k + 1) // n]
+            out.append(f"(t={int(sec + span * k / n)}) " + " ".join(piece))
+    return " ".join(out)
+
+
 def _who_text(ctx, ids, channels, names):
     en = {p[0]: p[1] for p in _people(ctx, channels, names)}
     return ", ".join(en.get(i, i) for i in ids)
@@ -5746,11 +5763,14 @@ def _mcp_search(ctx, args, channels, names):
     for i, c in enumerate(found, 1):
         head = " | ".join(x for x in (c.get("channel"), c.get("via") and f"on {c['via']}", f'"{c.get("title")}"', c.get("date") or "",
                                       f'at {c.get("timestamp")}') if x)
-        blocks.append(f"[{i}] {head}\n{c.get('url')}\nvideo_id: {c.get('video_id')}\n{(c.get('text') or '').strip()}")
+        blocks.append(f"[{i}] {head}\n{c.get('url')}\nvideo_id: {c.get('video_id')}\n"
+                      + _mcp_timed([(_ts_seconds(ts) or 0, text) for ts, text in
+                                    c.get("_parts") or [(c.get("timestamp"), c.get("text"))]]))
     only = f" by {_who_text(ctx, who, scope, names)} only" if who else ""
     intro = (f'{len(found)} passages for "{q}"{only}, best matches first. Each is what was said at that moment of '
-             "the video, transcribed from speech (expect small slips). Link each point you take to its "
-             "passage's URL. A passage can stop before the ruling or its condition: read around it with "
+             "the video, transcribed from speech (expect small slips). Link each point you take to the "
+             "moment its words are said: the passage's URL with t set to the last (t=SECONDS) mark before them. "
+             "The marks are estimates, not his words: leave them out of quotes. A passage can stop before the ruling or its condition: read around it with "
              "read_transcript before you rely on it.")
     return _mcp_clip(blocks, intro, "({n} more passages left out to keep this short - search more narrowly.)"), False
 
@@ -5825,10 +5845,12 @@ def _mcp_read(ctx, args, channels, names):
     name = _channel_name_map(ctx, names, bool(re.search(r"[؀-ۿ]", title))).get(chan, chan)
     head = (f'{name} | "{title}"' + (f" | {date}" if date else "") + f"\n{link(vid, window[0][0])}\n"
             f"Transcript from {fmt_ts(window[0][0])} (the video's transcript runs to about {fmt_ts(rows[-1][0])}). "
-            f"To link a line, use its t: https://youtu.be/{vid}?t=SECONDS")
+            f"To link some words, use the last (t=SECONDS) mark before them: https://youtu.be/{vid}?t=SECONDS. "
+            "The marks are estimates, not his words: leave them out of quotes.")
     body, size = [], 0
     for sec, r in window:
-        line = f"[{r.get('ts')} t={int(sec)}] {(r.get('text') or '').strip()}"
+        after = rows[first + len(body) + 1:first + len(body) + 2]  # the next line, whose start ends this one
+        line = f"[{r.get('ts')}] " + _mcp_timed([(sec, r.get("text"))], after[0][0] if after else None)
         if size + len(line) > MCP_TEXT_MAX and body:
             end = sec
             break

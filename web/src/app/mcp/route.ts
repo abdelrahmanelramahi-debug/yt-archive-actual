@@ -112,7 +112,7 @@ const TOOLS = [
     name: "read_transcript",
     title: "Read a video's transcript",
     description:
-      "Read part of one video's transcript, each line with its time and the t= to put in a link that opens there: the context around a passage (start a minute or two before it), or a whole short lesson. Up to 20 minutes per call; call again to carry on.",
+      "Read part of one video's transcript, with a (t=SECONDS) mark every 15 seconds or so to put in a link that opens there: the context around a passage (start a minute or two before it), or a whole short lesson. Up to 20 minutes per call; call again to carry on.",
     inputSchema: {
       type: "object",
       properties: {
