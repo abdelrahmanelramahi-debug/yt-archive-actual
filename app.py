@@ -6163,7 +6163,7 @@ def _head_text(desk, found):
 # gets a writer of his own and they all write at once, so eight scholars take no longer than one. Each sees
 # only his own scholar's words, so it can't put one man's view under another's name, and every quote is
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
-PANEL_SCHOLARS = 12      # writers at most
+PANEL_SCHOLARS = 16      # writers at most
 PANEL_READS = 3          # stretches of transcript each gets
 PANEL_MORE = 12          # further passages from a search of his own talks, as they are
 PANEL_MAIN = 4           # scholars shown before the page's fold
@@ -6183,7 +6183,7 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
-FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. What he says of a fast is not nearly the same as a prayer. Speaking of the same things in another matter is 0. After 0, stop.
+FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. What he says of a fast is not nearly the same as a prayer. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about.
@@ -6245,7 +6245,10 @@ def _panel_place(words, n, texts):
             span = b[same[0].b:same[-1].b + same[-1].size]
             if len(span) <= 1.4 * len(a):
                 return i, " ".join(span)
-    return None, ""
+    # a quote that runs over into the next line: the longest run of its words that stands in one line
+    size, i, at = max((m.size, i, m.b) for i in lines
+                      for m in [SequenceMatcher(None, a, texts[i].split(), autojunk=False).find_longest_match(0, len(a), 0, len(texts[i].split()))])
+    return (i, " ".join(texts[i].split()[at:at + size])) if size >= 8 else (None, "")
 
 
 def _panel_ask(ctx, prompt, effort):
@@ -6332,6 +6335,7 @@ def _panel_answer(ctx, q, desk, found, timing):
             return part, cost
         if part["fit"] and part.get("position") and part.get("quote"):
             return {**part, "name": name if known else part.get("name") or name}, cost
+        print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
         if again:  # he may have ruled on it, so an unusable part gets a second try
             part, more = write(job, again=False)
             return part, cost + more
