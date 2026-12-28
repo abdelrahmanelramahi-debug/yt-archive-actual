@@ -25,7 +25,7 @@ const INSTRUCTIONS = `La Tafti (لا تفتي, "don't issue fatwas") is a search
 What it is for: getting an obscure question answered by a scholar the user trusts, in his own words, one click from the minute he said it. The answer is often in a video about something else: a question about blood on a bandage, answered 23 minutes into a lesson on Hajj because a student asked. So judge a passage by what is said in it, never by the video's title, and when that is where the answer was, name the lesson.
 
 Finding the answer yourself (most questions; doesn't use the account's daily answers):
-1. Two or three search_lectures calls: the user's exact situation, the same in other words, and the general rule behind it. Give each 5 to 8 arabic_terms, mostly one or two words: the fiqh term, the wording of a hadith on it, and the plain words a caller would use, with the everyday verb (ينسى, يشك) and not only the noun. Many channels match only exact Arabic words, and long phrases rarely match, so few results mean the words were too narrow, not that nothing was said.
+1. Two or three search_lectures calls: the user's exact situation, the same in other words, and the general rule behind it. Give each 5 to 8 arabic_terms, mostly one or two words: the fiqh term, the wording of a hadith on it, and the plain words a caller would use, with the everyday verb (ينسى, يشك) and not only the noun. A singular doesn't find a plural built differently (قبر, قبور), nor the reverse: give both. Many channels match only exact Arabic words, and long phrases rarely match, so few results mean the words were too narrow, not that nothing was said.
 2. read_transcript around every passage that could bear on the answer. A passage is about a minute and can stop before the ruling, miss its condition, or be a caller's words or a view the scholar goes on to reject.
 3. Search again for what is still open, in the scholars' own wording. Look for each part of the question (is it allowed, is the prayer valid, what to do now). Before saying something isn't addressed, search for it by itself at least twice, in different words.
 
@@ -70,7 +70,7 @@ const TOOLS = [
           items: { type: "string" },
           maxItems: 12,
           description:
-            'Arabic words a scholar or caller would say about this, mostly one or two words each, e.g. ["السبلان", "إعفاء اللحية"]. Many channels are matched only by their exact Arabic words, so always include some; rare technical terms are found first.',
+            'Arabic words a scholar or caller would say about this, mostly one or two words each, e.g. ["السبلان", "إعفاء اللحية"]. Many channels are matched only by their exact Arabic words, so always include some, with both the singular and a plural built differently (قبر, قبور); rare technical terms are found first.',
         },
         other_phrasings: {
           type: "array",
