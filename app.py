@@ -5972,7 +5972,9 @@ HEAD_SEARCHES = 6        # one set of words often misses the ruling, and more se
 HEAD_RESULTS = 150       # passages per search: a bigger list takes the search no longer
 HEAD_PASSAGE = 1200      # characters of each passage the quick model sees
 HEAD_PICKS = 10          # passages read around
-HEAD_BATCH = 90          # passages one quick-model call chooses from; the calls run side by side
+HEAD_POOL = 280          # passages the quick model chooses from, the likeliest of all that were found
+HEAD_SURE = 6            # the likeliest of those are read whatever it chooses
+HEAD_BATCH = 60          # passages one quick-model call chooses from; the calls run side by side
 HEAD_MINUTES = 5
 HEAD_OTHERS = 36         # further passages handed over as they are, the quick model's other picks first
 HEAD_CLIPS = 4           # shown on the page
@@ -5986,15 +5988,18 @@ HEAD_PLAN_TOOL = {
             "query": {"type": "string", "description": "What to find, as a full question in English."},
             "arabic_terms": {"type": "array", "items": {"type": "string"}}},
             "required": ["query", "arabic_terms"]}},
+        "things": {"type": "array", "items": {"type": "array", "items": {"type": "string"}},
+                   "description": "The 2 to 4 things that make this question what it is, each as a list of words for that one thing."},
         "scholars": {"type": "array", "items": {"type": "string"},
                      "description": "Ids of the scholars the question names. Empty when it names none."}},
-        "required": ["searches", "scholars"]},
+        "required": ["searches", "things", "scholars"]},
 }
 HEAD_PLAN_PROMPT = """Someone asks an archive of Islamic lectures and Q&A, most of it in Arabic:
 {q}
 
 Write {n} searches for passages that answer it: two on the exact situation, two with it in the plain words different callers would use, and two on the general rule behind it.
 Give each 5 to 8 Arabic terms without harakat. The Arabic transcripts match exact words only, and long phrases rarely match, so make most terms one or two words: the fiqh term, the wording of a hadith on it, the everyday noun and the everyday verb. A term also finds longer words that begin with it, with or without ال, but not other forms, so when a noun's plural is a different shape (مسجد, مساجد) give both. Don't repeat the same terms across the searches: the second of each pair says it with other words, such as another name for the thing or another verb. Keep each query under 12 words.
+Then give the 2 to 4 things that make the question what it is (the object, what is done with it, the situation), the most particular first. For each, list the single words a speaker might use for it: the Arabic singular and plural, other common names, the verb in two or three forms (يمسح, امسح, مسح), and the English word. A passage that mentions several of these things is read first, so leave out words so general that they are in every lesson.
 If the question names a scholar from this list, give his id. Otherwise leave scholars empty.
 
 id | name
@@ -6057,7 +6062,16 @@ def _head_find(ctx, q, desk, timing):
             if not ids & seen:
                 pool.append(c)
             seen |= ids
-    timing.append(("search", time.monotonic() - t))
+    # A passage that speaks of the object, the act and the situation together is far likelier to be about this
+    # question than one that has a single word of it, however rare, so those are looked at first.
+    things = [[w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)]
+    things = [re.compile("|".join(r"(?<!\w)(?:[وف]?(?:ال|بال|لل|[بلك])?)" + re.escape(norm_text(w).lower()) for w in g)) for g in things if g]
+    sure = []
+    if len(things) > 1:
+        hits = {c["chunk_id"]: sum(bool(x.search(norm_text(c.get("text") or "").lower())) for x in things) for c in pool}
+        pool = sorted(pool, key=lambda c: -hits[c["chunk_id"]])[:HEAD_POOL]
+        sure = [n for n, c in enumerate(pool[:HEAD_SURE], 1) if hits[c["chunk_id"]] >= max(2, len(things) - 1)]
+    timing.append((f"search, {len(sure)} sure", time.monotonic() - t))
     if not pool:
         return None, usd
     t = time.monotonic()
@@ -6082,6 +6096,8 @@ def _head_find(ctx, q, desk, timing):
     chosen = [found for found, _ in chosen if not isinstance(found, Exception)]
     # the closest to the question first, and among equals the most direct of each batch
     ranked = sorted((-p["fit"] if p.get("fit") in (1, 2, 3) else 0, i, p["n"], p) for found in chosen for i, p in enumerate(found))
+    said = {n: p for *_, n, p in ranked}
+    ranked = sorted(ranked + [(-2.5, i, n, said.get(n) or {}) for i, n in enumerate(sure)], key=lambda x: x[:3])
     picks = {}
     for *_, n, p in ranked:
         picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
@@ -6127,7 +6143,7 @@ def _head_text(desk, found):
 PANEL_SCHOLARS = 10      # writers at most
 PANEL_READS = 3          # stretches of transcript each gets
 PANEL_MAIN = 4           # scholars shown before the page's fold
-PANEL_MIN = 2            # fewer than this answering the question: the searching writer takes over
+PANEL_MIN = 2            # fewer than this ruling on the very question: the searching writer takes over
 PANEL_TIMEOUT = 40
 
 PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
@@ -6141,7 +6157,7 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
-FIT: 3 if he rules on this very question, 2 if on nearly the same case, 1 if he only gives a general rule that applies to it, 0 if he gives no ruling on it. After 0, stop.
+FIT: 3 if he rules on this very question, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. Speaking of the same things in another matter is 0. After 0, stop.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about.
 QUOTE [number]: the one or two sentences that carry his ruling, exactly as they stand
@@ -6281,7 +6297,7 @@ def _panel_answer(ctx, q, desk, found, timing):
     found["off"] = {n for ns, (p, _) in zip(given, written) if p and p["fit"] == 0 for n in ns}
     timing.append((f"panel of {len(jobs)}, {lost} lost (" + ", ".join(
         f"{job[0]} {p['fit'] if p else '-'}" for job, (p, _) in zip(jobs, written)) + ")", time.monotonic() - t))
-    if len(parts) < PANEL_MIN:
+    if sum(p["fit"] == 3 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
         return "", usd
     t = time.monotonic()
     shown = [f"Part {i}: {p['name']} (" + {3: "on this very question", 2: "on nearly the same case", 1: "only a general rule"}[p["fit"]]
@@ -6631,8 +6647,8 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         yield ("clips", clips)
     if found:
         yield ("status", "reading")
-        # one man's view is one writer's work anyway, and Deep is for going on searching
-        if mode != "deep" and not found["named"] and len(desk.people) > 1:
+        # on trial in Quick only; one man's view is one writer's work anyway
+        if mode == "quick" and not found["named"] and len(desk.people) > 1:
             try:
                 written, cost = _panel_answer(ctx, q, desk, found, timing)
                 usd += cost
