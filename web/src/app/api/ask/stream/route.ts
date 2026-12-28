@@ -28,6 +28,7 @@ export async function POST(req: NextRequest) {
   let body: {
     question?: string;
     channels?: string[];
+    speakers?: string[];
     mode?: string;
     style?: string;
     cand_max?: number;
@@ -45,6 +46,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Please type a question." }, { status: 400 });
   }
   const channels = Array.isArray(body?.channels) ? body.channels : undefined;
+  const speakers = Array.isArray(body?.speakers) ? body.speakers : undefined; // searched within the channels below
   const mode = typeof body?.mode === "string" ? body.mode : undefined;
   const style = typeof body?.style === "string" ? body.style : undefined;
   // chat mode: one message in a conversation (its own, cheaper daily allowance). The earlier turns
@@ -114,6 +116,7 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify({
         question,
         channels: effectiveChannels,
+        speakers,
         mode,
         style,
         channel_names: Object.keys(names).length ? names : undefined,

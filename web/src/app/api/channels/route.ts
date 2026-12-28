@@ -8,6 +8,15 @@ import { stripCost } from "../../../lib/no-cost";
 const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
 const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
+type BrainSpeaker = {
+  id: string;
+  en: string;
+  ar: string;
+  person: boolean; // false: a channel's own entry (nobody listed speaks on it, or what is left of a shared one)
+  main: string | null;
+  covers: Record<string, [number, number]>; // channel slug -> [moments, videos]
+};
+
 export async function GET(req: NextRequest) {
   const auth = await verifyIdToken(req.headers.get("authorization"));
   try {
@@ -24,6 +33,28 @@ export async function GET(req: NextRequest) {
       } catch {
         /* leave the list as-is on a transient visibility read error */
       }
+    }
+    // the people to pick from: each with only the channels this account can see, so nobody is listed whose
+    // every video is hidden (while an older brain is still up there are none, and the page
+    // searches everyone without a picker)
+    if (data && Array.isArray(data.speakers) && Array.isArray(data.channels)) {
+      const visible = new Set(data.channels.map((c: { slug: string }) => c.slug));
+      const names = await channelNameOverrides();
+      data.speakers = (data.speakers as BrainSpeaker[]).flatMap((s) => {
+        const slugs = Object.keys(s.covers).filter((slug) => visible.has(slug));
+        if (!slugs.length) return [];
+        const o = s.main ? names[s.main] : undefined; // the admin's name for their main channel is their name
+        return [{
+          id: s.id,
+          person: s.person,
+          main: s.main,
+          name: s.en,
+          en: o?.en || o?.ar || s.en,
+          ar: o?.ar || o?.en || s.ar,
+          slugs,
+          videos: slugs.reduce((n, slug) => n + s.covers[slug][1], 0),
+        }];
+      });
     }
     // the headline totals count only the channels this account can see (the brain sends per-channel
     // counts; an older brain without them keeps its site-wide totals)

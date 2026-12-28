@@ -55,7 +55,8 @@ type Source = {
   n: number;
   timestamp: string;
   title: string;
-  channel: string | null;
+  channel: string | null; // who is speaking (a channel's name when that isn't one person)
+  via?: string | null; // the channel it is on, when it isn't their own
   date: string | null;
   url: string;
   video_id?: string | null; // lets the card fetch the whole video's transcript on demand
@@ -181,6 +182,7 @@ function lightSource(s: Source, withContext = true) {
     timestamp: s.timestamp,
     title: s.title,
     channel: s.channel ?? null,
+    via: s.via ?? null,
     date: s.date ?? null,
     url: s.url,
     video_id: s.video_id ?? null,
@@ -191,7 +193,9 @@ function lightSource(s: Source, withContext = true) {
   };
 }
 
-type Channel = { slug: string; name: string; kind: string; en?: string; ar?: string };
+type Channel = { slug: string; name: string; kind: string; en?: string; ar?: string; videos?: number; shared?: boolean };
+// someone to search: a person, or (person: false) a channel that isn't one person's
+type Speaker = { id: string; person: boolean; main: string | null; name: string; en?: string; ar?: string; slugs: string[]; videos: number };
 type Mode = { id: string; label: string; usd?: number }; // usd reaches admins only
 
 // A channel's display name in the current interface language: the admin override for that language,
@@ -199,6 +203,17 @@ type Mode = { id: string; label: string; usd?: number }; // usd reaches admins o
 function channelName(c: { name: string; en?: string; ar?: string }, lang: Lang): string {
   const pick = lang === "ar" ? c.ar || c.en : c.en || c.ar;
   return (pick || c.name || "").trim() || c.name;
+}
+
+// A name as typed in the picker's search box, loosely: case, harakat, Arabic letter forms and spaces ignored.
+function foldName(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")
+    .replace(/[أإآٱ]/g, "ا")
+    .replace(/ى/g, "ي")
+    .replace(/ة/g, "ه")
+    .replace(/[\s\-'’.]/g, "");
 }
 
 // Admin name-override map helpers: drop blank entries, and a stable string for change detection.
@@ -391,14 +406,18 @@ function ModePicker({ modes, mode, onChange, showCost = false }: { modes: Mode[]
   );
 }
 
-// Which channels to search. Defaults to all; a subset narrows the search (and the cost).
-function ChannelPicker({
+// Who to search. Everyone by default; picking a sheikh covers all their videos, on their own channel and on
+// the shared ones they appear on. What isn't one person's (a dawah channel, the few videos on a shared
+// channel that name nobody we list) is picked as a channel, in its own group underneath.
+function SpeakerPicker({
+  speakers,
   channels,
   selected,
   onChange,
   compact,
   dropUp = true,
 }: {
+  speakers: Speaker[];
   channels: Channel[];
   selected: Set<string>;
   onChange: (next: Set<string>) => void;
@@ -406,10 +425,19 @@ function ChannelPicker({
   dropUp?: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const [find, setFind] = useState("");
+  const [place, setPlace] = useState({ left: 0, width: 320 });
   const ref = useRef<HTMLDivElement>(null);
   const { lang, t } = useLang();
-  const all = selected.size === channels.length;
-  const label = all ? "All channels" : selected.size === 0 ? "No channels" : `${selected.size} of ${channels.length}`;
+  const all = selected.size === speakers.length;
+  const only = selected.size === 1 ? speakers.find((s) => selected.has(s.id)) : undefined;
+  const label = all
+    ? t("speakers.all")
+    : selected.size === 0
+      ? t("speakers.none")
+      : only
+        ? channelName(only, lang)
+        : t("speakers.some", { n: selected.size, total: speakers.length });
 
   useEffect(() => {
     if (!open) return;
@@ -420,20 +448,50 @@ function ChannelPicker({
     return () => document.removeEventListener("mousedown", onDoc);
   }, [open]);
 
-  function toggle(slug: string) {
+  // the list opens from the button's left edge, shifted as needed to stay on a phone's screen
+  function openOrClose() {
+    const x = ref.current?.getBoundingClientRect().left ?? 0;
+    const room = document.documentElement.clientWidth - 32;
+    const width = Math.min(320, room);
+    setPlace({ left: Math.max(16, Math.min(x, 16 + room - width)) - x, width });
+    setOpen((o) => !o);
+  }
+
+  function toggle(id: string) {
     const next = new Set(selected);
-    if (next.has(slug)) next.delete(slug);
-    else next.add(slug);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
     onChange(next);
   }
+
+  const bySlug = new Map(channels.map((c) => [c.slug, c]));
+  // the line under a name: where the videos are, when that isn't simply their own channel
+  function whereOf(s: Speaker): string {
+    if (!s.person) {
+      const ch = bySlug.get(s.slugs[0]);
+      return ch?.videos && ch.videos > s.videos ? t("speakers.others") : "";
+    }
+    const shared = s.slugs.filter((slug) => bySlug.get(slug)?.shared);
+    if (!shared.length) return "";
+    const names = shared.map((slug) => channelName(bySlug.get(slug)!, lang));
+    return [...(shared.length < s.slugs.length ? [t("speakers.own")] : []), ...names].join(" · ");
+  }
+  const want = foldName(find);
+  const shown = speakers
+    .filter((s) => !want || [s.name, s.en, s.ar].some((n) => foldName(n || "").includes(want)))
+    .sort((a, b) => b.videos - a.videos);
+  const groups = [
+    { key: "speakers.people", list: shown.filter((s) => s.person) },
+    { key: "speakers.channels", list: shown.filter((s) => !s.person) },
+  ].filter((g) => g.list.length);
 
   return (
     <div className="relative" ref={ref}>
       {compact ? (
         <button
           type="button"
-          onClick={() => setOpen((o) => !o)}
-          aria-label={`Channels: ${label}`}
+          onClick={openOrClose}
+          aria-label={label}
           title={label}
           className={`grid h-9 w-9 place-items-center rounded-xl border bg-raised/70 transition hover:border-line2 ${
             all ? "border-line text-muted" : "border-accent/60 text-accent"
@@ -446,13 +504,13 @@ function ChannelPicker({
       ) : (
         <button
           type="button"
-          onClick={() => setOpen((o) => !o)}
+          onClick={openOrClose}
           className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-raised/70 px-3 py-1.5 text-[13px] font-medium text-ink transition hover:border-line2"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden className="text-muted">
             <path d="M4 7h16M7 12h10M10 17h4" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
           </svg>
-          {label}
+          <span dir="auto">{label}</span>
           <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden className="text-faint">
             <path d={dropUp ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
           </svg>
@@ -460,12 +518,22 @@ function ChannelPicker({
       )}
       {open && (
         <div
-          className={`absolute left-0 z-30 max-h-80 w-72 overflow-auto rounded-xl border border-line bg-raised p-1.5 ${
+          style={place}
+          className={`absolute z-30 max-h-80 overflow-auto rounded-xl border border-line bg-raised p-1.5 ${
             dropUp
               ? "bottom-full mb-1.5 shadow-[0_-16px_40px_-16px_rgba(35,33,27,0.4)]"
               : "top-full mt-1.5 shadow-[0_16px_40px_-16px_rgba(35,33,27,0.4)]"
           }`}
         >
+          <input
+            type="search"
+            value={find}
+            onChange={(e) => setFind(e.target.value)}
+            placeholder={t("speakers.find")}
+            aria-label={t("speakers.find")}
+            dir="auto"
+            className="mb-1 w-full rounded-lg border border-line bg-paper px-2.5 py-1.5 text-base text-ink outline-none placeholder:text-faint focus:border-accent sm:text-sm"
+          />
           <div className="flex items-center justify-between px-2 py-1 text-xs">
             {all ? (
               <button type="button" className="font-medium text-accent hover:underline" onClick={() => onChange(new Set())}>
@@ -473,7 +541,7 @@ function ChannelPicker({
               </button>
             ) : (
               <>
-                <button type="button" className="font-medium text-accent hover:underline" onClick={() => onChange(new Set(channels.map((c) => c.slug)))}>
+                <button type="button" className="font-medium text-accent hover:underline" onClick={() => onChange(new Set(speakers.map((s) => s.id)))}>
                   {t("channels.selectAll")}
                 </button>
                 <button type="button" className="text-muted hover:text-ink" onClick={() => onChange(new Set())}>
@@ -482,21 +550,45 @@ function ChannelPicker({
               </>
             )}
           </div>
-          {channels.map((c) => (
-            <label
-              key={c.slug}
-              className="flex cursor-pointer items-center gap-2.5 rounded-lg px-2 py-1.5 hover:bg-paper"
-            >
-              <input
-                type="checkbox"
-                checked={selected.has(c.slug)}
-                onChange={() => toggle(c.slug)}
-                className="h-4 w-4 shrink-0 accent-[var(--color-accent)]"
-              />
-              <span className="min-w-0 flex-1 truncate text-sm text-ink" dir="auto">
-                {channelName(c, lang)}
-              </span>
-            </label>
+          {groups.length === 0 && <p className="px-2 py-3 text-sm text-faint">{t("speakers.noMatch")}</p>}
+          {groups.map((g) => (
+            <div key={g.key}>
+              <p className="px-2 pb-0.5 pt-2 text-[11px] font-medium text-faint">{t(g.key)}</p>
+              {g.list.map((s) => {
+                const where = whereOf(s);
+                return (
+                  <div key={s.id} className="flex items-center rounded-lg hover:bg-paper">
+                    <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5 px-2 py-1.5">
+                      <input
+                        type="checkbox"
+                        checked={selected.has(s.id)}
+                        onChange={() => toggle(s.id)}
+                        className="h-4 w-4 shrink-0 accent-[var(--color-accent)]"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm text-ink" dir="auto">
+                          {channelName(s, lang)}
+                        </span>
+                        {where && (
+                          <span className="block truncate text-[11px] text-faint" dir="auto">
+                            {where}
+                          </span>
+                        )}
+                      </span>
+                    </label>
+                    {/* everyone starts ticked, so this is the one-tap way to a single sheikh */}
+                    <button
+                      type="button"
+                      onClick={() => onChange(new Set([s.id]))}
+                      aria-label={`${t("speakers.only")}: ${channelName(s, lang)}`}
+                      className="shrink-0 px-2 py-1.5 text-xs text-muted hover:text-accent hover:underline"
+                    >
+                      {t("speakers.only")}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           ))}
         </div>
       )}
@@ -748,7 +840,8 @@ export default function Home() {
   const [dailyCap, setDailyCap] = useState(DAILY_CAP); // per-account; an admin can raise it
   const [channels, setChannels] = useState<Channel[]>([]);
   const [modes, setModes] = useState<Mode[]>([]);
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [speakers, setSpeakers] = useState<Speaker[]>([]);
+  const [selected, setSelected] = useState<Set<string>>(new Set()); // speaker ids
   const [mode, setMode] = useState("standard");
   const [customMoments, setCustomMoments] = useState(1500); // admin "custom" depth: moments read in
   const [customTokens, setCustomTokens] = useState(16000);  // admin "custom" depth: answer length (tokens)
@@ -969,12 +1062,12 @@ export default function Home() {
       upd({ status: "error", error: t("err.signInAgain") });
       return;
     }
-    const useSubset = channels.length > 0 && selected.size > 0 && selected.size < channels.length;
+    const useSubset = selected.size > 0 && selected.size < speakers.length;
     const payload = {
       question: text,
       chat: true,
       mode: mode === "custom" ? "deep" : mode,
-      channels: useSubset ? [...selected] : undefined,
+      speakers: useSubset ? [...selected] : undefined,
       history: prior.flatMap((tn) => [
         { role: "user", content: tn.q },
         { role: "assistant", content: tn.answer },
@@ -1163,7 +1256,9 @@ export default function Home() {
         const d = await r.json();
         const chs: Channel[] = Array.isArray(d.channels) ? d.channels : [];
         setChannels(chs);
-        setSelected(new Set(chs.map((c) => c.slug)));
+        const sps: Speaker[] = Array.isArray(d.speakers) ? d.speakers : [];
+        setSpeakers(sps);
+        setSelected(new Set(sps.map((s) => s.id)));
         if (Array.isArray(d.modes) && d.modes.length) setModes(d.modes);
         if (d.default_mode) setMode(d.default_mode);
         if (typeof d.total_moments === "number" && typeof d.total_videos === "number") {
@@ -1208,9 +1303,9 @@ export default function Home() {
       return;
     }
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
-    const useSubset = channels.length > 0 && selected.size > 0 && selected.size < channels.length;
+    const useSubset = selected.size > 0 && selected.size < speakers.length;
     const custom = mode === "custom" && isAdmin ? { cand_max: customMoments, answer_max: customTokens } : {};
-    const payload = { question: text, mode, style, channels: useSubset ? [...selected] : undefined, ...custom };
+    const payload = { question: text, mode, style, speakers: useSubset ? [...selected] : undefined, ...custom };
     // Prefer the streaming answer; fall back to the one-shot endpoint if a stream can't be opened.
     setLive(true);
     try {
@@ -1500,7 +1595,7 @@ export default function Home() {
   const chatActive = chatView && turns.length > 0; // a conversation is on screen (bar pinned at the bottom)
   const chatBusy = turns.some((tn) => tn.status === "loading" || tn.status === "streaming");
   const landing = chatView ? !chatActive : status === "idle";
-  const noneSelected = channels.length > 0 && selected.size === 0;
+  const noneSelected = speakers.length > 0 && selected.size === 0;
   // this account's searchable moments (only the channels it can see), for the depth and loading copy
   const momentsLabel = totals ? heroMoments(totals.moments) : undefined;
   // admins get a 4th "Custom" depth whose cost tracks the dials; everyone else sees the server's modes
@@ -1652,7 +1747,9 @@ export default function Home() {
                     </span>
                   )}
                   {!chatView && <StyleToggle value={style} onChange={setStyle} />}
-                  <ChannelPicker channels={channels} selected={selected} onChange={setSelected} compact dropUp={landing || chatActive} />
+                  {speakers.length > 0 && (
+                    <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={setSelected} compact dropUp={landing || chatActive} />
+                  )}
                   <ModeDropup
                     modes={displayModes}
                     mode={mode}
@@ -1672,10 +1769,10 @@ export default function Home() {
                     <p className="text-[13px] text-danger">{t("controls.pickOne")}</p>
                   ) : (
                     <p className="text-[13px] text-faint">
-                      {t("controls.channelCount", { n: selected.size, s: selected.size === 1 ? "" : "s" })}
+                      {t("controls.speakerCount", { n: selected.size, s: selected.size === 1 ? "" : "s" })}
                     </p>
                   )}
-                  <ChannelPicker channels={channels} selected={selected} onChange={setSelected} />
+                  {speakers.length > 0 && <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={setSelected} />}
                 </div>
                 <div className="flex flex-col items-end gap-2">
                   {!chatView && <ModeExplainer modes={displayModes} moments={momentsLabel} showCost={isAdmin} />}
@@ -2839,7 +2936,7 @@ function DownloadAll({ result }: { result: Answer }) {
 
   function downloadCited() {
     const parts = result.sources.map((s) => {
-      const head = [`[${s.n}] ${s.title || ""}`, [s.channel, s.date, s.timestamp].filter(Boolean).join(" · "), s.url]
+      const head = [`[${s.n}] ${s.title || ""}`, [s.channel, s.via, s.date, s.timestamp].filter(Boolean).join(" · "), s.url]
         .filter(Boolean)
         .join("\n");
       const lines = (s.context ?? []).map((l) => (l.ts ? `[${l.ts}] ${l.text}` : l.text)).join("\n");
@@ -2910,7 +3007,7 @@ function DownloadAll({ result }: { result: Answer }) {
 function buildTranscriptFile(s: Source, lines: Line[]) {
   const head = [
     s.title || "",
-    [s.channel, s.date].filter(Boolean).join(" · "),
+    [s.channel, s.via, s.date].filter(Boolean).join(" · "),
     s.url || "",
   ].filter(Boolean).join("\n");
   const body = lines.map((l) => (l.ts ? `[${l.ts}] ${l.text}` : l.text)).join("\n");
@@ -3000,6 +3097,7 @@ function SourceCard({ s, anchor }: { s: Source; anchor?: string }) {
             <span className="mt-1 block text-xs text-faint">
               <span className="font-medium text-accent group-hover:underline">{s.timestamp}</span>
               {s.channel ? ` · ${s.channel}` : ""}
+              {s.via ? ` · ${s.via}` : ""}
               {s.date ? ` · ${s.date}` : ""}
             </span>
           </a>
