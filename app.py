@@ -5957,7 +5957,9 @@ AGENT_NUDGE = ("Before you write: read around the passages you would rely on, an
                "these don't answer.")  # sent once, after the first search
 AGENT_CHECK = ("Go through the question part by part: whether the thing itself is allowed, whether the prayer or act is valid, "
                "what to do now, and each case it could mean. For any part that no passage rules on yet, search for that part "
-               "by itself, in the plain words a caller would use and in the words the scholars used in what you have read.")  # once, after the second
+               "by itself, in the plain words a caller would use and in the words the scholars used in what you have read. "
+               # among everyone, one scholar's answer to a side case ranks too low to be shown
+               "Search for it twice in the same turn: among everyone, and with `scholars` set to the people you will quote.")  # once, after the second
 
 
 def _agent_language(ctx, q):
