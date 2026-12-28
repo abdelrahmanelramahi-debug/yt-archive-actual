@@ -5999,7 +5999,7 @@ HEAD_PLAN_PROMPT = """Someone asks an archive of Islamic lectures and Q&A, most 
 
 Write {n} searches for passages that answer it: two on the exact situation, two with it in the plain words different callers would use, and two on the general rule behind it.
 Give each 5 to 8 Arabic terms without harakat. The Arabic transcripts match exact words only, and long phrases rarely match, so make most terms one or two words: the fiqh term, the wording of a hadith on it, the everyday noun and the everyday verb. A term also finds longer words that begin with it, with or without ال, but not other forms, so when a noun's plural is a different shape (مسجد, مساجد) give both. Don't repeat the same terms across the searches: the second of each pair says it with other words, such as another name for the thing or another verb. Keep each query under 12 words.
-Then give the 2 to 4 things that make the question what it is (the object, what is done with it, the situation), the most particular first. For each, list the single words a speaker might use for it: the Arabic singular and plural, other common names, the verb in two or three forms (يمسح, امسح, مسح), and the English word. A passage that mentions several of these things is read first, so leave out words so general that they are in every lesson.
+Then give the 2 to 4 things that make the question what it is (the object, what is done with it, the situation), the most particular first. For each, list the single words a speaker might use for it: the Arabic singular and plural, other common names, the verb in two or three forms and its noun (يمسح, امسح, مسح), and the English word. A passage that mentions several of these things is read first, so leave out words so general that they are in every lesson.
 If the question names a scholar from this list, give his id. Otherwise leave scholars empty.
 
 id | name
@@ -6037,8 +6037,8 @@ HEAD_NOTE = ("The first searches have been done for you, with these words:\n{sea
 
 def _head_find(ctx, q, desk, timing):
     """The first searches of an 'agent' answer: (what they found, usd). Found is None when they came to
-    nothing, else a dict: `searches`; `pool`, every passage; `close`, those that mention nearly every part of
-    the question; `picks`, {place in the pool: the words that
+    nothing, else a dict: `searches`; `pool`, every passage; `words`, for the things the question is
+    about; `parts_in`, how much of that a passage mentions; `picks`, {place in the pool: the words that
     carry the ruling, or ""}, closest to the question first; `named`, whether it asks about certain people."""
     anth, model, usd = ctx["anth"].with_options(timeout=HEAD_TIMEOUT, max_retries=0), ctx["settings"]["tag_model"], 0.0
     t = time.monotonic()
@@ -6065,14 +6065,26 @@ def _head_find(ctx, q, desk, timing):
             seen |= ids
     # A passage that speaks of the object, the act and the situation together is far likelier to be about this
     # question than one that has a single word of it, however rare, so those are looked at first.
-    things = [[w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)]
-    things = [re.compile("|".join(r"(?<!\w)(?:[وف]?(?:ال|بال|لل|[بلك])?)" + re.escape(norm_text(w).lower()) for w in g)) for g in things if g]
-    sure, close = [], set()
+    words = [g for g in ([w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)) if g]
+    things = [re.compile("|".join(r"(?<!\w)(?:[وف]?(?:ال|بال|لل|[بلك])?)" + re.escape(norm_text(w).lower()) for w in g)) for g in words]
+
+    def parts_in(c):
+        """(How many of the things a passage mentions, minus the length of the shortest stretch that has them all).
+        Spoken of in one breath, they are the subject; minutes apart, they often have nothing to do with each other."""
+        text = norm_text(c.get("text") or "").lower()
+        at = sorted((m.start(), k) for k, x in enumerate(things) for m in x.finditer(text))
+        many, last, span = len({k for _, k in at}), {}, len(text)
+        for pos, k in at:
+            last[k] = pos
+            if len(last) == many:
+                span = min(span, pos - min(last.values()))
+        return many, -span
+
+    sure = []
     if len(things) > 1:
-        hits = {c["chunk_id"]: sum(bool(x.search(norm_text(c.get("text") or "").lower())) for x in things) for c in pool}
-        pool = sorted(pool, key=lambda c: -hits[c["chunk_id"]])[:HEAD_POOL]
-        close = {n for n, c in enumerate(pool, 1) if hits[c["chunk_id"]] >= max(2, len(things) - 1)}
-        sure = [n for n in range(1, HEAD_SURE + 1) if n in close]
+        hits = {c["chunk_id"]: parts_in(c)[0] for c in pool}
+        pool = sorted(pool, key=lambda c: hits[c["chunk_id"]], reverse=True)[:HEAD_POOL]
+        sure = [n for n, c in enumerate(pool[:HEAD_SURE], 1) if hits[c["chunk_id"]] >= max(2, len(things) - 1)]
     timing.append((f"search, {len(sure)} sure", time.monotonic() - t))
     if not pool:
         return None, usd
@@ -6104,7 +6116,8 @@ def _head_find(ctx, q, desk, timing):
     for *_, n, p in ranked:
         picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
     timing.append(("pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
-    return {"searches": searches, "pool": pool, "picks": picks, "close": close, "named": bool(who)}, usd
+    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who),
+            "words": [w for i in range(12) for g in words for w in g[i:i + 1]][:12] if len(words) > 1 else [], "parts_in": parts_in}, usd
 
 
 def _head_clips(ctx, found):
@@ -6142,9 +6155,9 @@ def _head_text(desk, found):
 # gets a writer of his own and they all write at once, so eight scholars take no longer than one. Each sees
 # only his own scholar's words, so it can't put one man's view under another's name, and every quote is
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
-PANEL_SCHOLARS = 10      # writers at most
+PANEL_SCHOLARS = 12      # writers at most
 PANEL_READS = 3          # stretches of transcript each gets
-PANEL_MORE = 6           # other passages of his that mention nearly every part of the question, as they are
+PANEL_MORE = 8           # further passages from a search of his own talks, as they are
 PANEL_MAIN = 4           # scholars shown before the page's fold
 PANEL_MIN = 2            # fewer than this ruling on the question or nearly the same case: the searching writer takes over
 PANEL_TIMEOUT = 40
@@ -6244,19 +6257,36 @@ def _panel_answer(ctx, q, desk, found, timing):
     if len(groups) < PANEL_MIN:
         return "", 0.0
     jobs, given = [], list(groups.values())[:PANEL_SCHOLARS]
-    for ns in given:
+
+    def own(ns):
+        """What else he says on it: a condition he gave in another lesson, or the ruling itself where the first
+        look took the wrong passage of his. Those that mention most of the question first."""
+        c = found["pool"][ns[0] - 1]
+        ids = [i for i in ctx["by_video"].get((c["_slug"], c["video_id"])) or () if i in desk.people]
+        if not ids or not found["words"]:
+            return []
+        try:
+            his = desk.run("search_lectures", {"query": q, "arabic_terms": found["words"], "scholars": ids}, 60)[1]
+        except Exception as e:  # an extra
+            print(f"agent panel: no search of {c['channel']}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            return []
+        return sorted((x for x in his if found["parts_in"](x)[0] > 1), key=found["parts_in"], reverse=True)
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        others = list(ex.map(own, given))
+    timing.append(("their own talks", time.monotonic() - t))
+    t = time.monotonic()
+    for ns, extra in zip(given, others):
         cs, lines, windows = [found["pool"][n - 1] for n in ns], {}, []
         for c in cs:
             if len(windows) < PANEL_READS and c["chunk_id"] not in lines:
                 window, more = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": HEAD_MINUTES})[1]
                 windows.append(desk.show("read", (window, more)))
                 lines.update({w["chunk_id"]: w for w in window})
-        # a condition he gave in another lesson would be missed if only the best of his passages were read
-        more = [c for c in (found["pool"][n - 1] for n in sorted(found["close"])) if c["channel"] == cs[0]["channel"]
-                and ctx["by_video"].get((c["_slug"], c["video_id"])) and c["chunk_id"] not in lines][:PANEL_MORE]
-        if more and ctx["by_video"].get((cs[0]["_slug"], cs[0]["video_id"])):
-            windows.append("Single passages from his other talks:\n\n" + desk.show("search", more))
-            lines.update({c["chunk_id"]: c for c in more})
+        extra = [c for c in extra if not set(c.get("_merged") or [c["chunk_id"]]) & set(lines)][:PANEL_MORE]
+        if extra:
+            windows.append("Single passages from his other talks:\n\n" + desk.show("search", extra))
+            lines.update({c["chunk_id"]: c for c in extra})
         # where the first look saw something: the line, with the words that seemed to carry the ruling
         flagged = [f"[{desk.number[at]}]" + (f' ("{found["picks"][n]}")' if found["picks"][n] and found["picks"][n] in " ".join((c.get("text") or "").split()) else "")
                    for n, c in zip(ns, cs) for at in [next((i for i in c.get("_merged") or [c["chunk_id"]] if i in lines), None)] if at]
@@ -6268,7 +6298,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         name, windows, texts, flagged, known = job
         try:
             text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
-                q=q, name=name, flagged=flagged, language=language, lines="\n\n".join(windows)), "high")
+                q=q, name=name, flagged=flagged, language=language, lines="\n\n".join(windows)), "medium")
         except Exception as e:
             if is_credit_error(e):
                 raise
