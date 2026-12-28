@@ -5754,11 +5754,11 @@ def _mcp_search(ctx, args, channels, names):
                         angles=phrasings, given_terms=terms or None, speakers=who)
     found = _apply_channel_names(ctx, q, found, names)
     if not found and who:
-        return (f'Nothing by {_who_text(ctx, who, scope, names)} matched "{q}". Try other phrasings or Arabic terms. '
+        return (f'Nothing by {_who_text(ctx, who, scope, names)} matched "{q}". Try shorter, plainer Arabic terms or other phrasings. '
                 "If it still finds nothing, say so; search other sheikhs only if the user wants that.", False)
     if not found:
-        return (f'Nothing in the archive matched "{q}". Try other phrasings or Arabic terms; if it still '
-                "finds nothing, the archive doesn't cover it.", False)
+        return (f'Nothing in the archive matched "{q}". Try shorter, plainer Arabic terms or other phrasings; '
+                "if it still finds nothing, say you didn't find it.", False)
     blocks = []
     for i, c in enumerate(found, 1):
         head = " | ".join(x for x in (c.get("channel"), c.get("via") and f"on {c['via']}", f'"{c.get("title")}"', c.get("date") or "",
@@ -5772,6 +5772,9 @@ def _mcp_search(ctx, args, channels, names):
              "moment its words are said: the passage's URL with t set to the last (t=SECONDS) mark before them. "
              "The marks are estimates, not his words: leave them out of quotes. A passage can stop before the ruling or its condition: read around it with "
              "read_transcript before you rely on it.")
+    if len(found) < min(n, MCP_RESULTS_DEFAULT) // 2:
+        intro += (f" Only {len(found)} matched, so these words were too narrow to show that nothing else was said: "
+                  "search again with shorter, plainer ones.")
     return _mcp_clip(blocks, intro, "({n} more passages left out to keep this short - search more narrowly.)"), False
 
 
