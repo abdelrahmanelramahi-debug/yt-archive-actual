@@ -8,6 +8,10 @@ import { MOVED } from "../lib/scholar-fold";
 // The pieces of a "By scholar" answer that take the reader to the video: the quote card with its video
 // underneath, and the ▶ time links that stand in for numbered citations.
 
+/* A video's title; one that is only a number ("39") says what it is. */
+export const titled = (title: string, t: (k: string, v?: Record<string, string | number>) => string) =>
+  /\p{L}/u.test(title) ? title : t("title.numbered", { title: title.trim() });
+
 type Line = { ts: string | null; text: string };
 export type MomentSource = {
   n: number;
@@ -193,7 +197,7 @@ export function MomentCard({ lines, sources }: { lines: string[]; sources: Momen
               {t("moments.watch", { time: m.time })}
             </span>
             {/* the lesson's name in full: an answer often sits in a lesson on something else entirely */}
-            <span dir="auto" className="mt-0.5 line-clamp-3 w-fit max-w-full sm:line-clamp-2 text-[13px] leading-snug text-ink">{s.title}</span>
+            <span dir="auto" className="mt-0.5 line-clamp-3 w-fit max-w-full sm:line-clamp-2 text-[13px] leading-snug text-ink">{titled(s.title, t)}</span>
             <span className="block text-[12px] leading-snug text-muted">
               {/* the heading above names the speaker, so this says where the video is */}
               <bdi>{name(s.via ?? s.channel ?? "")}</bdi>

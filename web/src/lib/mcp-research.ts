@@ -11,7 +11,7 @@ const TEXT_MAX = 60000; // characters one tool reply holds, at most
 
 type Line = { ts?: string | null; text?: string };
 type Quote = { kind?: string; ref?: string; book_en?: string; num?: string; ar_full?: string; en?: string };
-type Source = {
+export type Source = {
   n: number;
   timestamp?: string;
   title?: string;
@@ -53,7 +53,7 @@ export const toolText = (text: string, isError = false): ToolResult => ({ conten
 const clip = (s: string) => (s.length > TEXT_MAX ? s.slice(0, TEXT_MAX) + "\n\n(cut short here)" : s);
 
 // as the website stores a source card in history: the transcript window kept, the long hadith text dropped
-const lightSource = (s: Source) => ({
+export const lightSource = (s: Source) => ({
   n: s.n,
   timestamp: s.timestamp ?? "",
   title: s.title ?? "",
