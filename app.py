@@ -3297,6 +3297,7 @@ _KW_SELECT = ("SELECT info.chunk_id, info.video_id, info.title, info.date, info.
               "WHERE fts MATCH ?{only} ORDER BY bm25(fts) LIMIT ?")
 KW_RARE_MAX = 40  # a search term found in at most this many moments of a channel counts as rare there
 KW_RARE_PER = 8   # moments holding a rare term, taken from each channel ahead of the broad search
+KW_MEET = 400     # moments of one channel in which the things a question is about meet
 KW_PAIR_TERMS = 8  # how many of the caller's terms are tried two by two (28 pairs)
 
 
@@ -3367,6 +3368,29 @@ def kw_pair_search(ch, terms, limit=KW_RARE_PER, keep=None):
     finally:
         con.close()
     return out
+
+
+def kw_meet_search(ch, groups, limit=KW_MEET, keep=None):
+    """The moments of this channel that speak of all the things a question is about, or of all but one,
+    best first. Each thing is a list of words for it. No ranking of single words can do this: a sheikh with
+    hundreds of hours says each word often, and the one minute that has them together is lost among them."""
+    parts = [x for x in (" OR ".join(ph for ph in _fts_phrases(g) if re.search(r"[؀-ۿ]", ph)) for g in groups) if x]
+    if len(parts) < 2 or not (cpaths(ch)["search"] / "keyword.db").exists():
+        return []
+    out, con = {}, kw_db(ch)
+    only = _kw_only(con, keep)
+    try:
+        for size in range(len(parts), max(1, len(parts) - 2), -1):
+            for some in combinations(parts, size):
+                for row in _kw_rows(con.execute(_KW_SELECT.format(only=only), (" AND ".join(f"({x})" for x in some), limit)).fetchall()):
+                    out.setdefault(row["chunk_id"], row)
+            if len(out) >= limit:
+                break
+    except Exception as e:  # an extra to the ordinary searches
+        print(f"kw_meet_search {ch['slug']}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+    finally:
+        con.close()
+    return list(out.values())
 
 
 def _kw_video_rows(con, video_id, cols):
@@ -5978,6 +6002,9 @@ HEAD_BATCH = 60          # passages one quick-model call chooses from; the calls
 HEAD_MINUTES = 5
 HEAD_OTHERS = 36         # further passages handed over as they are, the quick model's other picks first
 HEAD_CLIPS = 4           # shown on the page
+HEAD_EACH = 20           # with a reader for each scholar: his passages that mention most of the question
+HEAD_EACH_MORE = 8       # and his best from the ordinary searches
+HEAD_READERS = 40        # scholars read this way at most, all at once
 HEAD_TIMEOUT = 12        # seconds for one quick-model call; past it the answer goes on without a head start
 
 HEAD_PLAN_TOOL = {
@@ -6030,16 +6057,31 @@ For each, copy the 6 to 15 words in a row that carry the scholar's ruling, exact
 {passages}
 
 Use the picks tool."""
+HEAD_READER_PROMPT = """A question to an archive of Islamic lectures and Q&A:
+{q}
+
+Below are numbered passages, about a minute each, from the talks of one speaker: {name}. Find where he answers this question. Pick up to {n}, most direct first: first those in which he rules on this very question, or a caller asks it (the reply may come after the passage ends), then those in which he rules on nearly the same case or states the rule it turns on. Judge by what is said, never by the title: the answer is often a listener's question inside a lesson on something else. Passages that only share words with the question are not picks, and most speakers have none that fit: then pick nothing.
+For each, copy the 6 to 15 words in a row that carry his ruling, exactly as they stand, mistakes included, and say whether they are his ruling.
+
+{passages}
+
+Use the picks tool."""
 HEAD_NOTE = ("The first searches have been done for you, with these words:\n{searches}\n\n"
              "Below are the passages that looked most direct, each with the minutes around it, then others those searches found. "
              "They were chosen quickly, so judge them yourself: some may be off the point, and the best passage may still be missing.")
 
 
-def _head_find(ctx, q, desk, timing):
+def _head_who(ctx, c):
+    """Whose passage this is, as a key: the speaker, or the single video where nothing names one."""
+    return c["channel"] if ctx["by_video"].get((c["_slug"], c["video_id"])) else (c["channel"], c["video_id"])
+
+
+def _head_find(ctx, q, desk, timing, each=False):
     """The first searches of an 'agent' answer: (what they found, usd). Found is None when they came to
-    nothing, else a dict: `searches`; `pool`, every passage; `words`, for the things the question is
-    about; `parts_in`, how much of that a passage mentions; `picks`, {place in the pool: the words that
-    carry the ruling, or ""}, closest to the question first; `named`, whether it asks about certain people."""
+    nothing, else a dict: `searches`; `pool`, every passage; `picks`, {place in the pool: the words that
+    carry the ruling, or ""}, closest to the question first; `named`, whether it asks about certain people.
+    With `each`, every scholar's own passages get a reader of their own, all at once, instead of one shared
+    pool in which the scholars who speak most crowd out the rest; `theirs` is then {scholar: places in the pool}."""
     anth, model, usd = ctx["anth"].with_options(timeout=HEAD_TIMEOUT, max_retries=0), ctx["settings"]["tag_model"], 0.0
     t = time.monotonic()
     plan, cost = call_claude_tool(anth, model, HEAD_PLAN_PROMPT.format(
@@ -6053,8 +6095,13 @@ def _head_find(ctx, q, desk, timing):
     timing.append(("plan" + "".join(f" ({', '.join(_mcp_strs(g, 12, 40))})" for g in (plan.get("things") or [])[:4] if isinstance(g, list)), time.monotonic() - t))
     if not searches:
         return None, usd
+    # A passage that speaks of the object, the act and the situation together is far likelier to be about this
+    # question than one that has a single word of it, however rare, so those are looked at first.
+    words = [g for g in ([w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)) if g]
+    each = each and not who and len(words) > 1
     t = time.monotonic()
-    with ThreadPoolExecutor(max_workers=HEAD_SEARCHES) as ex:
+    with ThreadPoolExecutor(max_workers=HEAD_SEARCHES + 1) as ex:
+        meets = ex.submit(desk.meet, words) if each else None
         lists = [found for _, found in ex.map(lambda s: desk.run("search_lectures", s, HEAD_RESULTS), searches)]
     pool, seen = [], set()
     for i in range(max(map(len, lists))):  # best of each search first
@@ -6063,9 +6110,6 @@ def _head_find(ctx, q, desk, timing):
             if not ids & seen:
                 pool.append(c)
             seen |= ids
-    # A passage that speaks of the object, the act and the situation together is far likelier to be about this
-    # question than one that has a single word of it, however rare, so those are looked at first.
-    words = [g for g in ([w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)) if g]
 
     def forms(w):
         """A word, and in Arabic its other shapes with the same letters: اغلق also finds يغلق and اغلاق."""
@@ -6091,19 +6135,40 @@ def _head_find(ctx, q, desk, timing):
     sure = []
     if len(things) > 1:
         hits = {c["chunk_id"]: parts_in(c)[0] for c in pool}
-        pool = sorted(pool, key=lambda c: hits[c["chunk_id"]], reverse=True)[:HEAD_POOL]
+        pool = sorted(pool, key=lambda c: hits[c["chunk_id"]], reverse=True)[:None if each else HEAD_POOL]
+    theirs = {}
+    if each:
+        for c in pool:
+            theirs.setdefault(_head_who(ctx, c), ([], []))[1].append(c)
+        for c in meets.result():
+            if c["chunk_id"] not in seen:
+                theirs.setdefault(_head_who(ctx, c), ([], []))[0].append(c)
+        score = {c["chunk_id"]: parts_in(c) for pair in theirs.values() for cs in pair for c in cs}
+        for k, (met, ranked) in theirs.items():
+            best = sorted((c for c in met + ranked if score[c["chunk_id"]][0] > 1), key=lambda c: score[c["chunk_id"]], reverse=True)[:HEAD_EACH]
+            theirs[k] = best + [c for c in ranked if c not in best][:HEAD_EACH_MORE]
+        keep = sorted((k for k in theirs if theirs[k]), key=lambda k: score[theirs[k][0]["chunk_id"]], reverse=True)[:HEAD_READERS]
+        pool = sorted((c for k in keep for c in theirs[k]), key=lambda c: score[c["chunk_id"]], reverse=True)
+        place = {c["chunk_id"]: n for n, c in enumerate(pool, 1)}
+        theirs = {k: [place[c["chunk_id"]] for c in theirs[k]] for k in keep}
+        hits = {i: many for i, (many, _) in score.items()}
+    if len(things) > 1:
         sure = [n for n, c in enumerate(pool[:HEAD_SURE], 1) if hits[c["chunk_id"]] >= max(2, len(things) - 1)]
     timing.append((f"search, {len(sure)} sure", time.monotonic() - t))
     if not pool:
         return None, usd
     t = time.monotonic()
-    batches = -(-len(pool) // HEAD_BATCH)  # dealt out like cards, so each holds some of the best
+    readers = list(theirs)
+    batches = len(readers) or -(-len(pool) // HEAD_BATCH)  # a shared pool is dealt out like cards, so each holds some of the best
 
     def choose(k):
-        batch = list(enumerate(pool, 1))[k::batches]
+        batch = [(n, pool[n - 1]) for n in theirs[readers[k]]] if readers else list(enumerate(pool, 1))[k::batches]
+        passages = "\n\n".join(f"[{i}] {c['channel']} | \"{c['title']}\"\n{(c.get('text') or '').strip()[:HEAD_PASSAGE]}" for i, c in batch)
         try:
-            data, cost = call_claude_tool(anth, model, HEAD_PICK_PROMPT.format(q=q, n=HEAD_PICKS // 2 if batches > 1 else HEAD_PICKS, passages="\n\n".join(
-                f"[{i}] {c['channel']} | \"{c['title']}\"\n{(c.get('text') or '').strip()[:HEAD_PASSAGE]}" for i, c in batch)),
+            data, cost = call_claude_tool(
+                anth.with_options(max_retries=1) if readers else anth, model,
+                HEAD_READER_PROMPT.format(q=q, n=PANEL_READS + 1, name=batch[0][1]["channel"], passages=passages) if readers else
+                HEAD_PICK_PROMPT.format(q=q, n=HEAD_PICKS // 2 if batches > 1 else HEAD_PICKS, passages=passages),
                 HEAD_PICK_TOOL, 1500, **_no_thinking(model))
         except Exception as e:
             return e, 0.0
@@ -6123,9 +6188,9 @@ def _head_find(ctx, q, desk, timing):
     picks = {}
     for *_, n, p in ranked:
         picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
-    timing.append(("pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
-    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who),
-            "words": [w for i in range(12) for g in words for w in g[i:i + 1]][:12] if len(words) > 1 else [], "parts_in": parts_in}, usd
+    timing.append((f"{batches} readers, {batches - len(chosen)} lost" if readers else
+                   "pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
+    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who), "theirs": theirs}, usd
 
 
 def _head_clips(ctx, found):
@@ -6165,7 +6230,7 @@ def _head_text(desk, found):
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
 PANEL_SCHOLARS = 16      # writers at most
 PANEL_READS = 3          # stretches of transcript each gets
-PANEL_MORE = 12          # further passages from a search of his own talks, as they are
+PANEL_MORE = 12          # further passages of his that mention most of the question, as they are
 PANEL_MAIN = 4           # scholars shown before the page's fold
 PANEL_MIN = 2            # fewer than this ruling on the question or nearly the same case: the searching writer takes over
 PANEL_TIMEOUT = 40
@@ -6176,6 +6241,7 @@ PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
 Below is what one speaker said, from automatic captions, as numbered lines of about a minute each. A quick first look pointed to {flagged}: start there, and read on to where the answer is finished. Report his answer to that question, from these lines alone. You are not a mufti: add nothing of your own.
 
 - The captions can be garbled. ">>" marks a change of speaker. In Q&A the caller speaks first, and the answer can come minutes later.
+- A caller's question tells you what he is ruling on, even when his reply doesn't repeat it: a reply to a caller who asked this very question is a ruling on this very question.
 - A caller's words, a view he only reports, or a view he goes on to reject are not his ruling. Read on to where he settles it.
 - Speakers often finish a thought a line or two later. Before you write that he forbids, limits or excepts something, read the lines after it, and tie the limit to exactly what he was speaking of there.
 - If he adds a case in which the answer is the opposite, that belongs in POSITION, even when he says it in another talk.
@@ -6186,7 +6252,7 @@ Write only these lines, each on one line:
 FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
-POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about.
+POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention.
 QUOTE [number]: the one or two sentences that carry his ruling, exactly as they stand
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
@@ -6205,10 +6271,9 @@ These scholars answer it, each in his own part of the page:
 Write what goes above and around those parts, from them alone. You are not a mufti: don't add a ruling, pick a side or smooth over a difference.
 
 Write only these lines, each on one line:
-VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case. Say only what they said: never that nobody else rules on it, or that something wasn't found.
+VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
 KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
 MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
-GAP: one line on something the question itself asks that none of them answers, saying only that you didn't find an answer to it, or - if there is none. Not a further case the question doesn't raise, and never that no scholar speaks about it.
 Never mention parts, passages, searching or tools.
 {language}"""
 
@@ -6263,31 +6328,14 @@ def _panel_answer(ctx, q, desk, found, timing):
     """The whole answer by the panel: (its text, usd), the text "" when too few scholars answer the question."""
     t, groups = time.monotonic(), {}
     for n in found["picks"]:  # by speaker, closest to the question first
-        c = found["pool"][n - 1]
-        known = ctx["by_video"].get((c["_slug"], c["video_id"]))
-        groups.setdefault(c["channel"] if known else (c["channel"], c["video_id"]), []).append(n)
+        groups.setdefault(_head_who(ctx, found["pool"][n - 1]), []).append(n)
     if len(groups) < PANEL_MIN:
         return "", 0.0
     jobs, given = [], list(groups.values())[:PANEL_SCHOLARS]
 
-    def own(ns):
-        """What else he says on it: a condition he gave in another lesson, or the ruling itself where the first
-        look took the wrong passage of his. Those that mention most of the question first."""
-        c = found["pool"][ns[0] - 1]
-        ids = [i for i in ctx["by_video"].get((c["_slug"], c["video_id"])) or () if i in desk.people]
-        if not ids or not found["words"]:
-            return []
-        try:
-            his = desk.run("search_lectures", {"query": q, "arabic_terms": found["words"], "scholars": ids}, HEAD_RESULTS)[1]
-        except Exception as e:  # an extra
-            print(f"agent panel: no search of {c['channel']}: {type(e).__name__}: {str(e)[:200]}", flush=True)
-            return []
-        return sorted((x for x in his if found["parts_in"](x)[0] > 1), key=found["parts_in"], reverse=True)
-
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        others = list(ex.map(own, given))
-    timing.append(("their own talks", time.monotonic() - t))
-    t = time.monotonic()
+    # What else he says on it: a condition he gave in another lesson, or the ruling itself where his reader
+    # took the wrong passage. Those that mention most of the question first.
+    others = [[found["pool"][n - 1] for n in found["theirs"].get(_head_who(ctx, found["pool"][ns[0] - 1]), []) if n not in ns] for ns in given]
     for ns, extra in zip(given, others):
         cs, lines, windows = [found["pool"][n - 1] for n in ns], {}, []
         for c in cs:
@@ -6386,9 +6434,8 @@ def _panel_answer(ctx, q, desk, found, timing):
         return "\n".join(out)
 
     rest = [i for i in range(1, len(parts) + 1) if i not in main]
-    gap = said.get("GAP", "-").strip()
     blocks = [verdict, *(section(parts[i - 1], True) for i in main),
-              *(["---", *(section(parts[i - 1], False) for i in rest)] if rest else []), *([gap] if len(gap) > 5 else [])]
+              *(["---", *(section(parts[i - 1], False) for i in rest)] if rest else [])]
     return "\n\n".join(blocks), usd
 
 
@@ -6579,6 +6626,22 @@ class _ArchiveDesk:
             return "text", text
         raise ValueError(f"There is no tool called {name}.")
 
+    def meet(self, groups):
+        """The passages, over every Arabic channel this question may use, where the things it is about meet."""
+        ctx = self.ctx
+        theirs = _speaker_videos(ctx, self.speakers) if self.speakers is not None else None
+        chans = [ch for ch in ctx["kw_scope"] if (not self.channels or ch["slug"] in self.channels) and (theirs is None or ch["slug"] in theirs)]
+        if not chans:
+            return []
+
+        def one(ch):
+            vids = theirs[ch["slug"]] if theirs else None
+            rows = kw_meet_search(ch, groups, keep=_speaker_rows(ctx, ch["slug"], vids) if vids is not None and ch["slug"] in ctx["kw_rows"] else None)
+            return [{**row, "_slug": ch["slug"], "_kw": True} for row in rows]
+
+        with ThreadPoolExecutor(max_workers=min(8, len(chans))) as ex:
+            return _apply_channel_names(ctx, self.q, [row for rows in ex.map(one, chans) for row in rows], self.names)
+
     def _read(self, args):
         vid = str(args.get("video_id") or "").strip()
         slug = next((e[2] for e in self.ctx["catalog"] if e[5] == vid and self._may_read(e[2], vid)), None)
@@ -6690,7 +6753,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     yield ("status", "searching")
     found, written = None, ""
     try:
-        found, cost = _head_find(ctx, q, desk, timing)
+        found, cost = _head_find(ctx, q, desk, timing, each=mode == "quick" and len(desk.people) > 1)
         usd += cost
         clips = _head_clips(ctx, found) if found else []
     except Exception as e:  # an extra: without it the model makes the first searches itself
