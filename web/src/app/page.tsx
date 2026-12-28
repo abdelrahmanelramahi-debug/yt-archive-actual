@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, limit, serverTimestamp, updateDoc, getDoc } from "firebase/firestore";
+import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, limit, serverTimestamp, setDoc, updateDoc, getDoc } from "firebase/firestore";
 import { useAuth, signOutUser, idToken } from "../lib/auth";
 import { useLang, LangToggle, type Lang } from "../lib/i18n";
 import { db } from "../lib/firebase";
@@ -9,8 +9,8 @@ import SignIn from "./SignIn";
 import UpdatePopup from "./UpdatePopup";
 import ClaudePanel from "./ClaudePanel";
 import { useArchiveStatus, StatusBanner } from "./ArchiveStatus";
-import { EarlyClips, LeadCard, MomentCard, MoreScholars, NameContext, TimeLinks, useUploaded, type Clip } from "./Moments";
-import { leadQuote, scholarNames, splitScholars } from "../lib/scholar-fold";
+import { EarlyClips, LeadCard, MomentCard, MoreScholars, NameContext, TimeLinks, titled, useUploaded, type Clip } from "./Moments";
+import { leadQuote, scholarNames, splitScholars, unfolded } from "../lib/scholar-fold";
 import { placeQuotes, type Place } from "../lib/said-at";
 import { useDialog } from "../lib/use-dialog";
 
@@ -39,6 +39,7 @@ type ChatDoc = {
   searched?: string | null; // whose talks were searched, when not everyone's
   partial?: boolean; // the connection was lost before it was whole
   createdAt?: { toMillis?: () => number } | null;
+  heading?: boolean; // only its heading is here: open it by its address
 };
 
 // archive videos whose titles matched a Chat message, grouped into series (listed as links)
@@ -50,6 +51,7 @@ type Turn = {
   answer: string;
   sources: Source[];
   videos?: VideoGroup[];
+  style?: string; // "moments" when it is a "By scholar" answer the conversation goes on from
   coverage?: Coverage;
   cost_usd?: number | null;
   status?: "loading" | "streaming" | "done" | "error";
@@ -462,7 +464,7 @@ function ModePicker({ modes, mode, onChange, showCost = false }: { modes: Mode[]
   const { t } = useLang();
   if (!modes.length) return null;
   return (
-    <div className="inline-flex rounded-xl border border-line bg-raised/70 p-0.5">
+    <div className="inline-flex shrink-0 rounded-lg border border-line bg-raised/60 p-0.5 text-[12px]">
       {modes.map((m) => (
         <button
           key={m.id}
@@ -470,9 +472,7 @@ function ModePicker({ modes, mode, onChange, showCost = false }: { modes: Mode[]
           onClick={() => onChange(m.id)}
           aria-pressed={mode === m.id}
           title={showCost ? `${t(`mode.${m.id}`)} — about ${aed(m.usd ?? 0)} per answer` : t(`mode.${m.id}`)}
-          className={`rounded-[9px] px-3 py-1.5 text-[13px] font-medium transition ${
-            mode === m.id ? "bg-accent text-paper shadow-sm" : "text-muted hover:text-ink"
-          }`}
+          className={`whitespace-nowrap rounded-md px-2.5 py-1 transition ${mode === m.id ? "bg-accent/12 font-medium text-accent" : "text-faint hover:text-ink"}`}
         >
           {t(`mode.${m.id}`)}
         </button>
@@ -951,6 +951,9 @@ export default function Home() {
   const [mcpUsed, setMcpUsed] = useState(0);
   const [mcpCap, setMcpCap] = useState(MCP_CAP);
   const [guestOpen, setGuestOpen] = useState(false);
+  const [joining, setJoining] = useState<"in" | "up" | null>(null); // a guest is making an account, or signing in
+  const [older, setOlder] = useState<ChatDoc[] | null>(null); // headings of questions beyond the newest 40, once asked for
+  const [note, setNote] = useState(""); // a word at the foot of the page, gone in a few seconds
   const archive = useArchiveStatus(); // "updating" while the archive restarts after an update
   // Research (one long cited briefing) or Chat (a conversation); remembered on this device
   const [view, setViewState] = useState<"research" | "chat">("research");
@@ -961,6 +964,7 @@ export default function Home() {
   // bumped on every new question, opened chat or reset. An answer still being written for an older one is
   // saved to history when it finishes, but no longer touches the page: it would land under another question.
   const answerRun = useRef(0);
+  const chatReply = useRef(0); // bumped on each message and on Stop, so a stopped reply can't come back
   const chatSession = useRef(0); // bumped on new/open, so a reply still streaming can't land in the wrong chat
 
   useEffect(() => {
@@ -1059,6 +1063,37 @@ export default function Home() {
     );
   }, [user]);
 
+  // the older questions' headings, for the sidebar's search and "Show older"; each opens at its own address
+  async function loadOlder() {
+    if (older) return;
+    try {
+      const token = await idToken();
+      const r = await fetch("/api/history", { headers: { Authorization: `Bearer ${token}` } });
+      const d = (await r.json()) as { items?: { id: string; q: string; kind: string; createdAt: string }[] };
+      if (!r.ok || !d.items) throw new Error();
+      setOlder(
+        d.items.map((h) => ({
+          id: h.id,
+          q: h.q,
+          ...(h.kind === "chat" ? { kind: "chat" as const } : {}),
+          answer: "",
+          sources: [],
+          coverage: EMPTY_COV,
+          heading: true,
+          createdAt: { toMillis: () => Date.parse(h.createdAt) },
+        }))
+      );
+    } catch {
+      setNote(t("err.server"));
+    }
+  }
+  const listed = useMemo(() => {
+    const have = new Set(chats.map((c) => c.id));
+    const last = chats[chats.length - 1]?.createdAt?.toMillis?.() ?? 0;
+    // (one deleted or added since the headings came is in neither list, or only in the newest)
+    return older ? [...chats, ...older.filter((c) => !have.has(c.id) && (c.createdAt?.toMillis?.() ?? 0) < last)] : chats;
+  }, [chats, older]);
+
   // is this account an admin? (only controls whether the admin panel is offered; the server
   // re-checks on every admin action, so this can't grant anything on its own)
   useEffect(() => {
@@ -1084,10 +1119,10 @@ export default function Home() {
   }, [user]);
 
   // save one answered question to history; load / delete past ones from the sidebar
-  async function saveChat(q: string, asked: AnswerStyle, answer: string | null, sources: Source[], coverage: Coverage, cost?: number, relevant?: Ref[], more?: { searched: string | null; partial?: boolean }): Promise<string | null> {
+  async function saveChat(q: string, asked: AnswerStyle, answer: string | null, sources: Source[], coverage: Coverage, cost?: number, relevant?: Ref[], more?: { searched: string | null; partial?: boolean; id?: string | null }): Promise<string | null> {
     if (!user || !answer) return null;
     try {
-      const ref = await addDoc(collection(db, "users", user.uid, "chats"), {
+      const item = {
         q,
         answer,
         // keep the transcript window + cited line so a reopened chat shows its transcripts
@@ -1100,8 +1135,16 @@ export default function Home() {
         searched: more?.searched ?? null,
         ...(more?.partial ? { partial: true } : {}),
         createdAt: serverTimestamp(),
-      });
-      return ref.id;
+      };
+      if (!more?.id) return (await addDoc(collection(db, "users", user.uid, "chats"), item)).id;
+      // saved under the answer's own id: the server saves it there too if this page goes away
+      const ref = doc(db, "users", user.uid, "chats", more.id);
+      try {
+        await setDoc(ref, item);
+      } catch (e) {
+        if (!(await getDoc(ref)).exists()) throw e; // else the server was first (a saved answer can't be changed)
+      }
+      return more.id;
     } catch {
       return null; // best-effort: never block the answer on a history write
     }
@@ -1118,6 +1161,7 @@ export default function Home() {
         answer: tn.answer,
         sources: tn.sources.map((s) => lightSource(s, i >= ctxFrom)),
         ...(tn.videos?.length ? { videos: tn.videos } : {}),
+        ...(tn.style ? { style: tn.style } : {}),
         coverage: tn.coverage ?? EMPTY_COV,
         cost_usd: tn.cost_usd ?? null,
       }));
@@ -1158,6 +1202,7 @@ export default function Home() {
     }
     const token = await idToken();
     const session = chatSession.current;
+    const reply = ++chatReply.current;
     const prior = turns.filter((tn) => tn.status !== "error" && tn.answer);
     const idx = turns.length;
     setTurns([...turns, { q: text, answer: "", sources: [], status: "loading", stage: "searching" }]);
@@ -1165,7 +1210,7 @@ export default function Home() {
     // bring the new message to the top of the screen, so its reply reads from the start as it writes
     setTimeout(() => document.getElementById(`chat-turn-${idx}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     const upd = (patch: Partial<Turn>) => {
-      if (chatSession.current !== session) return;
+      if (chatSession.current !== session || chatReply.current !== reply) return;
       setTurns((ts) => ts.map((tn, i) => (i === idx ? { ...tn, ...patch } : tn)));
     };
     if (!token) {
@@ -1284,9 +1329,46 @@ export default function Home() {
       cost_usd: done?.cost ?? null,
       status: "done",
     };
-    if (chatSession.current !== session) return;
+    if (chatSession.current !== session || chatReply.current !== reply) return;
     upd(turn);
     saveChatThread([...prior, turn], session);
+  }
+
+  // Stop: the page lets go of what is being written. A Research answer has already used one of today's, so it is
+  // still finished and kept in the history; a Chat reply is dropped.
+  function stop() {
+    if (view === "chat") {
+      chatReply.current++;
+      setTurns((ts) => ts.map((tn) => (tn.status === "loading" || tn.status === "streaming" ? { ...tn, answer: "", status: "error", error: t("chat.stopped") } : tn)));
+      return;
+    }
+    const text = asked ?? "";
+    newChat(true);
+    setQ(text);
+    setNote(t("ask.stopped"));
+    inputRef.current?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (!note) return;
+    const id = setTimeout(() => setNote(""), 6000);
+    return () => clearTimeout(id);
+  }, [note]);
+
+  // from an answer: go on in Chat, which knows the question and the answer just given
+  function followUp() {
+    if (!result?.answer || !asked) return;
+    answerRun.current++;
+    chatSession.current++;
+    chatDocId.current = null;
+    setTurns([{ q: asked, answer: unfolded(result.answer), sources: result.sources, style: answerStyle, coverage: result.coverage, status: "done" }]);
+    setView("chat");
+    address(null);
+    setCurrentChatId(null);
+    setQ("");
+    setTimeout(() => {
+      window.scrollTo({ top: document.body.scrollHeight });
+      inputRef.current?.focus({ preventScroll: true });
+    }, 30);
   }
 
   // drop a failed message and send it again
@@ -1318,13 +1400,14 @@ export default function Home() {
   // `from` "history": the browser's Back or a reload is already at this address
   function openChat(c: ChatDoc, from: "tap" | "history" = "tap") {
     if (from === "tap") address(c.id);
+    if (c.heading) return void openAddress();
     if (c.kind === "chat") {
       chatSession.current++;
       chatDocId.current = c.id;
       setTurns((c.turns || []).map((tn) => ({ ...tn, sources: tn.sources || [], status: "done" as const, cost_usd: isAdmin ? tn.cost_usd : null })));
       setView("chat");
       setCurrentChatId(c.id);
-      if (window.innerWidth < 640) setSidebarOpen(false);
+      if (window.innerWidth < 640) closeMenu();
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight }), 30);
       return;
     }
@@ -1339,16 +1422,21 @@ export default function Home() {
     setError("");
     setReturnY(null);
     setCurrentChatId(c.id);
-    if (window.innerWidth < 640) setSidebarOpen(false);
+    if (window.innerWidth < 640) closeMenu();
     window.scrollTo({ top: 0 });
   }
 
   async function deleteChat(id: string) {
     if (!user) return;
-    const gone = chats.find((c) => c.id === id) ?? null;
+    let gone = chats.find((c) => c.id === id) ?? null;
     if (currentChatId === id) newChat(true);
     try {
+      if (!gone) {
+        const d = await getDoc(doc(db, "users", user.uid, "chats", id)); // an older one: only its heading was here
+        if (d.exists()) gone = { id, ...(d.data() as Omit<ChatDoc, "id">) };
+      }
       await deleteDoc(doc(db, "users", user.uid, "chats", id));
+      setOlder((o) => o?.filter((c) => c.id !== id) ?? null);
       setUndo(gone);
     } catch {
       /* ignore */
@@ -1371,11 +1459,27 @@ export default function Home() {
     return () => clearTimeout(id);
   }, [undo]);
 
+  // On a phone the menu covers the page, so the phone's Back closes it: opening it adds a step to go back over,
+  // which is taken away again when it closes any other way.
+  function openMenu() {
+    setSidebarOpen(true);
+    if (window.innerWidth < 640) window.history.pushState({ menu: true }, "", window.location.href);
+  }
+  function closeMenu() {
+    setSidebarOpen(false);
+    if (!window.history.state?.menu) return;
+    skipPop.current = true;
+    window.history.back();
+  }
+  const skipPop = useRef(false);
+  const menuUp = useRef(false);
+  menuUp.current = sidebarOpen;
+
   // The address bar follows what is on screen (see addressOf).
   function address(id: string | null, replace = false) {
     const to = addressOf(id);
     if (window.location.pathname + window.location.search === to) return;
-    window.history[replace ? "replaceState" : "pushState"](null, "", to);
+    window.history[replace || window.history.state?.menu ? "replaceState" : "pushState"](null, "", to);
   }
   async function openAddress() {
     const id = openId();
@@ -1411,7 +1515,14 @@ export default function Home() {
   const openAddressRef = useRef(openAddress);
   openAddressRef.current = openAddress;
   useEffect(() => {
-    const onPop = () => void openAddressRef.current();
+    const onPop = () => {
+      if (skipPop.current) {
+        skipPop.current = false;
+        return;
+      }
+      if (menuUp.current && window.innerWidth < 640) return setSidebarOpen(false);
+      void openAddressRef.current();
+    };
     const onHide = () => {
       const id = openId();
       if (document.visibilityState === "hidden" && id) remember("readingAt", `${id} ${Math.round(window.scrollY)}`);
@@ -1431,13 +1542,22 @@ export default function Home() {
     if (authLoading) return;
     const was = wasUser.current;
     wasUser.current = user ? { uid: user.uid, anon: user.isAnonymous } : null;
+    setJoining(null);
     if (!was || was.uid === user?.uid) return;
+    // a guest who signs in to an account they already had brings their questions along
+    if (was.anon && user && !user.isAnonymous) {
+      for (const { id: _id, ...item } of [...chatsRef.current].reverse()) {
+        void _id;
+        addDoc(collection(db, "users", user.uid, "chats"), item).catch(() => {});
+      }
+    }
+    setOlder(null);
     newChat(true);
     if (was.anon) setQ(q);
     else remember("speakers", null);
     setUndo(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, authLoading]);
+  }, [user, user?.isAnonymous, authLoading]);
 
   // load the channel list + depth modes for the pickers, once signed in. The token lets the server
   // hide admin-hidden channels from non-admins.
@@ -1519,7 +1639,7 @@ export default function Home() {
     }
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
     const custom = mode === "custom" && isAdmin ? { cand_max: customMoments, answer_max: customTokens } : {};
-    const payload = { question: text, mode, style, speakers: useSubset ? [...selected] : undefined, ...custom };
+    const payload = { question: text, mode, style, speakers: useSubset ? [...selected] : undefined, searched, ...custom };
     // Prefer the streaming answer; fall back to the one-shot endpoint if a stream can't be opened.
     setLive(true);
     try {
@@ -1742,7 +1862,7 @@ export default function Home() {
       setStatus("done");
       setLive(false);
     }
-    const id = await saveChat(st.text, st.style, st.acc, st.srcs, coverage, cost, relevant, { searched: st.searched, partial });
+    const id = await saveChat(st.text, st.style, st.acc, st.srcs, coverage, cost, relevant, { searched: st.searched, partial, id: st.jobId });
     if (id && st.run === answerRun.current) {
       setCurrentChatId(id);
       address(id);
@@ -1814,8 +1934,13 @@ export default function Home() {
     chatDocId.current = null;
     setTurns([]);
     if (quiet) return;
-    if (window.innerWidth < 640) setSidebarOpen(false);
+    if (window.innerWidth < 640) closeMenu();
     window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+  function join(form: "in" | "up") {
+    setGuestOpen(false);
+    if (window.innerWidth < 640) closeMenu();
+    setJoining(form);
   }
   // from the end of an answer: the ask box, ready for the next question
   function askAnother() {
@@ -1878,7 +2003,6 @@ export default function Home() {
   }, [citeToast]);
   const chatView = view === "chat";
   const chatActive = chatView && turns.length > 0; // a conversation is on screen (bar pinned at the bottom)
-  const chatBusy = turns.some((tn) => tn.status === "loading" || tn.status === "streaming");
   const landing = chatView ? !chatActive : status === "idle";
   const noneSelected = speakers.length > 0 && selected.size === 0;
   // this account's searchable moments (only the channels it can see), for the depth and loading copy
@@ -1897,21 +2021,26 @@ export default function Home() {
     return <main className="grid min-h-[70vh] place-items-center text-sm text-faint">Loading…</main>;
   }
   if (!user) {
-    return <SignIn />;
+    return <SignIn key="in" />;
+  }
+  if (joining && user.isAnonymous) {
+    return <SignIn key="join" start={joining} onBack={() => setJoining(null)} />;
   }
 
   return (
     <NameContext.Provider value={nameOf}>
       <Sidebar
         open={sidebarOpen}
-        onToggle={() => setSidebarOpen(false)}
-        onClose={() => setSidebarOpen(false)}
-        chats={chats}
+        onToggle={closeMenu}
+        onClose={closeMenu}
+        chats={listed}
+        onOlder={chats.length >= 40 ? (older ? "loaded" : loadOlder) : null}
         currentChatId={currentChatId}
         onOpenChat={openChat}
         onDeleteChat={deleteChat}
         onNew={() => newChat()}
-        email={user.email ?? ""}
+        onJoin={join}
+        email={user.email ?? user.providerData?.[0]?.email ?? ""}
         usedToday={usedToday}
         dailyCap={user.isAnonymous ? GUEST_CAP : dailyCap}
         chatUsed={chatUsed}
@@ -1923,7 +2052,7 @@ export default function Home() {
       />
       {adminOpen && <AdminPanel onClose={() => setAdminOpen(false)} />}
       {claudeOpen && <ClaudePanel used={mcpUsed} cap={mcpCap} onClose={() => setClaudeOpen(false)} />}
-      {guestOpen && <GuestPrompt onClose={() => setGuestOpen(false)} />}
+      {guestOpen && <GuestPrompt onClose={() => setGuestOpen(false)} onJoin={join} />}
       {!user.isAnonymous && <UpdatePopup />}
       <StatusBanner state={archive.state} />
       <div className={`transition-[margin] duration-200 ${sidebarOpen ? "ltr:sm:ml-[264px] rtl:sm:mr-[264px]" : ""}`}>
@@ -1932,7 +2061,7 @@ export default function Home() {
           <div className="flex flex-wrap items-center gap-1 py-4 sm:py-5">
             <button
               type="button"
-              onClick={() => setSidebarOpen(true)}
+              onClick={openMenu}
               aria-label={t("aria.openMenu")}
               className={`-ml-1 rounded-md p-1.5 text-faint transition hover:bg-line/40 hover:text-ink ${sidebarOpen ? "sm:hidden" : ""}`}
             >
@@ -2051,7 +2180,7 @@ export default function Home() {
                 <div className="flex flex-col items-start gap-2">
                   {noneSelected ? (
                     <p className="text-[13px] text-danger">{t("controls.pickOne")}</p>
-                  ) : (
+                  ) : selected.size === speakers.length ? null : (
                     <p className="text-[13px] text-faint">
                       {t("controls.speakerCount", { n: selected.size, s: selected.size === 1 ? "" : "s" })}
                     </p>
@@ -2106,9 +2235,18 @@ export default function Home() {
                 /* 16px keeps iOS Safari from auto-zooming when the field is focused */
                 className="max-h-40 flex-1 resize-none bg-transparent py-[5px] text-base leading-relaxed text-ink outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-faint"
               />
+              {writing ? (
+                // keyed: as one and the same button it would turn into Send under the finger, and send
+                <button key="stop" type="button" onClick={stop} aria-label={t("ask.stop")} title={t("ask.stop")} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-ink text-paper transition hover:opacity-85">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                    <rect x="3" y="3" width="18" height="18" rx="4" />
+                  </svg>
+                </button>
+              ) : (
               <button
+                key="send"
                 type="submit"
-                disabled={!q.trim() || (chatView ? chatBusy : status === "loading" || status === "streaming") || noneSelected || archive.state === "updating"}
+                disabled={!q.trim() || noneSelected || archive.state === "updating"}
                 aria-label={t("ask.submit")}
                 className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent text-paper transition enabled:hover:bg-accent2 disabled:opacity-30"
               >
@@ -2116,6 +2254,7 @@ export default function Home() {
                   <path d="M12 19V5M12 5l-6 6M12 5l6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
+              )}
             </div>
             {!chatView && !user.isAnonymous && usedToday > 0 && dailyCap - usedToday <= 3 && (
               <p dir="auto" className="mt-2 text-[12.5px] text-muted">{t("ask.left", { n: Math.max(0, dailyCap - usedToday), time: resetTime(lang) })}</p>
@@ -2169,6 +2308,15 @@ export default function Home() {
             ) : null}
           </div>
 
+          {status === "done" && result && !result.empty && style !== answerStyle && (
+            <p dir="auto" className="mt-3 text-[13px] text-muted">
+              {t("answer.shownAs", { style: t(`style.${answerStyle}`) })}{" "}
+              <button type="button" onClick={() => send(asked)} className="py-1 font-medium text-accent hover:underline">
+                {t("answer.redo", { style: t(`style.${style}`) })}
+              </button>
+            </p>
+          )}
+
           {status === "loading" && <Loading stage={stage} moments={momentsLabel} />}
           {status === "loading" && reconnecting && <Reconnecting />}
           {status === "loading" && <EarlyClips clips={clips} />}
@@ -2191,7 +2339,7 @@ export default function Home() {
             </div>
           )}
 
-          {status === "done" && result && <AnswerView result={result} onCite={scrollToSource} style={answerStyle} fold={fold} onRetry={() => send(asked)} onAnother={askAnother} />}
+          {status === "done" && result && <AnswerView result={result} onCite={scrollToSource} style={answerStyle} fold={fold} onRetry={() => send(asked)} onAnother={askAnother} onFollowUp={followUp} />}
         </section>
       )}
 
@@ -2229,6 +2377,11 @@ export default function Home() {
       <p role="status" className="sr-only">
         {chatView || !asked ? "" : reconnecting ? t("status.reconnecting") : status === "loading" ? t(STAGE_KEYS[stage], { n: momentsLabel ?? "" }) : status === "streaming" ? t("stage.4") : status === "done" ? t(result?.empty ? "answer.empty" : "status.answerReady") : ""}
       </p>
+      {note && (
+        <div className="fixed inset-x-0 top-4 z-50 flex justify-center px-4" role="status">
+          <p dir="auto" className="fade-up max-w-md rounded-xl border border-line bg-raised px-4 py-2.5 text-[13px] text-ink shadow-lg">{note}</p>
+        </div>
+      )}
       {undo && (
         <div className="fixed inset-x-0 bottom-6 z-50 flex justify-center px-4" role="status">
           <div className="fade-up flex items-center gap-4 rounded-xl border border-line bg-raised px-4 py-2.5 text-[13px] text-ink shadow-lg">
@@ -2257,6 +2410,8 @@ function Sidebar({
   onToggle,
   onClose,
   chats,
+  onOlder,
+  onJoin,
   currentChatId,
   onOpenChat,
   onDeleteChat,
@@ -2275,6 +2430,8 @@ function Sidebar({
   onToggle: () => void;
   onClose: () => void;
   chats: ChatDoc[];
+  onOlder: (() => void) | "loaded" | null; // there are more than are listed: load them; or they are here
+  onJoin: (form: "in" | "up") => void;
   currentChatId: string | null;
   onOpenChat: (c: ChatDoc) => void;
   onDeleteChat: (id: string) => void;
@@ -2290,6 +2447,9 @@ function Sidebar({
   onOpenClaude: () => void;
 }) {
   const { t } = useLang();
+  const [find, setFind] = useState("");
+  const wanted = foldName(find);
+  const shown = wanted ? chats.filter((c) => foldName(c.q).includes(wanted)) : chats;
   return (
     <>
       {/* kept mounted and faded (not abruptly unmounted) so iOS repaints the safe-area strips cleanly */}
@@ -2326,13 +2486,32 @@ function Sidebar({
           </button>
         </div>
 
+        {(chats.length > 7 || find) && (
+          <div className="px-3 pb-2">
+            <input
+              type="search"
+              dir="auto"
+              value={find}
+              onChange={(e) => {
+                setFind(e.target.value);
+                if (typeof onOlder === "function") onOlder();
+              }}
+              placeholder={t("sidebar.find")}
+              aria-label={t("sidebar.find")}
+              className="w-full rounded-lg border border-line bg-paper px-3 py-1.5 text-base text-ink outline-none transition placeholder:text-faint focus:border-accent sm:text-[13px]"
+            />
+          </div>
+        )}
+
         <nav className="flex-1 overflow-y-auto px-2 py-1">
           {chats.length === 0 ? (
             <p className="px-2 py-3 text-[12px] leading-relaxed text-faint">{t("sidebar.empty")}</p>
+          ) : !shown.length ? (
+            <p dir="auto" className="px-2 py-3 text-[12px] leading-relaxed text-faint">{t("sidebar.notFound")}</p>
           ) : (
-            chats.map((c, i) => (
+            shown.map((c, i) => (
               <Fragment key={c.id}>
-              {ageOf(c) !== (i ? ageOf(chats[i - 1]) : "") && (
+              {ageOf(c) !== (i ? ageOf(shown[i - 1]) : "") && (
                 <p className="px-2.5 pb-1 pt-3 text-[11px] font-medium text-faint">{t(ageOf(c))}</p>
               )}
               <div
@@ -2360,6 +2539,11 @@ function Sidebar({
               </div>
               </Fragment>
             ))
+          )}
+          {typeof onOlder === "function" && !find && (
+            <button type="button" onClick={onOlder} className="mt-1 w-full rounded-lg px-2.5 py-2 text-start text-[12px] text-accent transition hover:bg-line/30">
+              {t("sidebar.older")}
+            </button>
           )}
         </nav>
 
@@ -2393,7 +2577,7 @@ function Sidebar({
             </button>
           )}
           {isGuest && (
-            <button type="button" onClick={() => leaveGuest("up")} className="w-full rounded-lg border border-accent px-3 py-2 text-[13px] font-medium text-accent transition hover:bg-accent/10">
+            <button type="button" onClick={() => onJoin("up")} className="w-full rounded-lg border border-accent px-3 py-2 text-[13px] font-medium text-accent transition hover:bg-accent/10">
               {t("guest.prompt.create")}
             </button>
           )}
@@ -2913,6 +3097,7 @@ function ChatThread({
   );
 }
 
+const UNFOLDED: Fold = { open: true, toggle: () => {} }; // (in Chat nothing folds away)
 function ChatTurnView({
   tn,
   i,
@@ -2934,6 +3119,7 @@ function ChatTurnView({
   const status = tn.status ?? "done";
   const nVideos = (tn.videos ?? []).reduce((n, g) => n + g.videos.length, 0);
   const text = stripEchoedQuestion(tn.answer || "", tn.q);
+  const placed = useMemo(() => (tn.style === "moments" ? placeQuotes(tn.answer, tn.sources) : tn.sources), [tn]);
 
   // a citation opens this reply's sources and jumps to the card
   function onCite(n: number) {
@@ -2981,7 +3167,7 @@ function ChatTurnView({
         )}
         {(status === "streaming" || status === "done") && text && (
           <article dir={answerDir(text)} className="max-w-[66ch] text-base leading-[1.8] text-ink">
-            {renderAnswer(text, (n) => onCite(n))}
+            {tn.style === "moments" ? renderMoments(text, onCite, placed, UNFOLDED) : renderAnswer(text, (n) => onCite(n))}
             {status === "streaming" && (
               <span className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.18em] animate-pulse bg-accent align-middle" aria-hidden />
             )}
@@ -3037,7 +3223,7 @@ function ChatTurnView({
         {status === "done" && vidOpen && nVideos > 0 && <VideoList groups={tn.videos ?? []} />}
         {status === "done" && srcOpen && tn.sources.length > 0 && (
           <div className="mt-3 space-y-2">
-            {tn.sources.map((s) => (
+            {placed.map((s) => (
               <SourceCard key={s.n} s={s} anchor={`chat-${i}-src-${s.n}`} />
             ))}
           </div>
@@ -3108,19 +3294,9 @@ function StyleToggle({ value, onChange }: { value: AnswerStyle; onChange: (s: An
   );
 }
 
-/* Ends the guest session, which drops back to the sign-in screen, opened on the form asked for. */
-function leaveGuest(mode: "in" | "up") {
-  try {
-    localStorage.setItem("authMode", mode);
-  } catch {
-    /* ignore */
-  }
-  signOutUser();
-}
-
 /* Shown when a guest has used their free questions — nudges them to sign up or sign in.
-   Choosing an option ends the guest session, which drops back to the sign-in screen. */
-function GuestPrompt({ onClose }: { onClose: () => void }) {
+   Making an account keeps the questions asked as a guest. */
+function GuestPrompt({ onClose, onJoin }: { onClose: () => void; onJoin: (form: "in" | "up") => void }) {
   const dialog = useDialog(true, onClose);
   const { t } = useLang();
   return (
@@ -3138,10 +3314,10 @@ function GuestPrompt({ onClose }: { onClose: () => void }) {
           <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">{t("guest.prompt.body")}</p>
         </div>
         <div className="space-y-2.5 px-6 pb-6 pt-3">
-          <button type="button" onClick={() => leaveGuest("up")} className="w-full rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-paper transition hover:bg-accent2">
+          <button type="button" onClick={() => onJoin("up")} className="w-full rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-paper transition hover:bg-accent2">
             {t("guest.prompt.create")}
           </button>
-          <button type="button" onClick={() => leaveGuest("in")} className="w-full rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-muted transition hover:border-line2 hover:text-ink">
+          <button type="button" onClick={() => onJoin("in")} className="w-full rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-muted transition hover:border-line2 hover:text-ink">
             {t("guest.prompt.signin")}
           </button>
         </div>
@@ -3238,7 +3414,7 @@ function SourcesList({ sources, actions, numbered = true }: { sources: Source[];
   );
 }
 
-function AnswerView({ result: given, onCite, style, fold, onRetry, onAnother }: { onRetry: () => void; onAnother: () => void; result: Answer; onCite: (n: number, e?: React.MouseEvent) => void; style: AnswerStyle; fold: Fold }) {
+function AnswerView({ result: given, onCite, style, fold, onRetry, onAnother, onFollowUp }: { onRetry: () => void; onAnother: () => void; onFollowUp: () => void; result: Answer; onCite: (n: number, e?: React.MouseEvent) => void; style: AnswerStyle; fold: Fold }) {
   const { t } = useLang();
   const result = useMemo(() => ({ ...given, sources: placeQuotes(given.answer ?? "", given.sources) }), [given]);
   if (result.empty || !result.answer) {
@@ -3309,11 +3485,14 @@ function AnswerView({ result: given, onCite, style, fold, onRetry, onAnother }: 
         </div>
       )}
 
-      <div className="mt-8 border-t border-line pt-5">
+      <div className="mt-8 flex flex-wrap items-center gap-2.5 border-t border-line pt-5">
+        <button type="button" onClick={onFollowUp} className="rounded-lg border border-accent px-4 py-2 text-sm font-medium text-accent transition hover:bg-accent/10">
+          {t("ask.followUp")}
+        </button>
         <button type="button" onClick={onAnother} className="rounded-lg border border-line bg-raised px-4 py-2 text-sm font-medium text-ink transition hover:border-line2">
           {t("ask.anotherButton")}
         </button>
-        <p dir="auto" className="mt-2 text-[13px] leading-relaxed text-muted">{t("ask.alone")}</p>
+        <p dir="auto" className="basis-full text-[13px] leading-relaxed text-muted">{t("ask.alone")}</p>
       </div>
     </div>
   );
@@ -3503,7 +3682,7 @@ function SourceCard({ s, anchor, numbered = true }: { s: Source; anchor?: string
           {/* only the title + timestamp link out to the video */}
           <a href={url} target="_blank" rel="noopener noreferrer" className="group block">
             <span className="line-clamp-2 text-sm text-ink group-hover:underline" dir="auto">
-              {s.title}
+              {titled(s.title, t)}
             </span>
             <span className="mt-1 block text-xs text-faint">
               <span className="font-medium text-accent group-hover:underline">{s.at?.time ?? s.timestamp}</span>

@@ -18,27 +18,16 @@ function errKey(e: unknown): string {
   return "signin.err.generic";
 }
 
-// the guest limit prompt sets this so we open straight into the right mode
-function initialMode(): "in" | "up" {
-  try {
-    const m = localStorage.getItem("authMode");
-    localStorage.removeItem("authMode");
-    if (m === "up") return "up";
-  } catch {
-    /* ignore */
-  }
-  return "in";
-}
-
+// A guest making an account sees this over their session: `start` says which form, `onBack` returns to it.
 // `title`/`tagline` replace the usual welcome (the Claude-connector sign-in uses its own); `noGuest`
 // hides "Continue as guest" where a guest session can't be used.
-export default function SignIn({ title, tagline, noGuest = false }: { title?: string; tagline?: string; noGuest?: boolean } = {}) {
+export default function SignIn({ title, tagline, noGuest = false, start = "in", onBack }: { title?: string; tagline?: string; noGuest?: boolean; start?: "in" | "up"; onBack?: () => void } = {}) {
   const { t } = useLang();
   const friendly = (e: unknown) => {
     const k = errKey(e);
     return k ? t(k) : "";
   };
-  const [mode, setMode] = useState<"in" | "up">(initialMode);
+  const [mode, setMode] = useState<"in" | "up">(start);
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
@@ -112,13 +101,18 @@ export default function SignIn({ title, tagline, noGuest = false }: { title?: st
       <div className="absolute end-5 top-5">
         <LangToggle />
       </div>
+      {onBack && (
+        <button type="button" onClick={onBack} className="absolute start-5 top-5 py-1.5 text-[13px] text-muted transition hover:text-ink">
+          {t("signin.back")}
+        </button>
+      )}
       <div className="fade-up">
         <span className="logo-mark" role="img" aria-label="La Tafti" />
         <h1 dir="auto" className="mt-6 font-serif text-[1.7rem] font-medium leading-tight text-ink">
           {title ?? (mode === "up" ? t("signin.createTitle") : t("signin.welcome"))}
         </h1>
         <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">
-          {tagline ?? t("signin.tagline")}
+          {tagline ?? t(onBack ? "signin.keep" : "signin.tagline")}
         </p>
 
         <button
@@ -159,7 +153,7 @@ export default function SignIn({ title, tagline, noGuest = false }: { title?: st
           </button>
         )}
 
-        {!noGuest && (
+        {!noGuest && !onBack && (
           <>
             <button
               type="button"
