@@ -94,7 +94,7 @@ const STAGES: Record<string, string> = {
   writing: "writing the answer",
 };
 
-function wordReply(d: Reply, left?: number): ToolResult {
+function wordReply(d: Reply, left?: number, admin = false): ToolResult {
   switch (d.state) {
     case "gone":
       return toolText("That research answer is no longer available (they are kept for 30 minutes). Ask again with research.", true);
@@ -120,6 +120,7 @@ function wordReply(d: Reply, left?: number): ToolResult {
         `La Tafti Research answer (${d.mode || "standard"} depth, ${d.style || "topical"} style)` +
         (d.cached ? ", served instantly from an identical earlier question" : "") +
         `. It read ${cov.moments ?? "?"} moments across ${cov.videos ?? "?"} videos and cites ${sources.length} of them.` +
+        (admin && typeof d.cost_usd === "number" ? ` It cost $${d.cost_usd.toFixed(3)}.` : "") + // costs are for admins only
         (left !== undefined ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "") +
         "\nGive the user this answer faithfully: you may format or shorten it, but add no rulings of your own, and keep each [n] citation linked to its source below. It is also saved in their La Tafti history.";
       return toolText(clip(`${head}\n\n---\n${(d.answer || "").trim()}\n---\n\nSources:\n${sourceLines(sources)}`));
@@ -133,7 +134,8 @@ function wordReply(d: Reply, left?: number): ToolResult {
 export async function research(
   uid: string,
   body: { question?: string; job_id?: string; channels?: string[]; mode?: string; style?: string; channel_names?: unknown },
-  left?: number
+  left?: number,
+  admin = false
 ): Promise<ToolResult> {
   let d: Reply;
   try {
@@ -166,7 +168,7 @@ export async function research(
       /* best-effort, as on the website: never lose the answer over a history write */
     }
   }
-  return wordReply(d, left);
+  return wordReply(d, left, admin);
 }
 
 const day = (iso: string) => (iso ? iso.slice(0, 10) : "");
