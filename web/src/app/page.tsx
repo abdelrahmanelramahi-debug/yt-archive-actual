@@ -9,8 +9,8 @@ import SignIn from "./SignIn";
 import UpdatePopup from "./UpdatePopup";
 import ClaudePanel from "./ClaudePanel";
 import { useArchiveStatus, StatusBanner } from "./ArchiveStatus";
-import { EarlyClips, MomentCard, MoreScholars, TimeLinks, type Clip } from "./Moments";
-import { scholarNames, splitScholars } from "../lib/scholar-fold";
+import { EarlyClips, LeadCard, MomentCard, MoreScholars, TimeLinks, type Clip } from "./Moments";
+import { leadQuote, scholarNames, splitScholars } from "../lib/scholar-fold";
 
 const DAILY_CAP = 20; // free answers per user per day (keep in sync with the server's cap)
 const GUEST_CAP = 2; // free questions for a guest (anonymous) before they're asked to sign up
@@ -1881,13 +1881,14 @@ export default function Home() {
       {/* conversation area */}
       {!chatView && asked && (
         <section className="mt-9">
-          {/* topical answers are AI-synthesized, so flag that up front (verbatim quotes don't need it) */}
-          {answerStyle !== "verbatim" && (status === "streaming" || (status === "done" && result && !result.empty)) && (
+          {/* topical answers are AI-synthesized, so flag that up front (verbatim quotes don't need it, and
+              "By scholar" opens with the scholar's own words and says it underneath) */}
+          {answerStyle === "topical" && (status === "streaming" || (status === "done" && result && !result.empty)) && (
             <div dir="auto" className="mb-5 flex items-start gap-2 rounded-lg border border-gold/30 bg-gold/[0.05] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-gold2">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden className="mt-0.5 shrink-0">
                 <path d="M12 9v4m0 4h.01M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-              <span>{t(answerStyle === "moments" ? "moments.disclaimer" : "style.disclaimer")}</span>
+              <span>{t("style.disclaimer")}</span>
             </div>
           )}
           <div className="flex items-start justify-between gap-4">
@@ -2878,7 +2879,7 @@ function StreamingAnswer({ text, question, onCite, moments, fold }: { text: stri
     <div className="fade-up mt-6">
       <article dir={answerDir(stripEchoedQuestion(text, question))} className="max-w-[66ch] text-[16px] leading-[1.8] text-ink">
         {moments
-          ? renderMoments(stripEchoedQuestion(text, question), onCite, moments, fold)
+          ? renderMoments(stripEchoedQuestion(text, question), onCite, moments, fold, true)
           : renderAnswer(stripEchoedQuestion(text, question), onCite)}
         <span
           className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.18em] animate-pulse bg-accent align-middle"
@@ -2926,6 +2927,10 @@ function AnswerView({ result, onCite, style, fold }: { result: Answer; onCite: (
           ? renderMoments(stripEchoedQuestion(result.answer, result.q), onCite, result.sources, fold)
           : renderAnswer(stripEchoedQuestion(result.answer, result.q), onCite)}
       </article>
+
+      {style === "moments" && (
+        <p dir="auto" className="mt-7 text-[13px] leading-relaxed text-muted">{t("moments.disclaimer")}</p>
+      )}
 
       {/* provenance + actual cost (clear, echoing the header pill) */}
       <div className="mt-7 flex flex-wrap items-center gap-x-3 gap-y-2 border-t border-line pt-4 text-[13px] text-faint">
@@ -3455,12 +3460,16 @@ type Fold = { open: boolean; toggle: () => void };
 
 // A "moments" answer. On a practical question the writer puts the scholars who answer it most directly
 // first, then a line of only "---", then everyone else: that part stays closed behind "Show all".
-function renderMoments(text: string, onCite: (n: number, e?: React.MouseEvent) => void, sources: Source[], fold: Fold) {
-  const [first, rest, closing] = splitScholars(text);
+// It opens with the first scholar's quote and its video, to show at once that every answer leads to the moment.
+function renderMoments(text: string, onCite: (n: number, e?: React.MouseEvent) => void, sources: Source[], fold: Fold, writing = false) {
+  const lead = leadQuote(text, writing);
+  const top = (lead || writing) && <LeadCard lead={lead} sources={sources} />;
+  const [first, rest, closing] = splitScholars(lead ? lead.rest : text);
   const names = scholarNames(rest);
-  if (!names.length) return renderAnswer(first, onCite, sources);
+  if (!names.length) return <>{top}{renderAnswer(first, onCite, sources)}</>;
   return (
     <>
+      {top}
       {renderAnswer(first, onCite, sources)}
       <MoreScholars total={scholarNames(first).length + names.length} names={names} open={fold.open} onToggle={fold.toggle}>
         {renderAnswer(rest, onCite, sources)}
