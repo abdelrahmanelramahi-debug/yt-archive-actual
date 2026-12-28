@@ -45,7 +45,7 @@ export default function RootLayout({
   children,
 }: Readonly<{ children: React.ReactNode }>) {
   // Set the theme before paint so there's no flash of the wrong colours. Default follows the OS.
-  const themeInit = `(function(){try{var c=localStorage.getItem('theme')||'system';var t=c==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):c;var e=document.documentElement;e.setAttribute('data-theme',t);e.setAttribute('data-theme-choice',c);var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='dark'?'#16150f':'#fafaf8');var l=localStorage.getItem('lang');if(l==='ar'){e.setAttribute('lang','ar');e.setAttribute('dir','rtl');}}catch(e){document.documentElement.setAttribute('data-theme','light');}})();`;
+  const themeInit = `(function(){try{var c=localStorage.getItem('theme')||'system';var t=c==='system'?(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'):c;var e=document.documentElement;e.setAttribute('data-theme',t);e.setAttribute('data-theme-choice',c);var m=document.querySelector('meta[name=theme-color]');if(m)m.setAttribute('content',t==='dark'?'#16150f':'#fafaf8');var l=localStorage.getItem('lang')||(/^ar\\b/i.test(navigator.language)?'ar':'en');if(l==='ar'){e.setAttribute('lang','ar');e.setAttribute('dir','rtl');}}catch(e){document.documentElement.setAttribute('data-theme','light');}})();`;
   return (
     <html
       lang="en"

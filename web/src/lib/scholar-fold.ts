@@ -31,8 +31,11 @@ export function splitScholars(text: string): [string, string, string] {
 /* The whole answer without the line, for where nothing folds. */
 export const unfolded = (text: string): string => splitScholars(text).filter(Boolean).join("\n");
 
-/* The first scholar's name and quote, to open the answer with, and the text without that quote (so it isn't
-   shown twice). Null when there is none, or, while the answer is being written, until the quote is whole. */
+// stands where a quote was, once the quote has moved to the top of the answer
+export const MOVED = "\u2191";
+
+/* The first scholar's name and quote, to open the answer with, and the text with a one-line pointer in the
+   quote's place (so it isn't shown twice); a section that was only the quote goes altogether. Null when there is none, or, while the answer is being written, until the quote is whole. */
 export function leadQuote(text: string, writing = false): { name: string; quote: string[]; rest: string } | null {
   const lines = text.split("\n");
   const head = lines.findIndex((l) => SECTION.test(l));
@@ -44,9 +47,14 @@ export function leadQuote(text: string, writing = false): { name: string; quote:
   let to = from;
   while (to < lines.length && isQuote(lines[to])) to++;
   if (writing && to === lines.length) return null;
+  const next = lines.findIndex((l, i) => i >= to && (SECTION.test(l) || FOLD.test(l)));
+  const quoteOnly = !(writing && next < 0) && ![...lines.slice(head + 1, from), ...lines.slice(to, next < 0 ? undefined : next)].some((l) => l.trim());
   return {
     name: lines[head].match(SECTION)![1].replace(/\*\*/g, "").trim(),
     quote: lines.slice(from, to).map((l) => l.replace(/^\s*>\s?/, "")),
-    rest: [...lines.slice(0, from), ...lines.slice(to)].join("\n"),
+    rest: (quoteOnly
+      ? [...lines.slice(0, head), ...lines.slice(to)]
+      : [...lines.slice(0, from), lines[from].replace(/^(\s*>\s?)/, `$1${MOVED}`), ...lines.slice(to)]
+    ).join("\n"),
   };
 }
