@@ -4579,6 +4579,43 @@ Excerpts:
 {quotes}"""
 
 
+MOMENTS_PROMPT = """You are given numbered transcript excerpts from Islamic lectures and Q&A - the speakers' own words (auto-generated captions, so wording and names may be garbled; ">>" marks a change of speaker). Each excerpt begins with its number, its channel, and the video title, like: [3] ChannelName | "Video title ..." (2020-10-17) at 11:42
+
+The reader wants to know who said what, and to hear them say it: on the page every [n] you write becomes a button that plays that moment of the video. Answer the question scholar by scholar, in exactly this shape:
+
+Two or three plain sentences that answer the question: the positions held and who holds each. No heading above them. Cite nothing here.
+
+## Name of the first scholar
+One sentence with this scholar's position on exactly what was asked, no citation.
+
+> the scholar's own words, copied exactly from one excerpt [3]
+> a translation of those words
+
+- A further condition, reason, evidence or exception this scholar gives “their words for it” [7]
+
+## Name of the next scholar
+...
+
+Rules:
+- One section per PERSON, not per channel: a scholar who appears on several channels gets one section holding everything they said. Work out who is speaking from the video title (it usually names the lecturer), from the channel name when the channel is itself a person, or from the excerpt's own words. When none of these identify the speaker, head the section with the channel's name and say in its first sentence that the speaker isn't named. Never guess a name.
+- Order the sections by how directly each answers the exact question, most direct first.
+- Every section has at least one quote: the words that carry the ruling, usually one or two sentences. Add a second or third quote only for a separate part of the position.
+- A quote is word for word from ONE excerpt, in its original language, with its number at the end. Do not correct, shorten from the middle, join passages, or add quotation marks. Every line of a quote and its translation starts with "> ", with a blank line between one quote and the next.
+- Give the translation line only when the quote is in a different language from the question. Translate faithfully and add nothing.
+- Quote a scholar only for a view they hold. When they are reporting someone else's view, or a caller is speaking, don't present it as theirs.
+- If a scholar's position differs between videos, say so in their first sentence with the dates, and put the latest first. A date in the video title is when it was said; the date in brackets is only when it was uploaded.
+- Keep the points under a quote short, one line each, and only what the quote didn't already say. Every point ends with 4 to 8 of the scholar's own words for it, in “ ”, copied exactly from the excerpt in their original language (the button uses them to find the second they are said), then that excerpt's number, like “...” [7]. Only cite excerpts that actually say it.
+- Include every scholar whose excerpts directly address the question, and leave out, silently, those that only touch the topic. Never mention the excerpts, the numbering or how the material was gathered.
+- Where scholars disagree, keep each position distinct. Do not harmonise them, pick a side, or add a ruling of your own. You are reporting what was said, not giving a fatwa.
+- If nothing directly addresses the question, say only that, plainly.
+- Everything except the quoted words is in the question's language, with names transliterated where needed. {language}
+
+Question: {question}
+
+Excerpts:
+{quotes}"""
+
+
 ADDON_PROMPT = """You are adding to an answer that reports what YouTube channels say. The answer already covers other channels; these channels were left out. Using ONLY the findings below, write a section for each of these channels that genuinely addresses the question. Each finding starts with its channel and ends with its excerpt number, like [3]. The captions are auto-generated, so names and Arabic terms can be garbled.
 - Give each channel its own heading on its own line, prefixed with "## " (the channel's name), then its relevant points as short bullets.
 - Put the excerpt number in square brackets after every claim, like [3] or [3, 7]. Only cite numbers that actually support the claim.
@@ -4627,6 +4664,9 @@ def _numbered_excerpts(candidates):
             for n, c in enumerate(candidates, 1)]
 
 
+# styles written from the raw excerpts (so quotes are exact) rather than from the reader's notes
+QUOTING_STYLES = ("verbatim", "moments")
+
 _CITE_RE = re.compile(r"\[\d+(?:\s*,\s*\d+)*\]")
 
 
@@ -4645,12 +4685,13 @@ def _cited_numbers(text, upper):
 def _reduce_prompt(q, candidates, findings, style, names, lang):
     """Build the answer-model prompt. 'topical' (default) synthesises the findings; 'verbatim' quotes
     the cited excerpts' own words (original language) with only minimal additions in the question's
-    language."""
-    if style == "verbatim":
+    language; 'moments' goes scholar by scholar, each with a position, a key quote and its translation."""
+    if style in QUOTING_STYLES:
         numbered = _numbered_excerpts(candidates)
         cited = _cited_numbers(findings, len(numbered))
         block = "\n\n".join(numbered[n - 1] for n in cited) if cited else "\n\n".join(numbered[:120])
-        return VERBATIM_PROMPT.format(question=q, quotes=block, language=lang)
+        template = MOMENTS_PROMPT if style == "moments" else VERBATIM_PROMPT
+        return template.format(question=q, quotes=block, language=lang)
     return REDUCE_PROMPT.format(channels=names, language=lang, question=q, findings=findings)
 
 
@@ -4698,8 +4739,8 @@ def _missed_channels_stream(anth, settings, q, candidates, findings, answer, lan
     moments. Find channels the reader judged relevant (they have notes) that the answer never cites,
     and stream short sections for them - only where their notes actually answer the question (the
     prompt drops tangential ones). Yields ('delta', text) then ('done', (text, usd)); yields nothing
-    when no channel was missed (or for the verbatim style, which quotes every relevant excerpt)."""
-    if style == "verbatim" or not findings or findings == "NONE":
+    when no channel was missed (or for the quoting styles, which read every relevant excerpt)."""
+    if style in QUOTING_STYLES or not findings or findings == "NONE":
         return
     chan = lambda n: (candidates[n - 1].get("channel") or "") if 0 < n <= len(candidates) else ""
     covered = {chan(n) for n in _cited_numbers(answer, len(candidates))}
@@ -5094,7 +5135,7 @@ def answer_question(ctx, q, channels=None, mode=None, style=None, channel_names=
                     cand_max=None, answer_max=None):
     """Retrieve + synthesize in one call: the whole deluxe answer as plain data (empty=True if nothing
     matched). `channels` (slugs) limits the search; `mode` (quick/standard/deep) sets the depth;
-    `style` (topical/verbatim) sets how the answer is written; `channel_names` (slug -> {en, ar}) is the
+    `style` (topical/verbatim/moments) sets how the answer is written; `channel_names` (slug -> {en, ar}) is the
     admin name override. `cand_max`/`answer_max` override the mode's moment and answer-length budgets
     (the admin 'custom' depth), clamped. No printing or file I/O - callers format and persist it."""
     m = MODES.get(mode or DEFAULT_MODE, MODES[DEFAULT_MODE])
@@ -5115,10 +5156,11 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
     """Streaming deluxe answer: a generator of (kind, payload) events for the website's live answer.
     Yields ('status', stage) as it searches then reads, many ('delta', text) as the answer writes,
     then one ('done', {...}) with the final answer, candidates and cited numbers - or ('empty', None)
-    when nothing matched. `style` (topical/verbatim) sets how the answer is written; `channel_names`
+    when nothing matched. `style` (topical/verbatim/moments) sets how the answer is written; `channel_names`
     (slug -> {en, ar}) applies the admin name override; `cand_max`/`answer_max` override the mode's
     moment and answer-length budgets (the admin 'custom' depth), clamped. Same retrieval and
-    map-reduce as answer_question; only the final write streams."""
+    map-reduce as answer_question; only the final write streams. For 'moments' each source follows its
+    citation as soon as it is ready, so the page can link the moment while the answer is still writing."""
     m = MODES.get(mode or DEFAULT_MODE, MODES[DEFAULT_MODE])
     cmax = max(1, min(int(cand_max), CUSTOM_MOMENTS_MAX)) if cand_max else m["cand_max"]
     amax = max(1000, min(int(answer_max), CUSTOM_ANSWER_MAX)) if answer_max else m.get("answer_max")
@@ -5147,13 +5189,32 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
                     emitted.add(n)
                     yield ("source", source_json(ctx, candidates[n - 1], n))
 
-    for kind, payload in call_claude_stream(ctx["anth"], ctx["settings"]["answer_model"], prompt,
-                                            writer_max_tokens(amax)):
-        if kind == "delta":
-            yield ("delta", payload)
-            answer += payload
-        else:  # ('done', (full_text, usd))
-            answer, reduce_cost = payload
+    # 'moments' looks each source up in the background as its citation closes, and sends it (in citation
+    # order) once ready: the text never waits for a lookup
+    early = ThreadPoolExecutor(max_workers=4) if style == "moments" else None
+    pending, scanned = deque(), 0
+    try:
+        for kind, payload in call_claude_stream(ctx["anth"], ctx["settings"]["answer_model"], prompt,
+                                                writer_max_tokens(amax)):
+            if kind == "delta":
+                yield ("delta", payload)
+                answer += payload
+                if early:
+                    for m in cite_re.finditer(answer, scanned):
+                        scanned = m.end()
+                        for n in _cited_numbers(m.group(0), len(candidates)):
+                            if n not in emitted:
+                                emitted.add(n)
+                                pending.append(early.submit(source_json, ctx, candidates[n - 1], n))
+                    while pending and pending[0].done():
+                        yield ("source", pending.popleft().result())
+            else:  # ('done', (full_text, usd))
+                answer, reduce_cost = payload
+        while pending:
+            yield ("source", pending.popleft().result())
+    finally:
+        if early:
+            early.shutdown(wait=False, cancel_futures=True)
     for kind, payload in _missed_channels_stream(ctx["anth"], ctx["settings"], q, candidates, findings,
                                                  answer, ctx["lang"], style):
         if kind == "delta":

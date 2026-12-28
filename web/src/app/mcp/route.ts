@@ -117,9 +117,9 @@ const TOOLS = [
         },
         style: {
           type: "string",
-          enum: ["topical", "verbatim"],
+          enum: ["topical", "verbatim", "moments"],
           default: "topical",
-          description: "topical: organised by point (default). verbatim: grouped by scholar, quoting their own words.",
+          description: "topical: organised by point (default). verbatim: grouped by scholar, quoting their own words. moments: one section per scholar with their position, a key quote and its translation.",
         },
         channels: CHANNELS_ARG,
       },
@@ -254,7 +254,7 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
     }
     const names = await channelNameOverrides();
     const depth = ["quick", "standard", "deep"].includes(String(args.depth)) ? String(args.depth) : undefined;
-    const style = ["topical", "verbatim"].includes(String(args.style)) ? String(args.style) : undefined;
+    const style = ["topical", "verbatim", "moments"].includes(String(args.style)) ? String(args.style) : undefined;
     return await research(
       g.sub,
       { question, channels: allow.channels, mode: depth, style, channel_names: Object.keys(names).length ? names : undefined },
