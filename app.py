@@ -4614,7 +4614,7 @@ Rules:
 - A quote is word for word from ONE excerpt, in its original language. Its first line ALWAYS ends with the excerpt's number, like [3]: a quote without one can't be played. Do not correct, shorten from the middle, join passages, or add quotation marks. Every line of a quote and its translation starts with "> ", with a blank line between one quote and the next.
 - Give the translation line only when the quote is in a different language from the question. Translate faithfully and add nothing.
 - Quote a scholar only for a view they hold. When they are reporting someone else's view, or a caller is speaking, don't present it as theirs.
-- If a scholar's position differs between videos, say so in their first sentence with the dates, and put the latest first. A date in the video title is when it was said; the date in brackets is only when it was uploaded.
+- Two answers to different questions (whether something is allowed, and whether the prayer in it is valid) are two parts of one position, not a change of view: give each its own quote. Only if a scholar's answer to the SAME question differs between videos, say so in their first sentence with the dates, and put the latest first. A date in the video title is when it was said; the date in brackets is only when it was uploaded.
 - Keep the points under a quote short, one line each, and only what the quote didn't already say. Every point ends with 4 to 8 of the scholar's own words for it, in “ ”, copied exactly from the excerpt in their original language (the button uses them to find the second they are said), then that excerpt's number, like “...” [7]. Only cite excerpts that actually say it.
 - Include every scholar whose excerpts directly address the question, and leave out, silently, those that only touch the topic. Never mention the excerpts, the numbering or how the material was gathered.
 - Where scholars disagree, keep each position distinct. Do not harmonise them, pick a side, or add a ruling of your own. You are reporting what was said, not giving a fatwa.
@@ -4690,6 +4690,24 @@ def _cited_numbers(text, upper):
             if 0 < n <= upper and n not in seen:
                 seen.add(n)
                 out.append(n)
+    return out
+
+
+def _uncited_quotes(answer, candidates):
+    """The excerpt numbers of a 'moments' answer's quotes that the writer left without one, found by
+    their words. Their sources are sent all the same, and the page matches each quote to its source."""
+    squeeze = lambda s: " ".join(re.findall(r"\w+", _AR_DIAC.sub("", s or "").translate(_AR_TR).lower()))
+    texts, out = None, []
+    for block in re.findall(r"(?:^[ \t]*>.*(?:\n|$))+", answer, re.M):
+        if _CITE_RE.search(block):
+            continue
+        want = " ".join(squeeze(block.split("\n")[0]).split()[:10])
+        if want.count(" ") < 2:  # too short to place
+            continue
+        texts = texts or [squeeze(c.get("text")) for c in candidates]
+        n = next((i for i, t in enumerate(texts, 1) if want in t), None)
+        if n and n not in out:
+            out.append(n)
     return out
 
 
@@ -5223,7 +5241,8 @@ def synthesize(ctx, q, candidates, style=None, answer_max=None):
     (callers handle credit/billing)."""
     answer, usd, relevant = _deep_answer(ctx["anth"], ctx["settings"], q, candidates, ctx["lang"], _names_in(candidates), style, answer_max)
     cited = sorted({int(n) for grp in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer)
-                    for n in re.findall(r"\d+", grp) if 0 < int(n) <= len(candidates)})
+                    for n in re.findall(r"\d+", grp) if 0 < int(n) <= len(candidates)}
+                   | set(_uncited_quotes(answer, candidates) if style == "moments" else ()))
     cov_c = len({candidates[n - 1].get("_slug") for n in cited}) or len(ctx["scope"])
     return {"answer": answer, "usd": usd, "cited": cited,
             "relevant": relevant_refs(candidates, relevant if relevant is not None else cited),
@@ -5355,6 +5374,8 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
         else:
             answer += payload[0]
             reduce_cost += payload[1]
+    if style == "moments":
+        answer += "".join(f" [{n}]" for n in _uncited_quotes(answer, candidates))  # for the lookup below only
     yield from new_sources(answer)  # sources stream in after the full answer (keeps the text smooth)
     cov_c = len({candidates[n - 1].get("_slug") for n in sorted(emitted)}) or len(ctx["scope"])
     yield ("done", {"usd": map_cost + reduce_cost,
