@@ -5682,6 +5682,10 @@ def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_n
 MCP_RESULTS_DEFAULT, MCP_RESULTS_MAX = 20, 40
 MCP_PER_VIDEO = 3      # passages from any one video, so one search spans many lectures
 MCP_TEXT_MAX = 60000   # characters returned by one call, at most
+MCP_AROUND_MAX = 40000  # past this many characters, a search's later passages come without the minutes around them
+MCP_QUOTES_MAX = 20    # quotes checked by one check_quotes call
+MCP_QUOTE_CLOSE = 0.75 # share of a quote's words that must match for the transcript's own words to be offered
+MCP_QUOTE_LEAD = 4     # seconds a quote's link opens before its words, since their time is an estimate
 MCP_READ_MINUTES, MCP_READ_MAX_MINUTES = 5, 20
 MCP_MARK_SECONDS = 15  # how often a passage or transcript shows the time it has reached
 MCP_VIDEOS_MAX = 150   # videos listed one by one by find_videos
@@ -5799,6 +5803,21 @@ def _mcp_timed(parts, end=None):
     return " ".join(out)
 
 
+def _mcp_around(ctx, c):
+    """The transcript lines right before and right after a found passage, each as (seconds, text), or None
+    where the video starts or ends."""
+    ids = c.get("_merged") or [c.get("chunk_id")]
+    first = {**c, "chunk_id": ids[0], "n": _chunk_pos({"chunk_id": ids[0], "n": c.get("n")})}
+    lines, at = transcript_context(ctx, first, before=1, after=len(ids))
+
+    def line(i):
+        if not 0 <= i < len(lines) or not (lines[i].get("text") or "").strip():
+            return None
+        sec = _ts_seconds(lines[i].get("ts"))
+        return None if sec is None else (sec, lines[i]["text"])
+    return line(at - 1), line(at + len(ids))
+
+
 def _who_text(ctx, ids, channels, names):
     en = {p[0]: p[1] for p in _people(ctx, channels, names)}
     return ", ".join(en.get(i, i) for i in ids)
@@ -5830,19 +5849,32 @@ def _mcp_search(ctx, args, channels, names):
     if not found:
         return (f'Nothing in the archive matched "{q}". Try shorter, plainer Arabic terms or other phrasings; '
                 "if it still finds nothing, say you didn't find it.", False)
-    blocks = []
+    heads, bodies, befores, afters = [], [], [], []
     for i, c in enumerate(found, 1):
         head = " | ".join(x for x in (c.get("channel"), c.get("via") and f"on {c['via']}", f'"{c.get("title")}"', c.get("date") or "",
                                       f'at {c.get("timestamp")}') if x)
-        blocks.append(f"[{i}] {head}\n{c.get('url')}\nvideo_id: {c.get('video_id')}\n"
-                      + _mcp_timed([(_ts_seconds(ts) or 0, text) for ts, text in
-                                    c.get("_parts") or [(c.get("timestamp"), c.get("text"))]]))
+        parts = [(_ts_seconds(ts) or 0, text) for ts, text in c.get("_parts") or [(c.get("timestamp"), c.get("text"))]]
+        before, after = _mcp_around(ctx, c)
+        heads.append(f"[{i}] {head}\n{c.get('url')}\nvideo_id: {c.get('video_id')}\n")
+        bodies.append(_mcp_timed(parts, after[0] if after else None))
+        befores.append("Minute before: " + _mcp_timed([before], parts[0][0]) + "\nPassage: " if before else "")
+        afters.append("\nMinute after: " + _mcp_timed([after]) if after else "")
+    # a passage often stops just before the ruling, or starts after the question: the minute on each side
+    # comes too, those after first, best matches first, while the whole reply stays a comfortable size
+    size = sum(len(x) for x in heads + bodies)
+    for around in (afters, befores):
+        for i, text in enumerate(around):
+            size += len(text)
+            if size > MCP_AROUND_MAX:
+                around[i] = ""
+    blocks = [h + b + t + a for h, b, t, a in zip(heads, befores, bodies, afters)]
     only = f" by {_who_text(ctx, who, scope, names)} only" if who else ""
     intro = (f'{len(found)} passages for "{q}"{only}, best matches first. Each is what was said at that moment of '
              "the video, transcribed from speech (expect small slips). Link each point you take to the "
              "moment its words are said: the passage's URL with t set to the last (t=SECONDS) mark before them. "
-             "The marks are estimates, not his words: leave them out of quotes. A passage can stop before the ruling or its condition: read around it with "
-             "read_transcript before you rely on it.")
+             "The marks are estimates, not his words: leave them out of quotes. \"Minute before\" and \"Minute after\" "
+             "are what was said on either side of the passage: often the question and the ruling, sometimes "
+             "another question altogether. The ruling or its condition can still lie outside them: read around a passage with read_transcript before you rely on it.")
     if len(found) < min(n, MCP_RESULTS_DEFAULT) // 2:
         intro += (f" Only {len(found)} matched, so these words were too narrow to show that nothing else was said: "
                   "search again with shorter, plainer ones.")
@@ -5884,16 +5916,25 @@ def _mcp_find_videos(ctx, args, channels, names):
     return _mcp_clip(blocks, intro, "({n} more series left out.)"), False
 
 
-def _mcp_read(ctx, args, channels, names):
-    raw = str(args.get("video_id") or "").strip()
+def _mcp_video_id(raw):
+    raw = str(raw or "").strip()
     m = re.search(r"(?:v=|youtu\.be/|/shorts/|/live/|/embed/)([\w-]{11})", raw)  # a pasted link works too
-    vid = m.group(1) if m else raw
-    if not re.fullmatch(r"[\w-]{6,20}", vid):
-        return "Give a video_id (from search_lectures or find_videos) or the video's YouTube link.", True
+    return m.group(1) if m else raw
+
+
+def _mcp_catalog(ctx):
+    """Every video in the archive by its id."""
     by_vid = ctx.get("_catalog_by_vid")
     if by_vid is None:
         by_vid = ctx["_catalog_by_vid"] = {e[5]: e for e in ctx.get("catalog") or []}
-    entry = by_vid.get(vid)
+    return by_vid
+
+
+def _mcp_read(ctx, args, channels, names):
+    vid = _mcp_video_id(args.get("video_id"))
+    if not re.fullmatch(r"[\w-]{6,20}", vid):
+        return "Give a video_id (from search_lectures or find_videos) or the video's YouTube link.", True
+    entry = _mcp_catalog(ctx).get(vid)
     if entry is None or (channels is not None and entry[2] not in channels):
         return "That video isn't in the archive.", True
     _, title, slug, chan, date, _ = entry
@@ -5935,6 +5976,95 @@ def _mcp_read(ctx, args, channels, names):
     return head + "\n" + "\n".join(body) + tail, False
 
 
+def _quote_words(text):
+    """The words of a quote or a transcript line, without harakat or the letter forms captions mix up."""
+    return re.findall(r"\w+", _AR_DIAC.sub("", text or "").translate(_AR_TR).lower())
+
+
+def _find_words(want, said):
+    """Where `want` (a list of words) is said in `said`: (start, end, share of the words that match, in
+    order). The exact run if there is one, else the stretch of about that length sharing the most words."""
+    from difflib import SequenceMatcher
+    n = len(want)
+    for i in range(len(said) - n + 1):
+        if said[i] == want[0] and said[i:i + n] == want:
+            return i, i + n, 1.0
+    need, have, common, tops = Counter(want), Counter(), 0, []
+    for j, w in enumerate(said):  # slide a window of n words, counting those it shares with the quote
+        have[w] += 1
+        common += have[w] <= need[w]
+        if j >= n:
+            old = said[j - n]
+            common -= have[old] <= need[old]
+            have[old] -= 1
+        tops.append((common, j))
+    best = (0, 0, 0.0)
+    for _, j in sorted(tops, reverse=True)[:5]:
+        lo, hi = max(0, j - n - 3), min(len(said), j + 4)
+        runs = [b for b in SequenceMatcher(None, want, said[lo:hi], autojunk=False).get_matching_blocks() if b.size]
+        share = sum(b.size for b in runs) / n
+        if share > best[2]:
+            best = (lo + runs[0].b, lo + runs[-1].b + runs[-1].size, share)
+    return best
+
+
+def _mcp_quotes(ctx, args, channels, names):
+    """Check that quotes are really in the transcript, and give each a link that opens on its words."""
+    asked = args.get("quotes")
+    asked = [q for q in (asked if isinstance(asked, list) else [asked]) if isinstance(q, dict)][:MCP_QUOTES_MAX]
+    if not asked:
+        return 'Give quotes: a list of {"video_id": ..., "quote": ...}.', True
+    by_vid = _mcp_catalog(ctx)
+    allowed = set(channels) if channels is not None else None
+    videos, blocks = {}, []
+    for i, q in enumerate(asked, 1):
+        vid, quote = _mcp_video_id(q.get("video_id")), str(q.get("quote") or "").strip()[:2000]
+        entry = by_vid.get(vid)
+        if entry is None or (allowed is not None and entry[2] not in allowed):
+            blocks.append(f"[{i}] NOT CHECKED: that video isn't in the archive.")
+            continue
+        if vid not in videos:  # every word of the video, with the time it is said (spread over its line)
+            rows = [(sec, r.get("text") or "") for r in full_transcript(ctx, vid, entry[2], allowed)
+                    if (sec := _ts_seconds(r.get("ts"))) is not None]
+            shown, times = [], []
+            for k, (sec, text) in enumerate(rows):
+                ws = [w for w in text.split() if _quote_words(w)]
+                span = (rows[k + 1][0] if k + 1 < len(rows) else sec + CHUNK_SECONDS) - sec
+                shown += ws
+                times += [sec + span * x / len(ws) for x in range(len(ws))]
+            # one matching word per shown word, so a position in one is a position in the other
+            videos[vid] = (shown, times, ["".join(_quote_words(w)) for w in shown])
+        shown, times, said = videos[vid]
+        parts = [p for p in ([x for x in ("".join(_quote_words(w)) for w in seg.split()) if x]
+                             for seg in re.split(r"…|\.\.\.", re.sub(r"\(t=\d+\)", " ", quote))) if p]
+        if not parts or not said or sum(len(p) for p in parts) < 3:
+            blocks.append(f"[{i}] NOT CHECKED: give at least three words of the quote.")
+            continue
+        lines, worst, spots = [], 1.0, []
+        for p in parts:
+            a, b, share = _find_words(p, said)
+            worst = min(worst, share)
+            if share >= MCP_QUOTE_CLOSE:
+                spots.append(times[a])
+                at = max(0, int(times[a]) - MCP_QUOTE_LEAD)
+                lines.append(f"{link(vid, at)}" + ("" if share == 1 else "\nThe transcript says: " + " ".join(shown[a:b])))
+        if worst == 1:
+            verdict = "EXACT: these words are in the transcript."
+        elif worst >= MCP_QUOTE_CLOSE:
+            verdict = "DIFFERS: quote the transcript's words instead of these."
+        else:
+            verdict = ("NOT FOUND in this video" + (" (part of it)" if spots else "") +
+                       ": don't quote it. Copy the words from read_transcript, or check the video_id.")
+        if len(spots) > 1 and (max(spots) - min(spots) > 120 or spots != sorted(spots)):
+            verdict += " Its parts are said far apart or in another order: quote them separately, each with its own link."
+        blocks.append(f"[{i}] {verdict}" + "".join("\n" + x for x in lines))
+    intro = ("Each quote checked against the transcript (made from speech, so its spelling can be off). Each link opens "
+             "a few seconds before those words. This checks the words only, not who says them or whether he agrees with them:")
+    if len(args["quotes"]) > len(asked) and isinstance(args["quotes"], list):
+        intro = f"Only the first {len(asked)} quotes given were checked: send the rest in another call. " + intro
+    return _mcp_clip(blocks, intro, "({n} more left out.)"), False
+
+
 def _mcp_channels(ctx, args, channels, names):
     rows = [c for c in ctx["channels_meta"] if channels is None or c["slug"] in channels]
     lines = [f"{len(rows)} channels (slug | name | videos | how its lectures are searched):"]
@@ -5952,7 +6082,7 @@ def _mcp_channels(ctx, args, channels, names):
 
 
 MCP_TOOLS = {"search_lectures": _mcp_search, "find_videos": _mcp_find_videos,
-             "read_transcript": _mcp_read, "list_channels": _mcp_channels}
+             "read_transcript": _mcp_read, "check_quotes": _mcp_quotes, "list_channels": _mcp_channels}
 
 
 def mcp_tool(ctx, name, args, channels=None, channel_names=None):
