@@ -1,5 +1,6 @@
 // What an answer or a depth costs is for admins only. For everyone else the routes that pass the
-// brain's replies through drop the cost figures here, so they never reach the browser at all.
+// brain's replies through drop the cost figures here, so they never reach the browser at all (with them
+// go the step timings of an answer, which come in the same event).
 
 // A brain answer stream (Server-Sent Events) without `cost_usd` in any event.
 export function withoutCost(body: ReadableStream<Uint8Array>): ReadableStream<Uint8Array> {
@@ -29,7 +30,10 @@ function scrubEvent(block: string): string {
   return block.replace(/^data: (.*)$/m, (line, json: string) => {
     try {
       const o = JSON.parse(json);
-      if (o && typeof o === "object") delete o.cost_usd;
+      if (o && typeof o === "object") {
+        delete o.cost_usd;
+        delete o.timing;
+      }
       return "data: " + JSON.stringify(o);
     } catch {
       return line;
@@ -42,6 +46,7 @@ export function stripCost<T>(data: T): T {
   if (!data || typeof data !== "object") return data;
   const o = { ...(data as Record<string, unknown>) };
   delete o.cost_usd;
+  delete o.timing;
   if (Array.isArray(o.modes)) {
     o.modes = (o.modes as Record<string, unknown>[]).map((m) => {
       const { usd: _usd, ...rest } = m; // eslint-disable-line @typescript-eslint/no-unused-vars

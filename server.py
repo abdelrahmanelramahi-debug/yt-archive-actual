@@ -323,6 +323,8 @@ def _run_job(job, ctx, q, req):
             elif kind == "delta":
                 text.append(payload)
                 put("delta", {"text": payload})
+            elif kind == "clips":  # the first moments found, to watch while the answer is written
+                put("clips", {"sources": payload})
             elif kind == "source":  # one cited moment, streamed in as the answer references it
                 sources.append(payload)
                 put("source", payload)
@@ -331,7 +333,8 @@ def _run_job(job, ctx, q, req):
             elif kind == "done":
                 brain.add_spend("claude", payload["usd"], "web question")
                 put("done", {"coverage": payload["coverage"], "cost_usd": round(payload["usd"], 4),
-                             "relevant": payload.get("relevant") or []})
+                             "relevant": payload.get("relevant") or [],
+                             **({"timing": payload["timing"]} if payload.get("timing") else {})})
                 if not payload.get("fell_back"):  # a stand-in answer isn't kept: next time gets the real one
                     _cache_put(ctx, req, q, "".join(text), sources, payload["coverage"], payload.get("relevant"))
     except Exception as e:
@@ -564,7 +567,7 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
         job["delivered"] = True
     return {**out, "state": "done", "answer": answer, "sources": sources, "first": first,
             "coverage": final.get("coverage"), "cost_usd": final.get("cost_usd"),
-            "cached": bool(final.get("cached")), "relevant": final.get("relevant") or []}
+            "cached": bool(final.get("cached")), "relevant": final.get("relevant") or [], "timing": final.get("timing")}
 
 
 class MomentsRequest(BaseModel):

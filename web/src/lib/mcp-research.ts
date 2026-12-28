@@ -40,6 +40,7 @@ type Reply = {
   coverage?: Coverage;
   cost_usd?: number;
   cached?: boolean;
+  timing?: string; // how long each step took
   relevant?: { c: string; s: string }[];
   first?: boolean;
 };
@@ -139,7 +140,8 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
         `La Tafti Research answer (${d.mode || "standard"} depth, ${d.style || "topical"} style)` +
         (d.cached ? ", served instantly from an identical earlier question" : "") +
         `. It read ${cov.moments ?? "?"} moments across ${cov.videos ?? "?"} videos and cites ${sources.length} of them.` +
-        (admin && typeof d.cost_usd === "number" ? ` It cost $${d.cost_usd.toFixed(3)}.` : "") + // costs are for admins only
+        (admin && typeof d.cost_usd === "number" ? ` It cost $${d.cost_usd.toFixed(3)}.` : "") + // costs and timings are for admins only
+        (admin && d.timing ? ` Timing: ${d.timing}.` : "") +
         (left !== undefined ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "") +
         "\nGive the user this answer faithfully: you may format or shorten it, but add no rulings of your own, and keep each [n] citation linked: with its own link where it has one, which opens at those words, otherwise to its source below. It is also saved in their La Tafti history.";
       return toolText(clip(`${head}\n\n---\n${linkQuotes(unfolded((d.answer || "").trim()), sources)}\n---\n\nSources:\n${sourceLines(sources)}`));
