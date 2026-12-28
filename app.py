@@ -4653,7 +4653,7 @@ One sentence with their position.
 > a translation of those words
 
 Rules:
-- The line of only --- is for a practical question (what to do, or whether something is allowed or valid), when more than four scholars answer it: the three or four who answer it most directly come first, in full, and everyone else comes after the line in the short form shown, with no points under the quote. The page keeps that part closed until the reader asks for it. Write the line once at most. Leave it out for four scholars or fewer, and for a question about a disagreement, where every scholar is written in full.
+- The line of only --- is for a practical question (what to do, or whether something is allowed or valid, even when the scholars differ on it), when more than four scholars answer it: the three or four who answer it most directly come first, never more than four, in full, and everyone else comes after the line in the short form shown, with no points under the quote. The page keeps that part closed until the reader asks for it. Write the line once at most. Leave it out for four scholars or fewer, and for a question that asks for the disagreement itself (who holds what, and why), where every scholar is written in full.
 - The opening sentences take in everyone, also those after the line: a view that differs is named there.
 - One section per PERSON, not per channel: a scholar who appears on several channels gets one section holding everything they said. The name before the title is usually the speaker's: use it for the heading. When it is a channel's name instead, work out the speaker from the video title (it usually names the lecturer) or from the excerpt's own words. When nothing identifies the speaker, head the section with the channel's name and say in its first sentence that the speaker isn't named. Never guess a name.
 - Order the sections by how directly each answers the exact question, most direct first.
@@ -6141,7 +6141,7 @@ One sentence with his position on exactly what was asked.
 ## Name of the next scholar
 ...
 
-Then, only when it matters: one line on what you didn't find an answer to. Say that you didn't find it, never that the archive or the scholar has nothing on it, and never about something the answer already covers. If you had to apply a scholar's general rule to this case, say plainly that he didn't speak about the case itself.
+Then, only when it matters, and always before the line of only ---: one line on what you didn't find an answer to. Say that you didn't find it, never that the archive or the scholar has nothing on it, and never about something the answer already covers. If you had to apply a scholar's general rule to this case, say plainly that he didn't speak about the case itself.
 
 ---
 
@@ -6151,9 +6151,9 @@ One sentence with his position.
 > his own words, copied exactly from one passage [9]
 > a translation of those words
 
-- Be short: for a practical question, the three or four people who answer it most directly come before the line of only ---, in under 400 words besides the quotes. Answer what was asked and leave out what only touches the topic.
+- Be short: for a practical question (what to do, or whether something is allowed or valid, even when the scholars differ on it), the three or four people who answer it most directly come before the line of only ---, never more than four, in under 400 words besides the quotes. When they differ, choose them so that each main position is among them. Answer what was asked and leave out what only touches the topic.
 - After that line comes everyone else who answers the question in a passage you have already read around, in the short form shown: no points under the quote. The page keeps that part closed until the reader asks for it. Never search only to fill it. Write the line once at most, and leave it out when nobody is left to put after it.
-- A question about a disagreement needs every position, each in full, and never has that line.
+- A question that asks for the disagreement itself (who holds what, and why) needs every position, each in full, and never has that line.
 - The opening verdict takes in everyone, also those after the line: a view that differs is named there.
 - One section per person, most direct answer first. The name before a video's title is usually the speaker. When it is a channel's name, take the speaker from the title or the words; if nothing names him, head the section with the channel and say the speaker isn't named. Never guess a name.
 - Each section has at least one quote: the words that carry the ruling, usually one or two sentences. It is word for word from ONE passage in its original language, with nothing corrected, joined or cut from the middle. Its first line ends with that passage's number. Every line of a quote and its translation starts with "> ", with a blank line between quotes. Translate only when the quote's language isn't the question's, faithfully and adding nothing.

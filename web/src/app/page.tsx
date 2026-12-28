@@ -3432,7 +3432,7 @@ type Fold = { open: boolean; toggle: () => void };
 // A "moments" answer. On a practical question the writer puts the scholars who answer it most directly
 // first, then a line of only "---", then everyone else: that part stays closed behind "Show all".
 function renderMoments(text: string, onCite: (n: number, e?: React.MouseEvent) => void, sources: Source[], fold: Fold) {
-  const [first, rest] = splitScholars(text);
+  const [first, rest, closing] = splitScholars(text);
   const names = scholarNames(rest);
   if (!names.length) return renderAnswer(first, onCite, sources);
   return (
@@ -3441,6 +3441,7 @@ function renderMoments(text: string, onCite: (n: number, e?: React.MouseEvent) =
       <MoreScholars total={scholarNames(first).length + names.length} names={names} open={fold.open} onToggle={fold.toggle}>
         {renderAnswer(rest, onCite, sources)}
       </MoreScholars>
+      {closing && renderAnswer(closing, onCite, sources)}
     </>
   );
 }
