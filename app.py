@@ -6050,7 +6050,7 @@ def _head_find(ctx, q, desk, timing):
     searches = [{"query": s["query"], "arabic_terms": s["arabic_terms"], "scholars": who}
                 for s in (plan.get("searches") or [])[:HEAD_SEARCHES]
                 if isinstance(s, dict) and s.get("query") and _mcp_strs(s.get("arabic_terms"), 12, 80)]
-    timing.append(("plan", time.monotonic() - t))
+    timing.append(("plan" + "".join(f" ({', '.join(_mcp_strs(g, 12, 40))})" for g in (plan.get("things") or [])[:4] if isinstance(g, list)), time.monotonic() - t))
     if not searches:
         return None, usd
     t = time.monotonic()
@@ -6066,7 +6066,15 @@ def _head_find(ctx, q, desk, timing):
     # A passage that speaks of the object, the act and the situation together is far likelier to be about this
     # question than one that has a single word of it, however rare, so those are looked at first.
     words = [g for g in ([w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)) if g]
-    things = [re.compile("|".join(r"(?<!\w)(?:[وف]?(?:ال|بال|لل|[بلك])?)" + re.escape(norm_text(w).lower()) for w in g)) for g in words]
+
+    def forms(w):
+        """A word, and in Arabic its other shapes with the same letters: اغلق also finds يغلق and اغلاق."""
+        w = norm_text(w).lower()
+        core = re.sub("[اويءئؤ]", "", w) if re.fullmatch("[ء-ي]+", w) else ""
+        other = "|[اينت]?" + "[اوي]*".join(core) + "(?:ه|ها|هم|ك|ت)?(?!\\w)" if 3 <= len(core) <= 5 else ""
+        return re.escape(w) + other
+
+    things = [re.compile(r"(?<!\w)(?:[وف]?(?:ال|بال|لل|[بلك])?)(?:" + "|".join(map(forms, g)) + ")") for g in words]
 
     def parts_in(c):
         """(How many of the things a passage mentions, minus the length of the shortest stretch that has them all).
@@ -6157,7 +6165,7 @@ def _head_text(desk, found):
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
 PANEL_SCHOLARS = 12      # writers at most
 PANEL_READS = 3          # stretches of transcript each gets
-PANEL_MORE = 8           # further passages from a search of his own talks, as they are
+PANEL_MORE = 12          # further passages from a search of his own talks, as they are
 PANEL_MAIN = 4           # scholars shown before the page's fold
 PANEL_MIN = 2            # fewer than this ruling on the question or nearly the same case: the searching writer takes over
 PANEL_TIMEOUT = 40
@@ -6175,7 +6183,8 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
-FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. Speaking of the same things in another matter is 0. After 0, stop.
+FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. What he says of a fast is not nearly the same as a prayer. Speaking of the same things in another matter is 0. After 0, stop.
+LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about.
 QUOTE [number]: the one or two sentences that carry his ruling, exactly as they stand
@@ -6266,7 +6275,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         if not ids or not found["words"]:
             return []
         try:
-            his = desk.run("search_lectures", {"query": q, "arabic_terms": found["words"], "scholars": ids}, 60)[1]
+            his = desk.run("search_lectures", {"query": q, "arabic_terms": found["words"], "scholars": ids}, HEAD_RESULTS)[1]
         except Exception as e:  # an extra
             print(f"agent panel: no search of {c['channel']}: {type(e).__name__}: {str(e)[:200]}", flush=True)
             return []
