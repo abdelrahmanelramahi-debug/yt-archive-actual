@@ -17,20 +17,39 @@ const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS = `La Tafti (لا تفتي, "don't issue fatwas") is a searchable archive of Islamic scholars' lectures, lessons and Q&A sessions, transcribed from tens of thousands of videos in Arabic and English. Use it whenever the user asks what the scholars say about a ruling, a topic, a hadith or a book.
+// Finding and answering below follow the site's "By scholar" answer (AGENT_PROMPT in the brain's app.py),
+// reworded for an assistant in a chat: when that changes, change this too. Some assistants don't read
+// these instructions, so search_lectures' own description carries the heart of them.
+const INSTRUCTIONS = `La Tafti (لا تفتي, "don't issue fatwas") is a searchable archive of Islamic scholars' lectures, lessons and Q&A sessions, transcribed from tens of thousands of videos in Arabic and English. Use it whenever the user asks what the scholars say about a ruling, a topic, a hadith or a book. Every ruling comes from the archive, never from your own knowledge.
 
-Choose the tool that fits the question:
-- search_lectures for most questions: you read the passages and answer yourself. It is quick and doesn't use the account's daily answers. Call it a few times from different angles, and always give arabic_terms (the Arabic words a scholar would actually say): many channels are matched only by their exact Arabic words.
-- research when the user wants La Tafti's own full answer: a thorough, cited survey of what the scholars say, or they ask for "research", "deep" or "verbatim". It reads hundreds of moments and takes a minute or more, and each one uses one of the account's daily answers, so don't use it for a quick lookup. Pick the depth from the question: quick for a narrow point, standard by default, deep for broad or disputed topics. If it says it's still writing, call check_research with its job_id.
-- find_videos when the user names a book, a lesson series or a lecture; read_transcript to read around a passage before relying on it.
-- my_history and open_saved when the user refers to something they asked La Tafti before.
+Finding the answer yourself (most questions; doesn't use the account's daily answers):
+1. Two or three search_lectures calls: the user's exact situation, the same in other words, and the general rule behind it. Give each 5 to 8 short arabic_terms (the fiqh term, the wording of a hadith on it, the plain words a caller would use): many channels match only exact Arabic words, and long phrases rarely match.
+2. read_transcript around every passage that could bear on the answer. A passage is about a minute and can stop before the ruling, miss its condition, or be a caller's words or a view the scholar goes on to reject.
+3. Search again for what is still open, in the scholars' own wording. Look for each part of the question (is it allowed, is the prayer valid, what to do now). Before saying something isn't addressed, search for it by itself at least twice, in different words.
 
-Answering: base any ruling only on what the scholars say, say which scholar said what, and link each point to its source's URL. Don't give rulings from your own knowledge. If the archive doesn't cover the question, say so plainly instead of filling the gap.`;
+Writing it, unless the user wants another layout:
+- First, one to three sentences with the verdict and who says so, naming any scholar who differs.
+- Then a section per scholar, most direct answer first: his position in one sentence; his exact words, copied from one passage in their original language, with a translation if needed and the link to that moment; then any condition or evidence he gives, each with its link.
+- Practical questions: keep it short, three or four scholars in full, then the others you read who answer it, one line and link each. Disagreements: every position.
+- Last, only when it matters, one line on what you didn't find. If you applied a scholar's general rule to the case, say he didn't speak about the case itself.
+- Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.
+
+Other tools:
+- sheikhs, on every search and on research: use it when the user wants only certain sheikhs. It covers each one's own channel and the shared ones he speaks on, without the others there. Otherwise leave it out.
+- research when the user wants La Tafti's own full answer, or asks for "research", "deep" or "verbatim". It takes a minute or more and uses one of the account's daily answers, so not for a quick lookup. Depth: quick for a narrow point, standard by default, deep for broad or disputed topics. If it's still writing, call check_research with its job_id.
+- find_videos when the user names a book, a lesson series or a lecture.
+- my_history and open_saved when the user refers to something they asked La Tafti before.`;
 
 const CHANNELS_ARG = {
   type: "array",
   items: { type: "string" },
   description: "Only these channels (slugs from list_channels). Leave out to search every channel.",
+};
+const SHEIKHS_ARG = {
+  type: "array",
+  items: { type: "string" },
+  description:
+    'Only these sheikhs, on whichever channels they speak, e.g. ["Aziz bin Farhan"]. Use it when the user asks for particular people ("only Sheikh Aziz", "what do Ibn Baz and Ibn Uthaymeen say"), with the names as they gave them, in English or Arabic, or the ids from list_channels. Otherwise leave it out: everyone is searched.',
 };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
@@ -39,7 +58,7 @@ const TOOLS = [
     name: "search_lectures",
     title: "Search the scholars' lectures",
     description:
-      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the channel, video title, date, a YouTube link that opens at that moment, and a video_id. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. For a thorough answer, call it a few times from different angles.",
+      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the channel, video title, date, a YouTube link that opens at that moment, and a video_id. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
     inputSchema: {
       type: "object",
       properties: {
@@ -57,6 +76,7 @@ const TOOLS = [
           maxItems: 5,
           description: "Other ways to put the search, searched together with the query.",
         },
+        sheikhs: SHEIKHS_ARG,
         channels: CHANNELS_ARG,
         max_results: { type: "integer", minimum: 1, maximum: 40, default: 20, description: "How many passages to return (default 20)." },
       },
@@ -79,6 +99,7 @@ const TOOLS = [
           maxItems: 4,
           description: "Phrases from the titles, e.g. both the Arabic and the English name of the book.",
         },
+        sheikhs: SHEIKHS_ARG,
         channels: CHANNELS_ARG,
       },
       required: ["titles"],
@@ -122,6 +143,7 @@ const TOOLS = [
           default: "topical",
           description: "topical: organised by point (default). verbatim: grouped by scholar, quoting their own words. moments: one section per scholar with their position, a key quote and its translation.",
         },
+        sheikhs: SHEIKHS_ARG,
         channels: CHANNELS_ARG,
       },
       required: ["question"],
@@ -161,11 +183,11 @@ const TOOLS = [
   },
   {
     name: "list_channels",
-    title: "List the channels",
+    title: "List the channels and sheikhs",
     description:
-      "List the scholars' channels in the archive: each one's slug (to limit a search), name, number of videos, and whether it is searched by meaning or by exact Arabic words.",
+      "List the scholars' channels in the archive: each one's slug (to limit a search), name, number of videos, and whether it is searched by meaning or by exact Arabic words. Then every sheikh and speaker, with the id and name to limit a search to them.",
     inputSchema: { type: "object", properties: {} },
-    annotations: { title: "List the channels", ...READ_ONLY },
+    annotations: { title: "List the channels and sheikhs", ...READ_ONLY },
   },
 ];
 
@@ -259,7 +281,7 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
     const admin = isAdminEmail(g.em);
     return await research(
       g.sub,
-      { question, channels: allow.channels, mode: depth, style: trialStyle(style, admin), channel_names: Object.keys(names).length ? names : undefined },
+      { question, channels: allow.channels, sheikhs: strList(args.sheikhs), mode: depth, style: trialStyle(style, admin), channel_names: Object.keys(names).length ? names : undefined },
       used.remaining,
       admin
     );
