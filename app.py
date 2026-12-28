@@ -5968,12 +5968,13 @@ AGENT_CHECK = ("Go through the question part by part: whether the thing itself i
 # read around, instead of spending its first turns on finding them, and the page can show the best of them
 # as clips while the answer is written. The quick model only chooses: what the answer model gets is the
 # transcript itself, plus the next-best passages, in case the choice missed one.
-HEAD_SEARCHES = 3
+HEAD_SEARCHES = 6        # one set of words often misses the ruling, and more searches side by side cost little time
 HEAD_RESULTS = 60        # passages per search: a bigger list takes the search no longer
 HEAD_PASSAGE = 1200      # characters of each passage the quick model sees
-HEAD_PICKS = 8           # passages read around
+HEAD_PICKS = 10          # passages read around
+HEAD_BATCH = 90          # passages one quick-model call chooses from; the calls run side by side
 HEAD_MINUTES = 5
-HEAD_OTHERS = 24         # further passages handed over as they are
+HEAD_OTHERS = 36         # further passages handed over as they are
 HEAD_CLIPS = 4           # shown on the page
 HEAD_TIMEOUT = 12        # seconds for one quick-model call; past it the answer goes on without a head start
 
@@ -5992,8 +5993,8 @@ HEAD_PLAN_TOOL = {
 HEAD_PLAN_PROMPT = """Someone asks an archive of Islamic lectures and Q&A, most of it in Arabic:
 {q}
 
-Write {n} searches for passages that answer it: the exact situation, the same in the plain words a caller would use, and the general rule behind it.
-Give each 5 to 8 Arabic terms without harakat. The Arabic transcripts match exact words only, and long phrases rarely match, so make most terms one or two words: the fiqh term, the wording of a hadith on it, the everyday noun and the everyday verb. Don't repeat the same terms across the searches.
+Write {n} searches for passages that answer it: two on the exact situation, two with it in the plain words different callers would use, and two on the general rule behind it.
+Give each 5 to 8 Arabic terms without harakat. The Arabic transcripts match exact words only, and long phrases rarely match, so make most terms one or two words: the fiqh term, the wording of a hadith on it, the everyday noun and the everyday verb. Don't repeat the same terms across the searches: the second of each pair says it with other words, such as another name for the thing or another verb. Keep each query under 12 words.
 If the question names a scholar from this list, give his id. Otherwise leave scholars empty.
 
 id | name
@@ -6034,7 +6035,7 @@ def _head_start(ctx, q, desk, timing):
     t = time.monotonic()
     plan, cost = call_claude_tool(anth, model, HEAD_PLAN_PROMPT.format(
         q=q, n=HEAD_SEARCHES, people="\n".join(f"{i} | {name}" for i, name in desk.people.items())),
-        HEAD_PLAN_TOOL, 1000, **_no_thinking(model))
+        HEAD_PLAN_TOOL, 1500, **_no_thinking(model))
     usd += cost
     who = [i for i in _mcp_strs(plan.get("scholars"), 5, 120) if i in desk.people]
     searches = [{"query": s["query"], "arabic_terms": s["arabic_terms"], "scholars": who}
@@ -6057,14 +6058,30 @@ def _head_start(ctx, q, desk, timing):
     if not pool:
         return None, [], usd
     t = time.monotonic()
-    data, cost = call_claude_tool(anth, model, HEAD_PICK_PROMPT.format(q=q, n=HEAD_PICKS, passages="\n\n".join(
-        f"[{i}] {c['channel']} | \"{c['title']}\"\n{(c.get('text') or '').strip()[:HEAD_PASSAGE]}" for i, c in enumerate(pool, 1))),
-        HEAD_PICK_TOOL, 1500, **_no_thinking(model))
-    usd += cost
+    batches = -(-len(pool) // HEAD_BATCH)  # dealt out like cards, so each holds some of the best
+
+    def choose(k):
+        batch = list(enumerate(pool, 1))[k::batches]
+        try:
+            data, cost = call_claude_tool(anth, model, HEAD_PICK_PROMPT.format(q=q, n=HEAD_PICKS // 2 if batches > 1 else HEAD_PICKS, passages="\n\n".join(
+                f"[{i}] {c['channel']} | \"{c['title']}\"\n{(c.get('text') or '').strip()[:HEAD_PASSAGE]}" for i, c in batch)),
+                HEAD_PICK_TOOL, 1500, **_no_thinking(model))
+        except Exception as e:
+            return e, 0.0
+        may = {i for i, _ in batch}
+        return [p for p in data.get("picks") or [] if isinstance(p, dict) and isinstance(p.get("n"), int) and p["n"] in may], cost
+
+    with ThreadPoolExecutor(max_workers=batches) as ex:
+        chosen = list(ex.map(choose, range(batches)))
+    usd += sum(cost for _, cost in chosen)
+    if all(isinstance(found, Exception) for found, _ in chosen):
+        raise chosen[0][0]
+    chosen = [found for found, _ in chosen if not isinstance(found, Exception)]
     picks = {}
-    for p in data.get("picks") or []:
-        if isinstance(p, dict) and isinstance(p.get("n"), int) and 0 < p["n"] <= len(pool) and len(picks) < HEAD_PICKS:
-            picks.setdefault(p["n"], " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
+    for i in range(max(map(len, chosen))):  # the most direct of each batch first
+        for p in (x[i] for x in chosen if i < len(x)):
+            if len(picks) < HEAD_PICKS:
+                picks.setdefault(p["n"], " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
     timing.append(("pick", time.monotonic() - t))
     t = time.monotonic()
     parts, clips, read = [], [], set()
