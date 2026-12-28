@@ -9,7 +9,7 @@ import SignIn from "./SignIn";
 import UpdatePopup from "./UpdatePopup";
 import ClaudePanel from "./ClaudePanel";
 import { useArchiveStatus, StatusBanner } from "./ArchiveStatus";
-import { MomentCard, MoreScholars, TimeLinks } from "./Moments";
+import { EarlyClips, MomentCard, MoreScholars, TimeLinks, type Clip } from "./Moments";
 import { scholarNames, splitScholars } from "../lib/scholar-fold";
 
 const DAILY_CAP = 20; // free answers per user per day (keep in sync with the server's cap)
@@ -854,6 +854,7 @@ export default function Home() {
   const [style, setStyle] = useState<AnswerStyle>("topical"); // how the answer is written
   const [answerStyle, setAnswerStyle] = useState<AnswerStyle>("topical"); // the displayed answer's style
   const [streamSrcs, setStreamSrcs] = useState<Source[]>([]); // "moments" style: sources that came so far
+  const [clips, setClips] = useState<Clip[]>([]); // the first moments found, shown until the answer starts
   // "moments" style: the question whose "Show all" is open, kept here so that it stays open when the
   // finished answer takes over from the streaming one, and is closed on the next question
   const [openFold, setOpenFold] = useState<string | null>(null);
@@ -1302,6 +1303,7 @@ export default function Home() {
     setStage(0);
     setStreamText("");
     setStreamSrcs([]);
+    setClips([]);
     setResult(null);
     setError("");
     setReturnY(null);
@@ -1488,6 +1490,8 @@ export default function Home() {
           st.gotDelta = true;
           st.acc += obj.text || "";
           scheduleRender();
+        } else if (ev === "clips") {
+          setClips((obj as { sources?: Clip[] }).sources ?? []);
         } else if (ev === "source") {
           // the brain streams sources after the answer; collect them and show them once it's done. In
           // the "moments" style they come while it writes, and light up the watch links as they arrive.
@@ -1540,6 +1544,7 @@ export default function Home() {
     setStage(0);
     setStreamText("");
     setStreamSrcs([]);
+    setClips([]);
     setResult(null);
     setError("");
     setLive(true);
@@ -1892,6 +1897,7 @@ export default function Home() {
           </div>
 
           {status === "loading" && <Loading stage={stage} moments={momentsLabel} />}
+          {status === "loading" && <EarlyClips clips={clips} />}
 
           {status === "streaming" && (
             <StreamingAnswer text={streamText} question={asked ?? undefined} onCite={scrollToSource} moments={answerStyle === "moments" ? streamSrcs : undefined} fold={fold} />
