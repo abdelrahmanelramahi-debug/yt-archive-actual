@@ -2,6 +2,7 @@
 
 import { useEffect, useState, type ReactNode } from "react";
 import { useLang } from "../lib/i18n";
+import { useDialog } from "../lib/use-dialog";
 
 const ICON = "mt-0.5 shrink-0 text-accent";
 const Verbatim = (
@@ -72,6 +73,24 @@ const Star = (
 // Updates, newest first. Add a new entry at the TOP (with a fresh id) to re-show the pop-up; older
 // entries stay as flip-back pages. The id of the top entry is what "seen" is tracked against.
 const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
+  {
+    id: "2026-12-28k",
+    items: [
+      { key: "flow", icon: Chat },
+      { key: "guest", icon: History },
+    ],
+  },
+  {
+    id: "2026-12-28j",
+    items: [{ key: "fair", icon: Star }],
+  },
+  {
+    id: "2026-12-28i",
+    items: [
+      { key: "smoother", icon: Fixes },
+      { key: "share", icon: WhoSaid },
+    ],
+  },
   {
     id: "2026-12-28h",
     items: [
@@ -325,6 +344,8 @@ const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   },
 ];
 const LATEST_ID = UPDATES[0].id;
+const MOST = 3; // pages for someone who has been away: the newest few, not every one they missed
+const MINOR = new Set(["bugfix", "polish", "fixes"]); // not worth a pop-up on their own
 
 export default function UpdatePopup() {
   const { t, dir } = useLang();
@@ -353,7 +374,9 @@ export default function UpdatePopup() {
     if (seen === LATEST_ID) return; // already up to date
     const idx = UPDATES.findIndex((u) => u.id === seen);
     // entries newer than the last-seen one; if that id is gone, just show the newest one
-    const unseen = idx === -1 ? UPDATES.slice(0, 1) : UPDATES.slice(0, idx);
+    const unseen = (idx === -1 ? UPDATES.slice(0, 1) : UPDATES.slice(0, idx))
+      .filter((u) => u.items.some((it) => !MINOR.has(it.key)))
+      .slice(0, MOST);
     if (unseen.length) {
       setToShow(unseen);
       setOpen(true);
@@ -369,20 +392,22 @@ export default function UpdatePopup() {
     setOpen(false);
   }
 
+  const dialog = useDialog(open, dismiss);
+
   if (!open) return null;
   const multi = toShow.length > 1;
 
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal>
+    <div ref={dialog} className="fixed inset-0 z-[60] flex items-center justify-center p-4 outline-none" role="dialog" aria-modal aria-labelledby="whatsnew-title">
       <div className="absolute inset-0 bg-black/50" onClick={dismiss} aria-hidden />
-      <div className="fade-up relative z-10 w-full max-w-sm overflow-hidden rounded-2xl border border-line bg-raised shadow-xl">
+      <div className="fade-up relative z-10 max-h-full w-full max-w-sm overflow-y-auto rounded-2xl border border-line bg-raised shadow-xl">
         <div className="px-6 pb-2 pt-6">
           <span className="mb-4 inline-flex h-10 w-10 items-center justify-center rounded-full bg-accent/10 text-accent">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" aria-hidden>
               <path d="M12 3l1.9 4.8L19 9l-4.3 2.6L16 17l-4-2.8L8 17l1.3-5.4L5 9l5.1-1.2L12 3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
             </svg>
           </span>
-          <h2 className="font-serif text-xl font-medium text-ink">{t("whatsnew.title")}</h2>
+          <h2 id="whatsnew-title" className="font-serif text-xl font-medium text-ink">{t("whatsnew.title")}</h2>
         </div>
 
         {/* paged content — the track slides; kept dir=ltr so the transform is predictable, while each
@@ -392,8 +417,8 @@ export default function UpdatePopup() {
             className="flex transition-transform duration-300 ease-[cubic-bezier(0.2,0.7,0.2,1)]"
             style={{ transform: `translateX(-${page * 100}%)` }}
           >
-            {toShow.map((u) => (
-              <ul key={u.id} dir={dir} className="w-full shrink-0 list-none space-y-4 px-6">
+            {toShow.map((u, i) => (
+              <ul key={u.id} dir={dir} aria-hidden={i !== page} className="w-full shrink-0 list-none space-y-4 px-6">
                 {u.items.map((it) => (
                   <li key={it.key} className="flex items-start gap-3">
                     {it.icon}
@@ -421,17 +446,7 @@ export default function UpdatePopup() {
                 <path d="m15 6-6 6 6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </button>
-            <div className="flex items-center gap-1.5">
-              {toShow.map((u, i) => (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => setPage(i)}
-                  aria-label={`Update ${i + 1}`}
-                  className={`h-1.5 rounded-full transition-all duration-300 ${i === page ? "w-4 bg-accent" : "w-1.5 bg-line2"}`}
-                />
-              ))}
-            </div>
+            <span className="text-[12px] tabular-nums text-muted">{page + 1} / {toShow.length}</span>
             <button
               type="button"
               onClick={() => setPage((p) => Math.min(toShow.length - 1, p + 1))}

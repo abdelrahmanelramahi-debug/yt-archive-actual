@@ -1,7 +1,7 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
-import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, limit, serverTimestamp, updateDoc } from "firebase/firestore";
+import { Fragment, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { collection, addDoc, deleteDoc, doc, onSnapshot, query, orderBy, limit, serverTimestamp, setDoc, updateDoc, getDoc } from "firebase/firestore";
 import { useAuth, signOutUser, idToken } from "../lib/auth";
 import { useLang, LangToggle, type Lang } from "../lib/i18n";
 import { db } from "../lib/firebase";
@@ -9,8 +9,10 @@ import SignIn from "./SignIn";
 import UpdatePopup from "./UpdatePopup";
 import ClaudePanel from "./ClaudePanel";
 import { useArchiveStatus, StatusBanner } from "./ArchiveStatus";
-import { EarlyClips, LeadCard, MomentCard, MoreScholars, TimeLinks, type Clip } from "./Moments";
-import { leadQuote, scholarNames, splitScholars } from "../lib/scholar-fold";
+import { EarlyClips, LeadCard, MomentCard, MoreScholars, NameContext, TimeLinks, titled, useUploaded, type Clip } from "./Moments";
+import { leadQuote, scholarNames, splitScholars, unfolded } from "../lib/scholar-fold";
+import { placeQuotes, type Place } from "../lib/said-at";
+import { useDialog } from "../lib/use-dialog";
 
 const DAILY_CAP = 20; // free answers per user per day (keep in sync with the server's cap)
 const GUEST_CAP = 2; // free questions for a guest (anonymous) before they're asked to sign up
@@ -34,6 +36,10 @@ type ChatDoc = {
   relevant?: Ref[];
   kind?: "chat";
   turns?: Turn[];
+  searched?: string | null; // whose talks were searched, when not everyone's
+  partial?: boolean; // the connection was lost before it was whole
+  createdAt?: { toMillis?: () => number } | null;
+  heading?: boolean; // only its heading is here: open it by its address
 };
 
 // archive videos whose titles matched a Chat message, grouped into series (listed as links)
@@ -45,6 +51,7 @@ type Turn = {
   answer: string;
   sources: Source[];
   videos?: VideoGroup[];
+  style?: string; // "moments" when it is a "By scholar" answer the conversation goes on from
   coverage?: Coverage;
   cost_usd?: number | null;
   status?: "loading" | "streaming" | "done" | "error";
@@ -69,6 +76,7 @@ type Source = {
   slug?: string | null; // channel slug (set for keyword channels, so the brain reads the right db)
   context?: Line[]; // a short window of surrounding transcript
   citedIdx?: number; // which line in `context` is the cited moment
+  at?: Place; // where the words the answer quotes are said (placeQuotes)
   quotes?: Quote[]; // Quran verses / hadith whose wording this moment matches
 };
 type Quote =
@@ -99,15 +107,16 @@ type Answer = {
   cached?: boolean; // the brain served a saved answer to the same question: free, instant
   relevant?: Ref[]; // every moment that addresses the question, for "download all relevant moments"
   error?: string;
+  partial?: boolean; // the connection was lost for good before it was whole
 };
 const EMPTY_COV: Coverage = { moments: 0, videos: 0, channels: 0 };
 
 // An answer being written: what has arrived so far, how many of its events (`seen`), and the brain
 // job to reconnect to if the connection drops. `run` says which question it belongs to (see answerRun).
-type StreamState = { run: number; text: string; style: AnswerStyle; acc: string; srcs: Source[]; gotDelta: boolean; seen: number; jobId: string | null };
+type StreamState = { run: number; text: string; style: AnswerStyle; acc: string; srcs: Source[]; gotDelta: boolean; seen: number; jobId: string | null; searched: string | null };
 
 // The answer in progress, kept so a page the phone reloaded can reconnect to it.
-type Pending = { id: string; q: string; uid: string; t: number; style?: AnswerStyle };
+type Pending = { id: string; q: string; uid: string; t: number; style?: AnswerStyle; searched?: string | null };
 const PENDING_KEY = "pendingAnswer";
 function savePending(p: Pending) {
   try {
@@ -146,6 +155,61 @@ function whenVisible(): Promise<void> {
     document.addEventListener("visibilitychange", on);
   });
 }
+
+// The brain keeps an answer's job for half an hour, so a page that lost its connection keeps trying that long.
+const RECONNECT_FOR = 25 * 60 * 1000;
+
+// Reconnects to an answer being written, from the events already seen. Waits longer between tries, and tries
+// at once when the device is back online. Null when the job is gone or there is no point in going on.
+async function rejoin(jobId: string, seen: number, since: number, tries: number): Promise<ReadableStream<Uint8Array> | null> {
+  let refused = 0;
+  for (let n = tries; Date.now() - since < RECONNECT_FOR; n++) {
+    await whenVisible();
+    await new Promise<void>((res) => {
+      const done = () => {
+        clearTimeout(id);
+        window.removeEventListener("online", done);
+        res();
+      };
+      const id = setTimeout(done, n === 0 ? 250 : Math.min(1500 * 1.4 ** (n - 1), 10_000));
+      window.addEventListener("online", done);
+    });
+    try {
+      const token = await idToken();
+      const r = await fetch(`/api/ask/job?id=${jobId}&after=${seen}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+      if (r.status === 404) return null; // the brain restarted, or the answer is too old to fetch
+      if (r.ok && r.body) return r.body;
+      if (r.status < 500 && ++refused >= 5) return null;
+    } catch {
+      /* still offline: try again */
+    }
+  }
+  return null;
+}
+
+// What this device last used, so a reload keeps it.
+function remembered(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+function remember(key: string, value: string | null) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* storage blocked */
+  }
+}
+
+// Every saved answer has its own address on this page (?a=<id>), so Back, reload and bookmarks work. It opens
+// only for the account that asked.
+const addressOf = (id: string | null) => (id ? `/?a=${encodeURIComponent(id)}` : "/");
+const openId = () => new URLSearchParams(window.location.search).get("a");
 
 // Read one connection's Server-Sent Events, handing each (event, data) to `on`. Resolves true once
 // `on` says the answer is finished, false if the connection closed first. Keep-alive comments skip.
@@ -276,12 +340,7 @@ function Wordmark() {
   return <span className="logo-mark shrink-0" role="img" aria-label="La Tafti" />;
 }
 
-const THEMES = [
-  { id: "light", label: "Light" },
-  { id: "sepia", label: "Sepia" },
-  { id: "dark", label: "Dark" },
-  { id: "system", label: "System" },
-];
+const THEMES = [{ id: "light" }, { id: "sepia" }, { id: "dark" }, { id: "system" }];
 
 function applyTheme(choice: string) {
   const t =
@@ -327,6 +386,7 @@ function ThemeIcon({ id }: { id: string }) {
 
 // Display selector: Light / Sepia / Dark / System, remembered in localStorage.
 function ThemeSelector() {
+  const { t: tr } = useLang();
   const [choice, setChoice] = useState("system");
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -339,8 +399,15 @@ function ThemeSelector() {
     const onDoc = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
   useEffect(() => {
     if (choice !== "system") return;
@@ -366,7 +433,7 @@ function ThemeSelector() {
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        aria-label="Display theme"
+        aria-label={`${tr("sidebar.theme")}: ${tr(`theme.${choice}`)}`}
         className="grid h-9 w-9 place-items-center rounded-lg border border-line text-muted transition hover:border-line2 hover:text-ink"
       >
         <ThemeIcon id={choice} />
@@ -383,7 +450,7 @@ function ThemeSelector() {
               }`}
             >
               <ThemeIcon id={t.id} />
-              {t.label}
+              {tr(`theme.${t.id}`)}
             </button>
           ))}
         </div>
@@ -394,20 +461,20 @@ function ThemeSelector() {
 
 // Depth selector: Quick / Standard / Deep (admins also see each one's typical cost).
 function ModePicker({ modes, mode, onChange, showCost = false }: { modes: Mode[]; mode: string; onChange: (id: string) => void; showCost?: boolean }) {
+  const { t } = useLang();
   if (!modes.length) return null;
   return (
-    <div className="inline-flex rounded-xl border border-line bg-raised/70 p-0.5">
+    <div className="inline-flex shrink-0 rounded-lg border border-line bg-raised/60 p-0.5 text-[12px]">
       {modes.map((m) => (
         <button
           key={m.id}
           type="button"
           onClick={() => onChange(m.id)}
-          title={showCost ? `${m.label} — about ${aed(m.usd ?? 0)} per answer` : m.label}
-          className={`rounded-[9px] px-3 py-1.5 text-[13px] font-medium transition ${
-            mode === m.id ? "bg-accent text-paper shadow-sm" : "text-muted hover:text-ink"
-          }`}
+          aria-pressed={mode === m.id}
+          title={showCost ? `${t(`mode.${m.id}`)} — about ${aed(m.usd ?? 0)} per answer` : t(`mode.${m.id}`)}
+          className={`whitespace-nowrap rounded-md px-2.5 py-1 transition ${mode === m.id ? "bg-accent/12 font-medium text-accent" : "text-faint hover:text-ink"}`}
         >
-          {m.label}
+          {t(`mode.${m.id}`)}
         </button>
       ))}
     </div>
@@ -452,8 +519,15 @@ function SpeakerPicker({
     function onDoc(e: MouseEvent) {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   // the list opens from the button's left edge, shifted as needed to stay on a phone's screen
@@ -499,20 +573,23 @@ function SpeakerPicker({
         <button
           type="button"
           onClick={openOrClose}
-          aria-label={label}
+          aria-label={`${t("speakers.who")}: ${label}`}
+          aria-expanded={open}
           title={label}
-          className={`grid h-9 w-9 place-items-center rounded-xl border bg-raised/70 transition hover:border-line2 ${
-            all ? "border-line text-muted" : "border-accent/60 text-accent"
+          className={`flex h-9 min-w-9 items-center justify-center gap-1.5 rounded-xl border bg-raised/70 transition hover:border-line2 ${
+            all ? "border-line text-muted" : "border-accent/60 px-2.5 text-accent"
           }`}
         >
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
             <path d="M4 7h16M7 12h10M10 17h4" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" />
           </svg>
+          {!all && <span dir="auto" className="max-w-[10rem] truncate text-[13px] font-medium">{label}</span>}
         </button>
       ) : (
         <button
           type="button"
           onClick={openOrClose}
+          aria-expanded={open}
           className="inline-flex items-center gap-1.5 rounded-xl border border-line bg-raised/70 px-3 py-1.5 text-[13px] font-medium text-ink transition hover:border-line2"
         >
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden className="text-muted">
@@ -611,7 +688,6 @@ function ModeDropup({
   mode,
   onChange,
   dropUp = true,
-  moments,
   keeps: keepsFor,
   showCost = false,
 }: {
@@ -619,10 +695,10 @@ function ModeDropup({
   mode: string;
   onChange: (id: string) => void;
   dropUp?: boolean;
-  moments?: string;
   keeps?: Record<string, string>; // Chat keeps far fewer moments per message than a Research answer
   showCost?: boolean; // prices are for admins only
 }) {
+  const { t } = useLang();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
   const current = modes.find((m) => m.id === mode) ?? modes.find((m) => m.id === "deep");
@@ -633,8 +709,15 @@ function ModeDropup({
     const onDoc = (e: MouseEvent) => {
       if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
     document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDoc);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [open]);
 
   if (!modes.length) return null;
@@ -645,7 +728,7 @@ function ModeDropup({
         onClick={() => setOpen((o) => !o)}
         className="inline-flex items-center gap-2 rounded-xl border border-line bg-raised/70 px-3 py-1.5 text-[13px] font-medium text-ink transition hover:border-line2"
       >
-        {current?.label ?? "Depth"}
+        {current ? t(`mode.${current.id}`) : ""}
         {showCost && <span className="text-gold2">≈ {aed(current?.usd ?? TYPICAL_COST)}</span>}
         <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden className="text-faint">
           <path d={dropUp ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
@@ -671,16 +754,15 @@ function ModeDropup({
                 mode === m.id ? "bg-accent/10 text-accent" : "text-ink hover:bg-paper"
               }`}
             >
-              <span className="font-medium">{m.label}</span>
+              <span className="font-medium">{t(`mode.${m.id}`)}</span>
               <span className="text-faint">
-                keeps {keeps[m.id] ?? "?"}
+                {t("depth.keeps", { n: keeps[m.id] ?? "?" })}
                 {showCost && <> · {aed(m.usd ?? 0)}</>}
               </span>
             </button>
           ))}
           <p className="mt-1.5 border-t border-line px-2.5 pt-2 text-[12px] leading-relaxed text-muted">
-            Every depth searches <strong className="font-semibold text-ink">{moments ? `all ${moments} moments` : "every moment"}</strong> — it only
-            changes how many of the best it keeps.
+            {t("depth.note")}
           </p>
         </div>
       )}
@@ -699,16 +781,11 @@ function Stat({ n, label }: { n: string; label: string }) {
 }
 
 // Collapsible explainer for the depth modes, under the picker.
-function ModeExplainer({ modes, moments, showCost = false }: { modes: Mode[]; moments?: string; showCost?: boolean }) {
+function ModeExplainer({ modes, showCost = false }: { modes: Mode[]; showCost?: boolean }) {
+  const { t } = useLang();
   const [open, setOpen] = useState(false);
   if (!modes.length) return null;
   const keeps: Record<string, string> = { quick: "~120", standard: "~500", deep: "~1,000", custom: "you set" };
-  const when: Record<string, string> = {
-    quick: "a fast gist",
-    standard: "most questions",
-    deep: "broad or contested topics",
-    custom: "admin: dial it in",
-  };
   return (
     <div className="mt-2">
       <button
@@ -720,21 +797,20 @@ function ModeExplainer({ modes, moments, showCost = false }: { modes: Mode[]; mo
           <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" />
           <path d="M12 11v5M12 8h.01" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
         </svg>
-        How the depths differ
+        {t("depth.title")}
       </button>
       {open && (
         <div className="fade-up mt-2 max-w-md rounded-xl border border-line bg-raised/60 p-3.5 text-[13px] leading-relaxed">
           <p className="text-ink">
-            Every depth searches <strong className="font-semibold">{moments ? `all ${moments} moments` : "every moment"}</strong> — it only changes how
-            many of the best it keeps, so the obscure finds surface either way.
+            {t("depth.note")}
           </p>
           <div className="mt-2.5 space-y-1.5">
             {modes.map((m) => (
               <div key={m.id} className="flex items-baseline gap-2">
-                <span className="w-[4.5rem] shrink-0 font-medium text-ink">{m.label}</span>
+                <span className="w-[4.5rem] shrink-0 font-medium text-ink">{t(`mode.${m.id}`)}</span>
                 <span className="text-muted">
-                  keeps <span className="text-gold2">{keeps[m.id] ?? "?"}</span> · {showCost && <>≈ {aed(m.usd ?? 0)} · </>}
-                  {when[m.id] ?? ""}
+                  <span className="text-gold2">{t("depth.keeps", { n: keeps[m.id] ?? "?" })}</span> · {showCost && <>≈ {aed(m.usd ?? 0)} · </>}
+                  {t(`depth.when.${m.id}`)}
                 </span>
               </div>
             ))}
@@ -843,17 +919,21 @@ export default function Home() {
   const [stage, setStage] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const { user, loading: authLoading } = useAuth();
-  const { t } = useLang();
+  const { t, lang } = useLang();
   const [usedToday, setUsedToday] = useState(0);
   const [dailyCap, setDailyCap] = useState(DAILY_CAP); // per-account; an admin can raise it
   const [channels, setChannels] = useState<Channel[]>([]);
   const [modes, setModes] = useState<Mode[]>([]);
   const [speakers, setSpeakers] = useState<Speaker[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set()); // speaker ids
+  const [answerSearched, setAnswerSearched] = useState<string | null>(null); // the displayed answer's "searched only"
+  const [reconnecting, setReconnecting] = useState(false); // the answer being written lost its connection
+  const [limitHit, setLimitHit] = useState(false); // the error shown is the daily limit: asking again won't help
+  const [undo, setUndo] = useState<ChatDoc | null>(null); // the question just deleted
   const [mode, setMode] = useState("standard");
   const [customMoments, setCustomMoments] = useState(1500); // admin "custom" depth: moments read in
   const [customTokens, setCustomTokens] = useState(16000);  // admin "custom" depth: answer length (tokens)
-  const [style, setStyle] = useState<AnswerStyle>("topical"); // how the answer is written
+  const [style, setStyleState] = useState<AnswerStyle>("topical"); // how the answer is written
   const [answerStyle, setAnswerStyle] = useState<AnswerStyle>("topical"); // the displayed answer's style
   const [streamSrcs, setStreamSrcs] = useState<Source[]>([]); // "moments" style: sources that came so far
   const [clips, setClips] = useState<Clip[]>([]); // the first moments found, shown until the answer starts
@@ -871,6 +951,9 @@ export default function Home() {
   const [mcpUsed, setMcpUsed] = useState(0);
   const [mcpCap, setMcpCap] = useState(MCP_CAP);
   const [guestOpen, setGuestOpen] = useState(false);
+  const [joining, setJoining] = useState<"in" | "up" | null>(null); // a guest is making an account, or signing in
+  const [older, setOlder] = useState<ChatDoc[] | null>(null); // headings of questions beyond the newest 40, once asked for
+  const [note, setNote] = useState(""); // a word at the foot of the page, gone in a few seconds
   const archive = useArchiveStatus(); // "updating" while the archive restarts after an update
   // Research (one long cited briefing) or Chat (a conversation); remembered on this device
   const [view, setViewState] = useState<"research" | "chat">("research");
@@ -881,11 +964,13 @@ export default function Home() {
   // bumped on every new question, opened chat or reset. An answer still being written for an older one is
   // saved to history when it finishes, but no longer touches the page: it would land under another question.
   const answerRun = useRef(0);
+  const chatReply = useRef(0); // bumped on each message and on Stop, so a stopped reply can't come back
   const chatSession = useRef(0); // bumped on new/open, so a reply still streaming can't land in the wrong chat
 
   useEffect(() => {
     try {
       if (localStorage.getItem("view") === "chat") setViewState("chat");
+      setStyleState(asStyle(localStorage.getItem("style") ?? undefined));
     } catch {
       /* storage blocked: start on Research */
     }
@@ -899,9 +984,19 @@ export default function Home() {
     }
   }
 
-  // start collapsed on phones (where it's a full-screen overlay)
+  function setStyle(s: AnswerStyle) {
+    setStyleState(s);
+    remember("style", s);
+  }
+  // who to search, kept on this device until it is changed or the account signs out
+  function pickSpeakers(next: Set<string>) {
+    setSelected(next);
+    remember("speakers", next.size && next.size < speakers.length ? JSON.stringify([...next]) : null);
+  }
+
+  // start collapsed on phones (where it's a full-screen overlay) and on tablets, where it would squeeze the page
   useEffect(() => {
-    if (typeof window !== "undefined" && window.innerWidth < 640) setSidebarOpen(false);
+    if (typeof window !== "undefined" && window.innerWidth < 1024) setSidebarOpen(false);
   }, []);
 
   // iOS tints the top/bottom safe-area strips (behind the status bar and home indicator) from
@@ -968,6 +1063,37 @@ export default function Home() {
     );
   }, [user]);
 
+  // the older questions' headings, for the sidebar's search and "Show older"; each opens at its own address
+  async function loadOlder() {
+    if (older) return;
+    try {
+      const token = await idToken();
+      const r = await fetch("/api/history", { headers: { Authorization: `Bearer ${token}` } });
+      const d = (await r.json()) as { items?: { id: string; q: string; kind: string; createdAt: string }[] };
+      if (!r.ok || !d.items) throw new Error();
+      setOlder(
+        d.items.map((h) => ({
+          id: h.id,
+          q: h.q,
+          ...(h.kind === "chat" ? { kind: "chat" as const } : {}),
+          answer: "",
+          sources: [],
+          coverage: EMPTY_COV,
+          heading: true,
+          createdAt: { toMillis: () => Date.parse(h.createdAt) },
+        }))
+      );
+    } catch {
+      setNote(t("err.server"));
+    }
+  }
+  const listed = useMemo(() => {
+    const have = new Set(chats.map((c) => c.id));
+    const last = chats[chats.length - 1]?.createdAt?.toMillis?.() ?? 0;
+    // (one deleted or added since the headings came is in neither list, or only in the newest)
+    return older ? [...chats, ...older.filter((c) => !have.has(c.id) && (c.createdAt?.toMillis?.() ?? 0) < last)] : chats;
+  }, [chats, older]);
+
   // is this account an admin? (only controls whether the admin panel is offered; the server
   // re-checks on every admin action, so this can't grant anything on its own)
   useEffect(() => {
@@ -993,10 +1119,10 @@ export default function Home() {
   }, [user]);
 
   // save one answered question to history; load / delete past ones from the sidebar
-  async function saveChat(q: string, asked: AnswerStyle, answer: string | null, sources: Source[], coverage: Coverage, cost?: number, relevant?: Ref[]) {
-    if (!user || !answer) return;
+  async function saveChat(q: string, asked: AnswerStyle, answer: string | null, sources: Source[], coverage: Coverage, cost?: number, relevant?: Ref[], more?: { searched: string | null; partial?: boolean; id?: string | null }): Promise<string | null> {
+    if (!user || !answer) return null;
     try {
-      await addDoc(collection(db, "users", user.uid, "chats"), {
+      const item = {
         q,
         answer,
         // keep the transcript window + cited line so a reopened chat shows its transcripts
@@ -1006,10 +1132,21 @@ export default function Home() {
         // the relevant moments as compact refs (~50 bytes each), so a reopened chat can still download them
         relevant: (relevant ?? []).map((r) => ({ c: r.c, s: r.s })),
         style: asked, // the style this answer was asked in, whatever the toggle says by now
+        searched: more?.searched ?? null,
+        ...(more?.partial ? { partial: true } : {}),
         createdAt: serverTimestamp(),
-      });
+      };
+      if (!more?.id) return (await addDoc(collection(db, "users", user.uid, "chats"), item)).id;
+      // saved under the answer's own id: the server saves it there too if this page goes away
+      const ref = doc(db, "users", user.uid, "chats", more.id);
+      try {
+        await setDoc(ref, item);
+      } catch (e) {
+        if (!(await getDoc(ref)).exists()) throw e; // else the server was first (a saved answer can't be changed)
+      }
+      return more.id;
     } catch {
-      /* best-effort: never block the answer on a history write */
+      return null; // best-effort: never block the answer on a history write
     }
   }
 
@@ -1024,6 +1161,7 @@ export default function Home() {
         answer: tn.answer,
         sources: tn.sources.map((s) => lightSource(s, i >= ctxFrom)),
         ...(tn.videos?.length ? { videos: tn.videos } : {}),
+        ...(tn.style ? { style: tn.style } : {}),
         coverage: tn.coverage ?? EMPTY_COV,
         cost_usd: tn.cost_usd ?? null,
       }));
@@ -1045,6 +1183,7 @@ export default function Home() {
         if (chatSession.current === session) {
           chatDocId.current = ref.id;
           setCurrentChatId(ref.id);
+          address(ref.id);
         }
       }
     } catch {
@@ -1063,6 +1202,7 @@ export default function Home() {
     }
     const token = await idToken();
     const session = chatSession.current;
+    const reply = ++chatReply.current;
     const prior = turns.filter((tn) => tn.status !== "error" && tn.answer);
     const idx = turns.length;
     setTurns([...turns, { q: text, answer: "", sources: [], status: "loading", stage: "searching" }]);
@@ -1070,7 +1210,7 @@ export default function Home() {
     // bring the new message to the top of the screen, so its reply reads from the start as it writes
     setTimeout(() => document.getElementById(`chat-turn-${idx}`)?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
     const upd = (patch: Partial<Turn>) => {
-      if (chatSession.current !== session) return;
+      if (chatSession.current !== session || chatReply.current !== reply) return;
       setTurns((ts) => ts.map((tn, i) => (i === idx ? { ...tn, ...patch } : tn)));
     };
     if (!token) {
@@ -1134,14 +1274,14 @@ export default function Home() {
         body: JSON.stringify(payload),
       });
       if (!r.ok || !r.body) {
-        const d = (await r.json().catch(() => ({}))) as { error?: string; guest?: boolean; updating?: boolean };
+        const d = (await r.json().catch(() => ({}))) as { error?: string; guest?: boolean; updating?: boolean; limit?: number };
         if (d.guest) {
           if (chatSession.current === session) setTurns((ts) => ts.slice(0, idx));
           setGuestOpen(true);
           return;
         }
         if (d.updating) archive.markUpdating();
-        upd({ status: "error", error: d.updating ? t("status.askLater") : d.error || t("err.generic") });
+        upd({ status: "error", error: d.updating ? t("status.askLater") : d.limit ? t("err.limitChat", { n: d.limit, time: resetTime(lang) }) : d.error || t("err.generic") });
         return;
       }
       body = r.body;
@@ -1150,6 +1290,7 @@ export default function Home() {
       return;
     }
     let tries = 0;
+    let since = Date.now();
     for (;;) {
       if (body) {
         const before = st.seen;
@@ -1160,30 +1301,21 @@ export default function Home() {
           /* connection dropped: reconnect below */
         }
         if (terminal) break;
-        if (st.seen > before) tries = 0;
+        if (st.seen > before) {
+          tries = 0;
+          since = Date.now();
+        }
       }
-      body = null;
-      if (!st.jobId || tries >= 8) break;
-      tries++;
-      await whenVisible();
-      await new Promise((res) => setTimeout(res, tries === 1 ? 250 : 1500));
-      try {
-        const tk = await idToken();
-        const r = await fetch(`/api/ask/job?id=${st.jobId}&after=${st.seen}`, {
-          headers: tk ? { Authorization: `Bearer ${tk}` } : undefined,
-        });
-        if (r.status === 404) break;
-        if (r.ok && r.body) body = r.body;
-      } catch {
-        /* still offline: try again */
-      }
+      if (!st.jobId) break;
+      body = await rejoin(st.jobId, st.seen, since, tries++);
+      if (!body) break;
     }
     ended = true;
     if (failed) {
       upd({ status: "error", error: failed });
       return;
     }
-    if (!fin && !st.acc) {
+    if (!fin) {
       upd({ status: "error", error: t("err.interrupted") });
       return;
     }
@@ -1197,9 +1329,46 @@ export default function Home() {
       cost_usd: done?.cost ?? null,
       status: "done",
     };
-    if (chatSession.current !== session) return;
+    if (chatSession.current !== session || chatReply.current !== reply) return;
     upd(turn);
     saveChatThread([...prior, turn], session);
+  }
+
+  // Stop: the page lets go of what is being written. A Research answer has already used one of today's, so it is
+  // still finished and kept in the history; a Chat reply is dropped.
+  function stop() {
+    if (view === "chat") {
+      chatReply.current++;
+      setTurns((ts) => ts.map((tn) => (tn.status === "loading" || tn.status === "streaming" ? { ...tn, answer: "", status: "error", error: t("chat.stopped") } : tn)));
+      return;
+    }
+    const text = asked ?? "";
+    newChat(true);
+    setQ(text);
+    setNote(t("ask.stopped"));
+    inputRef.current?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (!note) return;
+    const id = setTimeout(() => setNote(""), 6000);
+    return () => clearTimeout(id);
+  }, [note]);
+
+  // from an answer: go on in Chat, which knows the question and the answer just given
+  function followUp() {
+    if (!result?.answer || !asked) return;
+    answerRun.current++;
+    chatSession.current++;
+    chatDocId.current = null;
+    setTurns([{ q: asked, answer: unfolded(result.answer), sources: result.sources, style: answerStyle, coverage: result.coverage, status: "done" }]);
+    setView("chat");
+    address(null);
+    setCurrentChatId(null);
+    setQ("");
+    setTimeout(() => {
+      window.scrollTo({ top: document.body.scrollHeight });
+      inputRef.current?.focus({ preventScroll: true });
+    }, 30);
   }
 
   // drop a failed message and send it again
@@ -1215,6 +1384,7 @@ export default function Home() {
   // from a Chat reply: carry the message over to Research, ready to run in depth
   function researchThis(question: string) {
     answerRun.current++;
+    address(null);
     setView("research");
     setAsked(null);
     setResult(null);
@@ -1227,14 +1397,17 @@ export default function Home() {
     setTimeout(() => inputRef.current?.focus(), 50);
   }
 
-  function openChat(c: ChatDoc) {
+  // `from` "history": the browser's Back or a reload is already at this address
+  function openChat(c: ChatDoc, from: "tap" | "history" = "tap") {
+    if (from === "tap") address(c.id);
+    if (c.heading) return void openAddress();
     if (c.kind === "chat") {
       chatSession.current++;
       chatDocId.current = c.id;
       setTurns((c.turns || []).map((tn) => ({ ...tn, sources: tn.sources || [], status: "done" as const, cost_usd: isAdmin ? tn.cost_usd : null })));
       setView("chat");
       setCurrentChatId(c.id);
-      if (window.innerWidth < 640) setSidebarOpen(false);
+      if (window.innerWidth < 640) closeMenu();
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight }), 30);
       return;
     }
@@ -1242,25 +1415,149 @@ export default function Home() {
     setView("research");
     setAsked(c.q);
     setAnswerStyle(asStyle(c.style));
-    setResult({ q: c.q, empty: false, answer: c.answer, sources: c.sources || [], coverage: c.coverage, cost_usd: isAdmin ? c.cost_usd ?? undefined : undefined, relevant: c.relevant });
+    setResult({ q: c.q, empty: false, answer: c.answer, sources: c.sources || [], coverage: c.coverage, cost_usd: isAdmin ? c.cost_usd ?? undefined : undefined, relevant: c.relevant, partial: c.partial });
+    setAnswerSearched(c.searched ?? null);
     setStatus("done");
     setStreamText("");
     setError("");
     setReturnY(null);
     setCurrentChatId(c.id);
-    if (window.innerWidth < 640) setSidebarOpen(false);
+    if (window.innerWidth < 640) closeMenu();
     window.scrollTo({ top: 0 });
   }
 
   async function deleteChat(id: string) {
     if (!user) return;
-    if (currentChatId === id) newChat();
+    let gone = chats.find((c) => c.id === id) ?? null;
+    if (currentChatId === id) newChat(true);
     try {
+      if (!gone) {
+        const d = await getDoc(doc(db, "users", user.uid, "chats", id)); // an older one: only its heading was here
+        if (d.exists()) gone = { id, ...(d.data() as Omit<ChatDoc, "id">) };
+      }
       await deleteDoc(doc(db, "users", user.uid, "chats", id));
+      setOlder((o) => o?.filter((c) => c.id !== id) ?? null);
+      setUndo(gone);
     } catch {
       /* ignore */
     }
   }
+  async function restoreChat() {
+    if (!user || !undo) return;
+    const { id: _old, ...data } = undo;
+    void _old;
+    setUndo(null);
+    try {
+      await addDoc(collection(db, "users", user.uid, "chats"), data);
+    } catch {
+      setUndo(undo);
+    }
+  }
+  useEffect(() => {
+    if (!undo) return;
+    const id = setTimeout(() => setUndo(null), 8000);
+    return () => clearTimeout(id);
+  }, [undo]);
+
+  // On a phone the menu covers the page, so the phone's Back closes it: opening it adds a step to go back over,
+  // which is taken away again when it closes any other way.
+  function openMenu() {
+    setSidebarOpen(true);
+    if (window.innerWidth < 640) window.history.pushState({ menu: true }, "", window.location.href);
+  }
+  function closeMenu() {
+    setSidebarOpen(false);
+    if (!window.history.state?.menu) return;
+    skipPop.current = true;
+    window.history.back();
+  }
+  const skipPop = useRef(false);
+  const menuUp = useRef(false);
+  menuUp.current = sidebarOpen;
+
+  // The address bar follows what is on screen (see addressOf).
+  function address(id: string | null, replace = false) {
+    const to = addressOf(id);
+    if (window.location.pathname + window.location.search === to) return;
+    window.history[replace || window.history.state?.menu ? "replaceState" : "pushState"](null, "", to);
+  }
+  async function openAddress() {
+    const id = openId();
+    if (!id) {
+      newChat(true, true);
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    if (!user) return;
+    let c = chatsRef.current.find((x) => x.id === id);
+    if (!c) {
+      try {
+        const d = await getDoc(doc(db, "users", user.uid, "chats", id));
+        if (d.exists()) c = { id, ...(d.data() as Omit<ChatDoc, "id">) };
+      } catch {
+        /* offline, or not theirs */
+      }
+    }
+    if (openId() !== id) return; // they went on meanwhile
+    if (!c) {
+      address(null, true);
+      return;
+    }
+    openChatRef.current(c, "history");
+    // back to where they were reading, when the phone had dropped the page
+    const at = remembered("readingAt")?.split(" ");
+    if (at?.[0] === id) setTimeout(() => window.scrollTo({ top: Number(at[1]) || 0 }), 60);
+  }
+  const chatsRef = useRef(chats);
+  chatsRef.current = chats;
+  const openChatRef = useRef(openChat);
+  openChatRef.current = openChat;
+  const openAddressRef = useRef(openAddress);
+  openAddressRef.current = openAddress;
+  useEffect(() => {
+    const onPop = () => {
+      if (skipPop.current) {
+        skipPop.current = false;
+        return;
+      }
+      if (menuUp.current && window.innerWidth < 640) return setSidebarOpen(false);
+      void openAddressRef.current();
+    };
+    const onHide = () => {
+      const id = openId();
+      if (document.visibilityState === "hidden" && id) remember("readingAt", `${id} ${Math.round(window.scrollY)}`);
+    };
+    window.addEventListener("popstate", onPop);
+    document.addEventListener("visibilitychange", onHide);
+    return () => {
+      window.removeEventListener("popstate", onPop);
+      document.removeEventListener("visibilitychange", onHide);
+    };
+  }, []);
+
+  // A different account on this page (or none): nothing of the last one's stays on screen. A guest's typed
+  // question survives signing up.
+  const wasUser = useRef<{ uid: string; anon: boolean } | null>(null);
+  useEffect(() => {
+    if (authLoading) return;
+    const was = wasUser.current;
+    wasUser.current = user ? { uid: user.uid, anon: user.isAnonymous } : null;
+    setJoining(null);
+    if (!was || was.uid === user?.uid) return;
+    // a guest who signs in to an account they already had brings their questions along
+    if (was.anon && user && !user.isAnonymous) {
+      for (const { id: _id, ...item } of [...chatsRef.current].reverse()) {
+        void _id;
+        addDoc(collection(db, "users", user.uid, "chats"), item).catch(() => {});
+      }
+    }
+    setOlder(null);
+    newChat(true);
+    if (was.anon) setQ(q);
+    else remember("speakers", null);
+    setUndo(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, user?.isAnonymous, authLoading]);
 
   // load the channel list + depth modes for the pickers, once signed in. The token lets the server
   // hide admin-hidden channels from non-admins.
@@ -1275,7 +1572,15 @@ export default function Home() {
         setChannels(chs);
         const sps: Speaker[] = Array.isArray(d.speakers) ? d.speakers : [];
         setSpeakers(sps);
-        setSelected(new Set(sps.map((s) => s.id)));
+        // the sheikhs chosen last time, or everyone
+        let kept: string[] = [];
+        try {
+          const saved: unknown = JSON.parse(remembered("speakers") || "[]");
+          kept = Array.isArray(saved) ? sps.map((s) => s.id).filter((id) => saved.includes(id)) : [];
+        } catch {
+          /* unreadable: everyone */
+        }
+        setSelected(new Set(kept.length ? kept : sps.map((s) => s.id)));
         if (Array.isArray(d.modes) && d.modes.length) setModes(d.modes);
         if (d.default_mode) setMode(d.default_mode);
         if (typeof d.total_moments === "number" && typeof d.total_videos === "number") {
@@ -1305,7 +1610,16 @@ export default function Home() {
       return;
     }
     const run = ++answerRun.current;
+    const useSubset = selected.size > 0 && selected.size < speakers.length;
+    const searched = useSubset ? speakers.filter((s) => selected.has(s.id)).map((s) => s.name).slice(0, 4).join(" · ") + (selected.size > 4 ? ` +${selected.size - 4}` : "") : null;
+    address(null);
     setAsked(text);
+    setQ("");
+    if (window.matchMedia("(pointer: coarse)").matches) inputRef.current?.blur(); // put the phone's keyboard away
+    setAnswerSearched(searched);
+    setReconnecting(false);
+    setLimitHit(false);
+    setCurrentChatId(null);
     setAnswerStyle(style);
     setStatus("loading");
     setStage(0);
@@ -1324,13 +1638,12 @@ export default function Home() {
       return;
     }
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
-    const useSubset = selected.size > 0 && selected.size < speakers.length;
     const custom = mode === "custom" && isAdmin ? { cand_max: customMoments, answer_max: customTokens } : {};
-    const payload = { question: text, mode, style, speakers: useSubset ? [...selected] : undefined, ...custom };
+    const payload = { question: text, mode, style, speakers: useSubset ? [...selected] : undefined, searched, ...custom };
     // Prefer the streaming answer; fall back to the one-shot endpoint if a stream can't be opened.
     setLive(true);
     try {
-      await streamAnswer(run, text, payload, headers);
+      await streamAnswer(run, text, payload, headers, searched);
       return;
     } catch {
       /* stream unavailable — fall through to /api/ask */
@@ -1349,6 +1662,7 @@ export default function Home() {
         if (data.guest) {
           setGuestOpen(true);
           setStatus("idle");
+          setQ(text);
           return;
         }
         if (data.updating) archive.markUpdating();
@@ -1359,9 +1673,12 @@ export default function Home() {
       if (run === answerRun.current) {
         setResult(data);
         setStatus("done");
-        setCurrentChatId(null);
       }
-      saveChat(text, style, data.answer, data.sources || [], data.coverage, data.cost_usd, data.relevant);
+      const id = await saveChat(text, style, data.answer, data.sources || [], data.coverage, data.cost_usd, data.relevant, { searched });
+      if (id && run === answerRun.current) {
+        setCurrentChatId(id);
+        address(id);
+      }
     } catch {
       if (run !== answerRun.current) return;
       setError(t("err.server"));
@@ -1371,7 +1688,7 @@ export default function Home() {
 
   // Open the SSE stream and drive the UI from its events (see followAnswer). Throws only when no
   // answer was started at all, so ask() can fall back to the one-shot endpoint.
-  async function streamAnswer(run: number, text: string, payload: object, headers: HeadersInit) {
+  async function streamAnswer(run: number, text: string, payload: object, headers: HeadersInit, searched: string | null) {
     const r = await fetch("/api/ask/stream", {
       method: "POST",
       headers,
@@ -1386,19 +1703,21 @@ export default function Home() {
         if ((data as { guest?: boolean }).guest) {
           setGuestOpen(true);
           setStatus("idle");
+          setQ(text);
           setLive(false);
           return;
         }
-        const d = data as { error?: string; updating?: boolean };
+        const d = data as { error?: string; updating?: boolean; limit?: number };
         if (d.updating) archive.markUpdating();
-        setError(d.updating ? t("status.askLater") : d.error || t("err.generic"));
+        setLimitHit(!!d.limit);
+        setError(d.updating ? t("status.askLater") : d.limit ? t("err.limit", { n: d.limit, time: resetTime(lang) }) : d.error || t("err.generic"));
         setStatus("error");
         setLive(false);
         return;
       }
       throw new Error("stream unavailable");
     }
-    await followAnswer({ run, text, style, acc: "", srcs: [], gotDelta: false, seen: 0, jobId: null }, r.body);
+    await followAnswer({ run, text, style, acc: "", srcs: [], gotDelta: false, seen: 0, jobId: null, searched }, r.body);
   }
 
   // Drive the UI from an answer's events until it finishes. The answer runs as a job on the brain,
@@ -1408,6 +1727,10 @@ export default function Home() {
   async function followAnswer(st: StreamState, first: ReadableStream<Uint8Array> | null) {
     let body = first;
     let tries = 0;
+    let since = Date.now(); // when it last got anywhere
+    const waiting = (on: boolean) => {
+      if (st.run === answerRun.current) setReconnecting(on);
+    };
     for (;;) {
       if (body) {
         const before = st.seen;
@@ -1418,28 +1741,22 @@ export default function Home() {
           /* connection dropped: reconnect below */
         }
         if (outcome === "terminal") return;
-        if (st.seen > before) tries = 0; // it was making progress: start the retry count afresh
+        if (st.seen > before) {
+          tries = 0; // it was making progress: start the waits afresh
+          since = Date.now();
+        }
       }
-      body = null;
-      if (!st.jobId || tries >= 8) break;
-      tries++;
-      await whenVisible();
-      await new Promise((res) => setTimeout(res, tries === 1 ? 250 : 1500));
-      try {
-        const token = await idToken();
-        const r = await fetch(`/api/ask/job?id=${st.jobId}&after=${st.seen}`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        });
-        if (r.status === 404) break; // the brain restarted, or the answer is too old to fetch
-        if (r.ok && r.body) body = r.body;
-      } catch {
-        /* still offline: try again */
-      }
+      if (!st.jobId) break;
+      const slow = setTimeout(() => waiting(true), 2500); // a blink in the connection isn't worth a word
+      body = await rejoin(st.jobId, st.seen, since, tries++);
+      clearTimeout(slow);
+      waiting(false);
+      if (!body) break;
     }
     clearPending(st.jobId);
     if (st.gotDelta) {
-      // couldn't finish: keep what arrived, with whatever evidences came with it
-      finishAnswer(st, EMPTY_COV);
+      // couldn't finish: keep what arrived, marked as incomplete (a ruling can lose its exception this way)
+      finishAnswer(st, EMPTY_COV, undefined, false, undefined, true);
       return;
     }
     if (st.jobId) {
@@ -1496,7 +1813,7 @@ export default function Home() {
         if (ev === "job") {
           // not one of the answer's own events (so not counted): the id to reconnect with
           st.jobId = obj.id || null;
-          if (st.jobId && user && shown()) savePending({ id: st.jobId, q: st.text, uid: user.uid, t: Date.now(), style: st.style });
+          if (st.jobId && user && shown()) savePending({ id: st.jobId, q: st.text, uid: user.uid, t: Date.now(), style: st.style, searched: st.searched });
           continue;
         }
         st.seen++;
@@ -1529,7 +1846,8 @@ export default function Home() {
           // the answer itself failed (e.g. no Claude credit): show it, never re-run and re-charge
           clearPending(st.jobId);
           if (!shown()) return "terminal";
-          setError(obj.error || t("err.generic"));
+          setError(t("err.failed")); // the brain's own wording is for its log
+          console.warn("answer:", obj.error);
           setStatus("error");
           setLive(false);
           return "terminal";
@@ -1538,14 +1856,17 @@ export default function Home() {
     }
   }
 
-  function finishAnswer(st: StreamState, coverage: Coverage, cost?: number, cached?: boolean, relevant?: Ref[]) {
+  async function finishAnswer(st: StreamState, coverage: Coverage, cost?: number, cached?: boolean, relevant?: Ref[], partial?: boolean) {
     if (st.run === answerRun.current) {
-      setResult({ q: st.text, empty: false, answer: st.acc, sources: st.srcs, coverage, cost_usd: cost, cached, relevant });
+      setResult({ q: st.text, empty: false, answer: st.acc, sources: st.srcs, coverage, cost_usd: cost, cached, relevant, partial });
       setStatus("done");
       setLive(false);
-      setCurrentChatId(null);
     }
-    saveChat(st.text, st.style, st.acc, st.srcs, coverage, cost, relevant);
+    const id = await saveChat(st.text, st.style, st.acc, st.srcs, coverage, cost, relevant, { searched: st.searched, partial, id: st.jobId });
+    if (id && st.run === answerRun.current) {
+      setCurrentChatId(id);
+      address(id);
+    }
   }
 
   // An answer still being written when the page was closed or reloaded (a phone does this to
@@ -1557,11 +1878,14 @@ export default function Home() {
     const p = readPending();
     if (!p || p.uid !== user.uid || Date.now() - p.t > 25 * 60 * 1000 || status !== "idle") {
       if (p) clearPending();
+      if (openId()) void openAddress(); // a saved answer's own address
       return;
     }
+    address(null, true);
     const run = ++answerRun.current;
     setAsked(p.q);
     setAnswerStyle(asStyle(p.style));
+    setAnswerSearched(p.searched ?? null);
     setStatus("loading");
     setStage(0);
     setStreamText("");
@@ -1570,7 +1894,7 @@ export default function Home() {
     setResult(null);
     setError("");
     setLive(true);
-    followAnswer({ run, text: p.q, style: asStyle(p.style), acc: "", srcs: [], gotDelta: false, seen: 0, jobId: p.id }, null).catch(() => {
+    followAnswer({ run, text: p.q, style: asStyle(p.style), acc: "", srcs: [], gotDelta: false, seen: 0, jobId: p.id, searched: p.searched ?? null }, null).catch(() => {
       if (run !== answerRun.current) return;
       setError(t("err.interrupted"));
       setStatus("error");
@@ -1585,13 +1909,18 @@ export default function Home() {
   }
   // the ask bar sends to whichever view is showing
   function send(text: string) {
+    // Enter goes by the same rules as the button
+    if (noneSelected || archive.state === "updating") return;
     if (view === "chat") askChat(text);
     else ask(text);
   }
 
   // start a fresh question — the landing hero + empty ask bar (a soft reset, no reload)
-  function newChat() {
+  function newChat(quiet = false, atAddress = false) {
+    if (!atAddress) address(null, quiet);
     answerRun.current++;
+    setReconnecting(false);
+    setLive(false);
     setAsked(null);
     setResult(null);
     setStatus("idle");
@@ -1604,9 +1933,48 @@ export default function Home() {
     chatSession.current++;
     chatDocId.current = null;
     setTurns([]);
-    if (window.innerWidth < 640) setSidebarOpen(false);
+    if (quiet) return;
+    if (window.innerWidth < 640) closeMenu();
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
+  function join(form: "in" | "up") {
+    setGuestOpen(false);
+    if (window.innerWidth < 640) closeMenu();
+    setJoining(form);
+  }
+  // from the end of an answer: the ask box, ready for the next question
+  function askAnother() {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    inputRef.current?.focus({ preventScroll: true });
+  }
+
+  // the ask box grows with the question, up to its limit
+  useEffect(() => {
+    const el = inputRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    if (q) el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+  }, [q, view, status, user]);
+
+  // on a computer the page opens ready to type
+  useEffect(() => {
+    if (user && window.matchMedia("(pointer: fine)").matches) inputRef.current?.focus({ preventScroll: true });
+  }, [user]);
+
+  // the tab says which answer it holds, and when one is still being written
+  const heading = view === "chat" ? turns[0]?.q : asked;
+  const writing = view === "chat" ? turns.some((x) => x.status === "loading" || x.status === "streaming") : status === "loading" || status === "streaming";
+  useEffect(() => {
+    const name = heading ? `${heading.slice(0, 80)} · La Tafti` : "La Tafti";
+    document.title = heading && writing ? `${t("title.writing")} ${name}` : name;
+  }, [heading, writing, t]);
+
+  const arNames = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const x of [...channels, ...speakers]) if (x.ar) for (const n of [x.name, x.en]) if (n) m.set(n, x.ar);
+    return m;
+  }, [channels, speakers]);
+  const nameOf = (n: string) => (lang === "ar" ? n.split(" · ").map((x) => arNames.get(x) ?? x).join(" · ") : n);
 
   function scrollToSource(n: number, e?: React.MouseEvent) {
     const el = document.getElementById(`src-${n}`);
@@ -1635,7 +2003,6 @@ export default function Home() {
   }, [citeToast]);
   const chatView = view === "chat";
   const chatActive = chatView && turns.length > 0; // a conversation is on screen (bar pinned at the bottom)
-  const chatBusy = turns.some((tn) => tn.status === "loading" || tn.status === "streaming");
   const landing = chatView ? !chatActive : status === "idle";
   const noneSelected = speakers.length > 0 && selected.size === 0;
   // this account's searchable moments (only the channels it can see), for the depth and loading copy
@@ -1654,21 +2021,26 @@ export default function Home() {
     return <main className="grid min-h-[70vh] place-items-center text-sm text-faint">Loading…</main>;
   }
   if (!user) {
-    return <SignIn />;
+    return <SignIn key="in" />;
+  }
+  if (joining && user.isAnonymous) {
+    return <SignIn key="join" start={joining} onBack={() => setJoining(null)} />;
   }
 
   return (
-    <>
+    <NameContext.Provider value={nameOf}>
       <Sidebar
         open={sidebarOpen}
-        onToggle={() => setSidebarOpen(false)}
-        onClose={() => setSidebarOpen(false)}
-        chats={chats}
+        onToggle={closeMenu}
+        onClose={closeMenu}
+        chats={listed}
+        onOlder={chats.length >= 40 ? (older ? "loaded" : loadOlder) : null}
         currentChatId={currentChatId}
         onOpenChat={openChat}
         onDeleteChat={deleteChat}
-        onNew={newChat}
-        email={user.email ?? ""}
+        onNew={() => newChat()}
+        onJoin={join}
+        email={user.email ?? user.providerData?.[0]?.email ?? ""}
         usedToday={usedToday}
         dailyCap={user.isAnonymous ? GUEST_CAP : dailyCap}
         chatUsed={chatUsed}
@@ -1680,16 +2052,16 @@ export default function Home() {
       />
       {adminOpen && <AdminPanel onClose={() => setAdminOpen(false)} />}
       {claudeOpen && <ClaudePanel used={mcpUsed} cap={mcpCap} onClose={() => setClaudeOpen(false)} />}
-      {guestOpen && <GuestPrompt onClose={() => setGuestOpen(false)} />}
+      {guestOpen && <GuestPrompt onClose={() => setGuestOpen(false)} onJoin={join} />}
       {!user.isAnonymous && <UpdatePopup />}
       <StatusBanner state={archive.state} />
       <div className={`transition-[margin] duration-200 ${sidebarOpen ? "ltr:sm:ml-[264px] rtl:sm:mr-[264px]" : ""}`}>
         <main className={`mx-auto w-full max-w-3xl px-5 ${landing ? "pb-10" : chatActive ? "pb-0" : "pb-28"}`}>
           {/* top bar: open the sidebar (always on phones; on desktop only when it's collapsed) */}
-          <div className="flex items-center gap-1 py-4 sm:py-5">
+          <div className="flex flex-wrap items-center gap-1 py-4 sm:py-5">
             <button
               type="button"
-              onClick={() => setSidebarOpen(true)}
+              onClick={openMenu}
               aria-label={t("aria.openMenu")}
               className={`-ml-1 rounded-md p-1.5 text-faint transition hover:bg-line/40 hover:text-ink ${sidebarOpen ? "sm:hidden" : ""}`}
             >
@@ -1697,10 +2069,10 @@ export default function Home() {
                 <path d="M4 6h16M4 12h16M4 18h16" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
               </svg>
             </button>
-            <button type="button" onClick={newChat} aria-label="La Tafti" className="rounded-md p-1 transition hover:opacity-75 sm:hidden">
+            <button type="button" onClick={() => newChat()} aria-label="La Tafti" className={`rounded-md p-1 transition hover:opacity-75 ${sidebarOpen ? "sm:hidden" : ""}`}>
               <Wordmark />
             </button>
-            <div className="ms-auto flex flex-col items-end gap-1.5">
+            <div className="ms-auto flex flex-col items-end gap-2.5">
               <LangToggle />
               <ViewToggle value={view} onChange={setView} />
             </div>
@@ -1715,7 +2087,7 @@ export default function Home() {
       <section
         className={
           landing
-            ? "flex min-h-[calc(100dvh-7.5rem)] flex-col pt-6"
+            ? "flex min-h-[calc(100dvh-9rem)] flex-col pt-6"
             : chatActive
               ? "sticky bottom-0 z-20 -mx-5 bg-paper/95 px-5 pb-4 pt-3 backdrop-blur"
               : "pt-5"
@@ -1772,7 +2144,7 @@ export default function Home() {
             <>
               {/* compact dropdowns: always on phones, and on desktop too once a question is asked
                   (the ask bar sits at the top then, so the expanded controls would just clutter) */}
-              <div className={`${chatActive ? "mb-2.5" : "mb-4"} flex items-center justify-end gap-2 ${landing ? "sm:hidden" : ""}`}>
+              <div className={`${chatActive ? "mb-2.5" : "mb-4"} flex items-center justify-end gap-2 ${landing ? "lg:hidden" : ""}`}>
                 {/* the controls sit in one group; the "pick a channel" note floats outside it (out of the
                     layout), so nothing shifts when it appears: to the left of the controls, or - on a
                     phone in Research, where the row is full - just above them */}
@@ -1790,14 +2162,13 @@ export default function Home() {
                   )}
                   {!chatView && <StyleToggle value={style} onChange={setStyle} />}
                   {speakers.length > 0 && (
-                    <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={setSelected} compact dropUp={landing || chatActive} />
+                    <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={pickSpeakers} compact dropUp={landing || chatActive} />
                   )}
                   <ModeDropup
                     modes={displayModes}
                     mode={mode}
                     onChange={setMode}
                     dropUp={landing || chatActive}
-                    moments={momentsLabel}
                     keeps={chatView ? CHAT_KEEPS : undefined}
                     showCost={isAdmin}
                   />
@@ -1805,19 +2176,19 @@ export default function Home() {
               </div>
 
               {/* desktop landing only: channel + scope (left); mode + cost + explainer (right) */}
-              <div className={landing ? "mb-3 hidden sm:flex sm:flex-row sm:items-end sm:justify-between sm:gap-3" : "hidden"}>
+              <div className={landing ? "mb-3 hidden gap-3 lg:flex lg:items-end lg:justify-between" : "hidden"}>
                 <div className="flex flex-col items-start gap-2">
                   {noneSelected ? (
                     <p className="text-[13px] text-danger">{t("controls.pickOne")}</p>
-                  ) : (
+                  ) : selected.size === speakers.length ? null : (
                     <p className="text-[13px] text-faint">
                       {t("controls.speakerCount", { n: selected.size, s: selected.size === 1 ? "" : "s" })}
                     </p>
                   )}
-                  {speakers.length > 0 && <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={setSelected} />}
+                  {speakers.length > 0 && <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={pickSpeakers} />}
                 </div>
                 <div className="flex flex-col items-end gap-2">
-                  {!chatView && <ModeExplainer modes={displayModes} moments={momentsLabel} showCost={isAdmin} />}
+                  {!chatView && <ModeExplainer modes={displayModes} showCost={isAdmin} />}
                   {isAdmin && (
                     <p className="text-[13px] text-gold2">{t(chatView ? "controls.perMessage" : "controls.perAnswer", { price: aed(modeUsd) })}</p>
                   )}
@@ -1845,7 +2216,7 @@ export default function Home() {
 
           {/* ask bar */}
           <form onSubmit={onSubmit}>
-            <div className="group flex items-end gap-2 rounded-2xl border border-line bg-raised/90 p-2 pl-4 shadow-[0_2px_8px_rgba(35,33,27,0.04),0_14px_40px_-20px_rgba(35,33,27,0.25)] backdrop-blur transition focus-within:border-accent focus-within:shadow-[0_2px_8px_rgba(15,107,87,0.06),0_14px_40px_-18px_rgba(15,107,87,0.3)]">
+            <div className="group flex items-end gap-2 rounded-2xl border border-line bg-raised/90 p-2 ps-4 shadow-[0_2px_8px_rgba(35,33,27,0.04),0_14px_40px_-20px_rgba(35,33,27,0.25)] backdrop-blur transition focus-within:border-accent focus-within:shadow-[0_2px_8px_rgba(15,107,87,0.06),0_14px_40px_-18px_rgba(15,107,87,0.3)]">
               <textarea
                 ref={inputRef}
                 value={q}
@@ -1857,14 +2228,25 @@ export default function Home() {
                   }
                 }}
                 rows={1}
-                dir="auto"
-                placeholder={t(chatView ? "chat.placeholder" : "ask.placeholder")}
+                dir={q ? "auto" : lang === "ar" ? "rtl" : "ltr"} // the placeholder follows the interface
+                placeholder={t(chatView ? "chat.placeholder" : asked ? "ask.another" : "ask.placeholder")}
+                aria-label={t(chatView ? "view.chat" : "ask.submit")}
+                enterKeyHint={chatView ? "send" : "search"}
                 /* 16px keeps iOS Safari from auto-zooming when the field is focused */
-                className="max-h-40 flex-1 resize-none bg-transparent py-2 text-[16px] leading-relaxed text-ink outline-none placeholder:text-faint"
+                className="max-h-40 flex-1 resize-none bg-transparent py-[5px] text-base leading-relaxed text-ink outline-none placeholder:overflow-hidden placeholder:text-ellipsis placeholder:whitespace-nowrap placeholder:text-faint"
               />
+              {writing ? (
+                // keyed: as one and the same button it would turn into Send under the finger, and send
+                <button key="stop" type="button" onClick={stop} aria-label={t("ask.stop")} title={t("ask.stop")} className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-ink text-paper transition hover:opacity-85">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden>
+                    <rect x="3" y="3" width="18" height="18" rx="4" />
+                  </svg>
+                </button>
+              ) : (
               <button
+                key="send"
                 type="submit"
-                disabled={!q.trim() || (chatView ? chatBusy : status === "loading") || noneSelected || archive.state === "updating"}
+                disabled={!q.trim() || noneSelected || archive.state === "updating"}
                 aria-label={t("ask.submit")}
                 className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent text-paper transition enabled:hover:bg-accent2 disabled:opacity-30"
               >
@@ -1872,7 +2254,14 @@ export default function Home() {
                   <path d="M12 19V5M12 5l-6 6M12 5l6 6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
+              )}
             </div>
+            {!chatView && !user.isAnonymous && usedToday > 0 && dailyCap - usedToday <= 3 && (
+              <p dir="auto" className="mt-2 text-[12.5px] text-muted">{t("ask.left", { n: Math.max(0, dailyCap - usedToday), time: resetTime(lang) })}</p>
+            )}
+            {!chatView && user.isAnonymous && usedToday > 0 && (
+              <p dir="auto" className="mt-2 text-[12.5px] text-muted">{t("ask.leftGuest", { n: Math.max(0, GUEST_CAP - usedToday) })}</p>
+            )}
           </form>
         </div>
 
@@ -1892,9 +2281,7 @@ export default function Home() {
             </div>
           )}
           <div className="flex items-start justify-between gap-4">
-            <h2 dir="auto" className="min-w-0 font-serif text-[1.4rem] font-medium leading-snug text-ink">
-              {asked}
-            </h2>
+            <AskedQuestion key={asked} text={asked} searched={answerSearched} />
             {answerStyle === "moments" ? null /* the videos are in the answer itself */ : status === "done" && result && !result.empty && result.sources.length > 0 ? (
               <button
                 type="button"
@@ -1921,20 +2308,38 @@ export default function Home() {
             ) : null}
           </div>
 
+          {status === "done" && result && !result.empty && style !== answerStyle && (
+            <p dir="auto" className="mt-3 text-[13px] text-muted">
+              {t("answer.shownAs", { style: t(`style.${answerStyle}`) })}{" "}
+              <button type="button" onClick={() => send(asked)} className="py-1 font-medium text-accent hover:underline">
+                {t("answer.redo", { style: t(`style.${style}`) })}
+              </button>
+            </p>
+          )}
+
           {status === "loading" && <Loading stage={stage} moments={momentsLabel} />}
+          {status === "loading" && reconnecting && <Reconnecting />}
           {status === "loading" && <EarlyClips clips={clips} />}
 
           {status === "streaming" && (
             <StreamingAnswer text={streamText} question={asked ?? undefined} onCite={scrollToSource} moments={answerStyle === "moments" ? streamSrcs : undefined} fold={fold} />
           )}
+          {status === "streaming" && reconnecting && <Reconnecting />}
+          {/* still there to watch while the answer is written above */}
+          {status === "streaming" && answerStyle === "moments" && <EarlyClips clips={clips} />}
 
           {status === "error" && (
-            <div className="mt-5 rounded-xl border border-danger/25 bg-danger/[0.06] px-4 py-3 text-sm text-danger">
-              {error}
+            <div role="alert" className="mt-5 flex flex-wrap items-center gap-3 rounded-xl border border-danger/25 bg-danger/[0.06] px-4 py-3 text-sm text-danger">
+              <span dir="auto" className="min-w-0 flex-1 basis-60">{error}</span>
+              {!limitHit && (
+                <button type="button" onClick={() => send(asked)} className="shrink-0 rounded-lg border border-danger/30 px-3 py-1.5 text-[13px] transition hover:bg-danger/10">
+                  {t("chat.retry")}
+                </button>
+              )}
             </div>
           )}
 
-          {status === "done" && result && <AnswerView result={result} onCite={scrollToSource} style={answerStyle} fold={fold} />}
+          {status === "done" && result && <AnswerView result={result} onCite={scrollToSource} style={answerStyle} fold={fold} onRetry={() => send(asked)} onAnother={askAnother} onFollowUp={followUp} />}
         </section>
       )}
 
@@ -1954,7 +2359,7 @@ export default function Home() {
       {returnY !== null && (
         <button
           type="button"
-          aria-label="Back to where you were"
+          aria-label={t("aria.back")}
           onClick={() => {
             window.scrollTo({ top: returnY, behavior: "smooth" });
             setReturnY(null);
@@ -1968,8 +2373,34 @@ export default function Home() {
       )}
         </main>
       </div>
-    </>
+      {/* said aloud by screen readers as an answer goes along */}
+      <p role="status" className="sr-only">
+        {chatView || !asked ? "" : reconnecting ? t("status.reconnecting") : status === "loading" ? t(STAGE_KEYS[stage], { n: momentsLabel ?? "" }) : status === "streaming" ? t("stage.4") : status === "done" ? t(result?.empty ? "answer.empty" : "status.answerReady") : ""}
+      </p>
+      {note && (
+        <div className="fixed inset-x-0 top-4 z-50 flex justify-center px-4" role="status">
+          <p dir="auto" className="fade-up max-w-md rounded-xl border border-line bg-raised px-4 py-2.5 text-[13px] text-ink shadow-lg">{note}</p>
+        </div>
+      )}
+      {undo && (
+        <div className="fixed inset-x-0 bottom-6 z-50 flex justify-center px-4" role="status">
+          <div className="fade-up flex items-center gap-4 rounded-xl border border-line bg-raised px-4 py-2.5 text-[13px] text-ink shadow-lg">
+            {t("sidebar.deleted")}
+            <button type="button" onClick={restoreChat} className="-my-1 py-1 font-medium text-accent hover:underline">
+              {t("sidebar.undo")}
+            </button>
+          </div>
+        </div>
+      )}
+    </NameContext.Provider>
   );
+}
+
+// The heading a saved question goes under. A question saved a moment ago has no time yet: it is today's.
+function ageOf(c: ChatDoc): string {
+  const ms = c.createdAt?.toMillis?.();
+  const today = new Date().setHours(0, 0, 0, 0);
+  return ms === undefined || ms >= today ? "sidebar.today" : ms >= today - 7 * 864e5 ? "sidebar.week" : "sidebar.earlier";
 }
 
 /* Collapsible left panel (like an LLM): the user's saved chat history, a "new question" button,
@@ -1979,6 +2410,8 @@ function Sidebar({
   onToggle,
   onClose,
   chats,
+  onOlder,
+  onJoin,
   currentChatId,
   onOpenChat,
   onDeleteChat,
@@ -1997,6 +2430,8 @@ function Sidebar({
   onToggle: () => void;
   onClose: () => void;
   chats: ChatDoc[];
+  onOlder: (() => void) | "loaded" | null; // there are more than are listed: load them; or they are here
+  onJoin: (form: "in" | "up") => void;
   currentChatId: string | null;
   onOpenChat: (c: ChatDoc) => void;
   onDeleteChat: (id: string) => void;
@@ -2012,6 +2447,9 @@ function Sidebar({
   onOpenClaude: () => void;
 }) {
   const { t } = useLang();
+  const [find, setFind] = useState("");
+  const wanted = foldName(find);
+  const shown = wanted ? chats.filter((c) => foldName(c.q).includes(wanted)) : chats;
   return (
     <>
       {/* kept mounted and faded (not abruptly unmounted) so iOS repaints the safe-area strips cleanly */}
@@ -2023,6 +2461,7 @@ function Sidebar({
         }`}
       />
       <aside
+        inert={!open}
         className={`fixed inset-y-0 start-0 z-40 flex w-[264px] flex-col border-line bg-raised transition-transform duration-200 ltr:left-0 ltr:border-r rtl:right-0 rtl:border-l ${
           open ? "translate-x-0" : "ltr:-translate-x-full rtl:translate-x-full"
         }`}
@@ -2047,36 +2486,64 @@ function Sidebar({
           </button>
         </div>
 
+        {(chats.length > 7 || find) && (
+          <div className="px-3 pb-2">
+            <input
+              type="search"
+              dir="auto"
+              value={find}
+              onChange={(e) => {
+                setFind(e.target.value);
+                if (typeof onOlder === "function") onOlder();
+              }}
+              placeholder={t("sidebar.find")}
+              aria-label={t("sidebar.find")}
+              className="w-full rounded-lg border border-line bg-paper px-3 py-1.5 text-base text-ink outline-none transition placeholder:text-faint focus:border-accent sm:text-[13px]"
+            />
+          </div>
+        )}
+
         <nav className="flex-1 overflow-y-auto px-2 py-1">
           {chats.length === 0 ? (
             <p className="px-2 py-3 text-[12px] leading-relaxed text-faint">{t("sidebar.empty")}</p>
+          ) : !shown.length ? (
+            <p dir="auto" className="px-2 py-3 text-[12px] leading-relaxed text-faint">{t("sidebar.notFound")}</p>
           ) : (
-            chats.map((c) => (
+            shown.map((c, i) => (
+              <Fragment key={c.id}>
+              {ageOf(c) !== (i ? ageOf(shown[i - 1]) : "") && (
+                <p className="px-2.5 pb-1 pt-3 text-[11px] font-medium text-faint">{t(ageOf(c))}</p>
+              )}
               <div
-                key={c.id}
                 className={`group/chat relative rounded-lg transition ${c.id === currentChatId ? "bg-line/60" : "hover:bg-line/30"}`}
               >
-                <button type="button" onClick={() => onOpenChat(c)} dir="auto" title={c.q} className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 pe-7 text-start text-[13px] text-ink">
+                <button type="button" onClick={() => onOpenChat(c)} title={c.q} className="flex w-full items-center gap-1.5 rounded-lg px-2.5 py-2 pe-9 text-start text-[13px] text-ink">
                   {c.kind === "chat" && (
                     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-label={t("view.chat")} className="shrink-0 text-accent">
                       <path d="M5 5h14a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1h-8l-4 3.5V16H5a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" />
                     </svg>
                   )}
-                  <span className="min-w-0 truncate">{c.q}</span>
+                  <span dir="auto" className="min-w-0 flex-1 truncate">{c.q}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onDeleteChat(c.id)}
                   aria-label={t("aria.deleteQuestion")}
                   title={t("aria.deleteQuestion")}
-                  className="absolute end-1 top-1/2 -translate-y-1/2 rounded p-1 text-faint opacity-100 transition hover:text-danger sm:opacity-0 sm:group-hover/chat:opacity-100"
+                  className="absolute inset-y-0 end-0 grid w-9 place-items-center rounded text-faint opacity-100 transition hover:text-danger focus-visible:opacity-100 sm:opacity-0 sm:group-hover/chat:opacity-100"
                 >
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden>
                     <path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2m2 0v12a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 </button>
               </div>
+              </Fragment>
             ))
+          )}
+          {typeof onOlder === "function" && !find && (
+            <button type="button" onClick={onOlder} className="mt-1 w-full rounded-lg px-2.5 py-2 text-start text-[12px] text-accent transition hover:bg-line/30">
+              {t("sidebar.older")}
+            </button>
           )}
         </nav>
 
@@ -2107,6 +2574,11 @@ function Sidebar({
                 <path d="M12 3 4 6v6c0 4.5 3.2 7.3 8 9 4.8-1.7 8-4.5 8-9V6l-8-3Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
               </svg>
               {t("sidebar.admin")}
+            </button>
+          )}
+          {isGuest && (
+            <button type="button" onClick={() => onJoin("up")} className="w-full rounded-lg border border-accent px-3 py-2 text-[13px] font-medium text-accent transition hover:bg-accent/10">
+              {t("guest.prompt.create")}
             </button>
           )}
           <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5">
@@ -2582,7 +3054,7 @@ function ViewToggle({ value, onChange }: { value: "research" | "chat"; onChange:
           type="button"
           onClick={() => onChange(v)}
           aria-pressed={value === v}
-          className={`rounded-full px-2.5 py-1 transition-colors ${
+          className={`relative rounded-full px-2.5 py-1 transition-colors after:absolute after:inset-x-0 after:-inset-y-1 ${
             value === v ? "bg-accent/12 font-medium text-accent" : "text-faint hover:text-muted"
           }`}
         >
@@ -2625,6 +3097,7 @@ function ChatThread({
   );
 }
 
+const UNFOLDED: Fold = { open: true, toggle: () => {} }; // (in Chat nothing folds away)
 function ChatTurnView({
   tn,
   i,
@@ -2646,6 +3119,7 @@ function ChatTurnView({
   const status = tn.status ?? "done";
   const nVideos = (tn.videos ?? []).reduce((n, g) => n + g.videos.length, 0);
   const text = stripEchoedQuestion(tn.answer || "", tn.q);
+  const placed = useMemo(() => (tn.style === "moments" ? placeQuotes(tn.answer, tn.sources) : tn.sources), [tn]);
 
   // a citation opens this reply's sources and jumps to the card
   function onCite(n: number) {
@@ -2692,8 +3166,8 @@ function ChatTurnView({
           </div>
         )}
         {(status === "streaming" || status === "done") && text && (
-          <article dir={answerDir(text)} className="max-w-[66ch] text-[16px] leading-[1.8] text-ink">
-            {renderAnswer(text, (n) => onCite(n))}
+          <article dir={answerDir(text)} className="max-w-[66ch] text-base leading-[1.8] text-ink">
+            {tn.style === "moments" ? renderMoments(text, onCite, placed, UNFOLDED) : renderAnswer(text, (n) => onCite(n))}
             {status === "streaming" && (
               <span className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.18em] animate-pulse bg-accent align-middle" aria-hidden />
             )}
@@ -2749,7 +3223,7 @@ function ChatTurnView({
         {status === "done" && vidOpen && nVideos > 0 && <VideoList groups={tn.videos ?? []} />}
         {status === "done" && srcOpen && tn.sources.length > 0 && (
           <div className="mt-3 space-y-2">
-            {tn.sources.map((s) => (
+            {placed.map((s) => (
               <SourceCard key={s.n} s={s} anchor={`chat-${i}-src-${s.n}`} />
             ))}
           </div>
@@ -2763,6 +3237,7 @@ function ChatTurnView({
    order, every one a link to the video on YouTube. */
 function VideoList({ groups }: { groups: VideoGroup[] }) {
   const { t } = useLang();
+  const nameOf = useContext(NameContext);
   return (
     <div className="mt-3 space-y-3">
       {groups.map((g, gi) => (
@@ -2770,7 +3245,7 @@ function VideoList({ groups }: { groups: VideoGroup[] }) {
           <div dir="auto" className="border-b border-line px-4 py-2.5">
             <p className="text-sm text-ink">{g.title}</p>
             <p className="mt-0.5 text-xs text-faint">
-              {g.channel} · {t("chat.videos", { n: g.count, s: g.count === 1 ? "" : "s" })}
+              {nameOf(g.channel)} · {t("chat.videos", { n: g.count, s: g.count === 1 ? "" : "s" })}
             </p>
           </div>
           <ul className="max-h-80 divide-y divide-line overflow-y-auto">
@@ -2809,6 +3284,7 @@ function StyleToggle({ value, onChange }: { value: AnswerStyle; onChange: (s: An
           key={s}
           type="button"
           onClick={() => onChange(s)}
+          aria-pressed={value === s}
           className={`whitespace-nowrap rounded-md px-1.5 py-1 transition sm:px-2.5 ${value === s ? "bg-accent/12 font-medium text-accent" : "text-faint hover:text-ink"}`}
         >
           {t(`style.${s}`)}
@@ -2819,19 +3295,12 @@ function StyleToggle({ value, onChange }: { value: AnswerStyle; onChange: (s: An
 }
 
 /* Shown when a guest has used their free questions — nudges them to sign up or sign in.
-   Choosing an option ends the guest session, which drops back to the sign-in screen. */
-function GuestPrompt({ onClose }: { onClose: () => void }) {
+   Making an account keeps the questions asked as a guest. */
+function GuestPrompt({ onClose, onJoin }: { onClose: () => void; onJoin: (form: "in" | "up") => void }) {
+  const dialog = useDialog(true, onClose);
   const { t } = useLang();
-  function go(mode: "in" | "up") {
-    try {
-      localStorage.setItem("authMode", mode);
-    } catch {
-      /* ignore */
-    }
-    signOutUser();
-  }
   return (
-    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal>
+    <div ref={dialog} className="fixed inset-0 z-[60] flex items-center justify-center p-4 outline-none" role="dialog" aria-modal aria-label={t("guest.prompt.title")}>
       <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden />
       <div className="fade-up relative z-10 w-full max-w-sm overflow-hidden rounded-2xl border border-line bg-raised shadow-xl">
         <div className="px-6 pb-2 pt-6">
@@ -2845,14 +3314,48 @@ function GuestPrompt({ onClose }: { onClose: () => void }) {
           <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">{t("guest.prompt.body")}</p>
         </div>
         <div className="space-y-2.5 px-6 pb-6 pt-3">
-          <button type="button" onClick={() => go("up")} className="w-full rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-paper transition hover:bg-accent2">
+          <button type="button" onClick={() => onJoin("up")} className="w-full rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-paper transition hover:bg-accent2">
             {t("guest.prompt.create")}
           </button>
-          <button type="button" onClick={() => go("in")} className="w-full rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-muted transition hover:border-line2 hover:text-ink">
+          <button type="button" onClick={() => onJoin("in")} className="w-full rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-muted transition hover:border-line2 hover:text-ink">
             {t("guest.prompt.signin")}
           </button>
         </div>
       </div>
+    </div>
+  );
+}
+
+// Daily limits start again at midnight UTC: when that is, on this person's clock.
+function resetTime(lang: Lang): string {
+  const now = new Date();
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toLocaleTimeString(lang === "ar" ? "ar-u-nu-latn" : "en", { hour: "numeric", minute: "2-digit" });
+}
+
+function Reconnecting() {
+  const { t } = useLang();
+  return <p dir="auto" className="mt-5 rounded-lg border border-gold/40 bg-gold/[0.06] px-3.5 py-2.5 text-[13px] text-gold2">{t("status.reconnecting")}</p>;
+}
+
+/* The question above its answer: a long one is cut to a few lines, so that it doesn't push the answer down. */
+function AskedQuestion({ text, searched }: { text: string; searched: string | null }) {
+  const { t, lang } = useLang();
+  const nameOf = useContext(NameContext);
+  const [whole, setWhole] = useState(false);
+  const long = text.length > 180;
+  return (
+    <div className="min-w-0 flex-1">
+      <h1 dir="auto" className={`font-serif text-[1.4rem] font-medium leading-snug text-ink ${long && !whole ? "line-clamp-3" : ""}`}>
+        {text}
+      </h1>
+      {long && (
+        <button type="button" onClick={() => setWhole((w) => !w)} aria-expanded={whole} className="mt-1 py-1 text-[13px] text-accent hover:underline">
+          {t(whole ? "asked.less" : "asked.more")}
+        </button>
+      )}
+      {searched && (
+        <p dir={lang === "ar" ? "rtl" : "ltr"} className="mt-1.5 text-[13px] text-muted">{t("asked.searched", { who: nameOf(searched) })}</p>
+      )}
     </div>
   );
 }
@@ -2873,13 +3376,14 @@ function Loading({ stage, moments }: { stage: number; moments?: string }) {
 /* The answer as it streams in, with a blinking caret, and the evidences appearing beneath it as
    the answer references them. AnswerView takes over (with the cost line) once the stream finishes. */
 function StreamingAnswer({ text, question, onCite, moments, fold }: { text: string; question?: string; onCite: (n: number, e?: React.MouseEvent) => void; moments?: Source[]; fold: Fold }) {
+  const placed = useMemo(() => moments && placeQuotes(text, moments), [text, moments]);
   // The evidences are intentionally not shown here — they stream in after the answer and appear once
   // it's done, so the text stays smooth while it writes.
   return (
     <div className="fade-up mt-6">
-      <article dir={answerDir(stripEchoedQuestion(text, question))} className="max-w-[66ch] text-[16px] leading-[1.8] text-ink">
-        {moments
-          ? renderMoments(stripEchoedQuestion(text, question), onCite, moments, fold, true)
+      <article dir={answerDir(stripEchoedQuestion(text, question))} className="max-w-[66ch] text-base leading-[1.8] text-ink">
+        {placed
+          ? renderMoments(stripEchoedQuestion(text, question), onCite, placed, fold, true)
           : renderAnswer(stripEchoedQuestion(text, question), onCite)}
         <span
           className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.18em] animate-pulse bg-accent align-middle"
@@ -2891,7 +3395,7 @@ function StreamingAnswer({ text, question, onCite, moments, fold }: { text: stri
 }
 
 /* The cited evidences. Each streams in as the answer first references it. */
-function SourcesList({ sources, actions }: { sources: Source[]; actions?: React.ReactNode }) {
+function SourcesList({ sources, actions, numbered = true }: { sources: Source[]; actions?: React.ReactNode; numbered?: boolean }) {
   const { t } = useLang();
   if (!sources.length) return null;
   return (
@@ -2903,15 +3407,16 @@ function SourcesList({ sources, actions }: { sources: Source[]; actions?: React.
       </div>
       <div className="space-y-2">
         {sources.map((s) => (
-          <SourceCard key={s.n} s={s} />
+          <SourceCard key={s.n} s={s} numbered={numbered} />
         ))}
       </div>
     </div>
   );
 }
 
-function AnswerView({ result, onCite, style, fold }: { result: Answer; onCite: (n: number, e?: React.MouseEvent) => void; style: AnswerStyle; fold: Fold }) {
+function AnswerView({ result: given, onCite, style, fold, onRetry, onAnother, onFollowUp }: { onRetry: () => void; onAnother: () => void; onFollowUp: () => void; result: Answer; onCite: (n: number, e?: React.MouseEvent) => void; style: AnswerStyle; fold: Fold }) {
   const { t } = useLang();
+  const result = useMemo(() => ({ ...given, sources: placeQuotes(given.answer ?? "", given.sources) }), [given]);
   if (result.empty || !result.answer) {
     return (
       <div className="mt-5 rounded-xl border border-line bg-raised px-4 py-3 text-sm text-muted">
@@ -2922,7 +3427,7 @@ function AnswerView({ result, onCite, style, fold }: { result: Answer; onCite: (
   const cov = result.coverage;
   return (
     <div className="fade-up mt-6">
-      <article dir={answerDir(stripEchoedQuestion(result.answer, result.q))} className="max-w-[66ch] text-[16px] leading-[1.8] text-ink">
+      <article dir={answerDir(stripEchoedQuestion(result.answer, result.q))} className="max-w-[66ch] text-base leading-[1.8] text-ink">
         {style === "moments"
           ? renderMoments(stripEchoedQuestion(result.answer, result.q), onCite, result.sources, fold)
           : renderAnswer(stripEchoedQuestion(result.answer, result.q), onCite)}
@@ -2930,6 +3435,15 @@ function AnswerView({ result, onCite, style, fold }: { result: Answer; onCite: (
 
       {style === "moments" && (
         <p dir="auto" className="mt-7 text-[13px] leading-relaxed text-muted">{t("moments.disclaimer")}</p>
+      )}
+
+      {result.partial && (
+        <div role="alert" className="mt-6 flex flex-wrap items-center gap-3 rounded-xl border border-danger/25 bg-danger/[0.06] px-4 py-3 text-sm text-danger">
+          <span dir="auto" className="min-w-0 flex-1 basis-60">{t("answer.partial")}</span>
+          <button type="button" onClick={onRetry} className="shrink-0 rounded-lg border border-danger/30 px-3 py-1.5 text-[13px] transition hover:bg-danger/10">
+            {t("answer.again")}
+          </button>
+        </div>
       )}
 
       {/* provenance + actual cost (clear, echoing the header pill) */}
@@ -2946,13 +3460,13 @@ function AnswerView({ result, onCite, style, fold }: { result: Answer; onCite: (
             </span>
           )
         )}
-        <span dir="auto">
+        {!result.partial && <span dir="auto">
           {t("answer.coverage", { moments: cov.moments.toLocaleString(), videos: cov.videos.toLocaleString() })}
           {result.sources.length
             ? t("answer.cited", { n: result.sources.length, channels: cov.channels, s: cov.channels === 1 ? "" : "s" })
             : ""}
           .
-        </span>
+        </span>}
       </div>
 
       {result.sources.length && style === "moments" ? (
@@ -2961,7 +3475,7 @@ function AnswerView({ result, onCite, style, fold }: { result: Answer; onCite: (
           <summary className="cursor-pointer text-[13px] font-medium text-muted transition hover:text-ink">
             {t("moments.all", { n: result.sources.length })}
           </summary>
-          <SourcesList sources={result.sources} actions={<DownloadAll result={result} />} />
+          <SourcesList sources={result.sources} numbered={false} actions={<DownloadAll result={result} />} />
         </details>
       ) : result.sources.length ? (
         <SourcesList sources={result.sources} actions={<DownloadAll result={result} />} />
@@ -2970,6 +3484,16 @@ function AnswerView({ result, onCite, style, fold }: { result: Answer; onCite: (
           <DownloadAll result={result} />
         </div>
       )}
+
+      <div className="mt-8 flex flex-wrap items-center gap-2.5 border-t border-line pt-5">
+        <button type="button" onClick={onFollowUp} className="rounded-lg border border-accent px-4 py-2 text-sm font-medium text-accent transition hover:bg-accent/10">
+          {t("ask.followUp")}
+        </button>
+        <button type="button" onClick={onAnother} className="rounded-lg border border-line bg-raised px-4 py-2 text-sm font-medium text-ink transition hover:border-line2">
+          {t("ask.anotherButton")}
+        </button>
+        <p dir="auto" className="basis-full text-[13px] leading-relaxed text-muted">{t("ask.alone")}</p>
+      </div>
     </div>
   );
 }
@@ -2997,7 +3521,7 @@ function DownloadAll({ result }: { result: Answer }) {
 
   function downloadCited() {
     const parts = result.sources.map((s) => {
-      const head = [`[${s.n}] ${s.title || ""}`, [s.channel, s.via, s.date, s.timestamp].filter(Boolean).join(" · "), s.url]
+      const head = [`[${s.n}] ${s.title || ""}`, [s.channel, s.via, s.date, s.at?.time ?? s.timestamp].filter(Boolean).join(" · "), s.at?.url ?? s.url]
         .filter(Boolean)
         .join("\n");
       const lines = (s.context ?? []).map((l) => (l.ts ? `[${l.ts}] ${l.text}` : l.text)).join("\n");
@@ -3091,8 +3615,11 @@ function buildTranscriptFile(s: Source, lines: Line[]) {
 /* A cited source. The title + timestamp (and the arrow icon) link out to the moment on YouTube;
    clicking the 3-line transcript peek opens the surrounding transcript in a scrollable panel with
    the cited line centred (cited line in full contrast, neighbours greyed). */
-function SourceCard({ s, anchor }: { s: Source; anchor?: string }) {
+function SourceCard({ s, anchor, numbered = true }: { s: Source; anchor?: string; numbered?: boolean }) {
   const { t } = useLang();
+  const nameOf = useContext(NameContext);
+  const uploaded = useUploaded();
+  const url = s.at?.url ?? s.url;
   const [open, setOpen] = useState(false);
   const [dl, setDl] = useState<"idle" | "loading" | "error">("idle");
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -3125,7 +3652,7 @@ function SourceCard({ s, anchor }: { s: Source; anchor?: string }) {
 
   const citedRef = useRef<HTMLParagraphElement>(null);
   const ctx = s.context ?? [];
-  const ci = s.citedIdx ?? 0;
+  const ci = s.at?.line ?? s.citedIdx ?? 0;
   const prev = ci > 0 ? ctx[ci - 1] : null;
   const cited = ctx[ci];
   const next = ci < ctx.length - 1 ? ctx[ci + 1] : null;
@@ -3146,20 +3673,22 @@ function SourceCard({ s, anchor }: { s: Source; anchor?: string }) {
       className="overflow-hidden rounded-xl border border-line bg-raised transition hover:border-line2"
     >
       <div className="flex items-start gap-3.5 px-4 py-3">
-        <span className="mt-0.5 min-w-6 font-serif text-[15px] font-semibold tabular-nums text-gold">
-          {s.n}
-        </span>
+        {numbered && (
+          <span className="mt-0.5 min-w-6 font-serif text-[15px] font-semibold tabular-nums text-gold">
+            {s.n}
+          </span>
+        )}
         <div className="min-w-0 flex-1">
           {/* only the title + timestamp link out to the video */}
-          <a href={s.url} target="_blank" rel="noopener noreferrer" className="group block">
+          <a href={url} target="_blank" rel="noopener noreferrer" className="group block">
             <span className="line-clamp-2 text-sm text-ink group-hover:underline" dir="auto">
-              {s.title}
+              {titled(s.title, t)}
             </span>
             <span className="mt-1 block text-xs text-faint">
-              <span className="font-medium text-accent group-hover:underline">{s.timestamp}</span>
-              {s.channel ? ` · ${s.channel}` : ""}
-              {s.via ? ` · ${s.via}` : ""}
-              {s.date ? ` · ${s.date}` : ""}
+              <span className="font-medium text-accent group-hover:underline">{s.at?.time ?? s.timestamp}</span>
+              {[s.channel && nameOf(s.channel), s.via && nameOf(s.via), uploaded(s.date)].filter(Boolean).map((x) => (
+                <Fragment key={x}> · <bdi>{x}</bdi></Fragment>
+              ))}
             </span>
           </a>
           {/* the preview opens the transcript (it does not go to the video) */}
@@ -3168,7 +3697,7 @@ function SourceCard({ s, anchor }: { s: Source; anchor?: string }) {
               type="button"
               onClick={() => setOpen((o) => !o)}
               aria-expanded={open}
-              className="group/tr -mx-1 mt-1.5 block w-full rounded-md px-1 py-0.5 text-left transition hover:bg-line/20"
+              className="group/tr -mx-1 mt-1.5 block w-full rounded-md px-1 py-0.5 text-start transition hover:bg-line/20"
             >
               {!open && cited && (
                 <span className="block text-[13px] leading-snug" dir="auto">
@@ -3216,7 +3745,7 @@ function SourceCard({ s, anchor }: { s: Source; anchor?: string }) {
             )}
           </button>
           <a
-            href={s.url}
+            href={url}
             target="_blank"
             rel="noopener noreferrer"
             aria-label={t("source.open")}
@@ -3243,7 +3772,7 @@ function SourceCard({ s, anchor }: { s: Source; anchor?: string }) {
                 i === ci ? "font-medium text-ink" : "text-faint/70"
               }`}
             >
-              {ln.ts && <span className="mr-2 align-middle text-[10px] tabular-nums text-muted/70">{ln.ts}</span>}
+              {ln.ts && <span dir="ltr" className="me-2 align-middle text-[10px] tabular-nums text-muted/70">{ln.ts}</span>}
               {ln.text}
             </p>
           ))}
@@ -3456,6 +3985,11 @@ function renderAnswer(text: string, onCite: (n: number, e?: React.MouseEvent) =>
   return out;
 }
 
+function InShort() {
+  const { t } = useLang();
+  return <p className="-mb-2 mt-7 text-[0.8rem] font-semibold text-muted">{t("moments.inShort")}</p>;
+}
+
 type Fold = { open: boolean; toggle: () => void };
 
 // A "moments" answer. On a practical question the writer puts the scholars who answer it most directly
@@ -3466,12 +4000,23 @@ function renderMoments(text: string, onCite: (n: number, e?: React.MouseEvent) =
   const top = (lead || writing) && <LeadCard lead={lead} sources={sources} />;
   const [first, rest, closing] = splitScholars(lead ? lead.rest : text);
   const names = scholarNames(rest);
-  if (!names.length) return <>{top}{renderAnswer(first, onCite, sources)}</>;
-  return (
+  // what stands before the first scholar's section sums up the whole answer: say so, or under his card it
+  // reads as if he said it
+  const at = first.search(/^\s*#{1,4}\s/m);
+  const summary = at < 0 ? first : first.slice(0, at);
+  const opening = (
     <>
       {top}
-      {renderAnswer(first, onCite, sources)}
-      <MoreScholars total={scholarNames(first).length + names.length} names={names} open={fold.open} onToggle={fold.toggle}>
+      {top && at !== 0 && summary.trim() && <InShort />}
+      {renderAnswer(summary, onCite, sources)}
+      {at >= 0 && renderAnswer(first.slice(at), onCite, sources)}
+    </>
+  );
+  if (!names.length) return opening;
+  return (
+    <>
+      {opening}
+      <MoreScholars total={scholarNames(splitScholars(text)[0]).length + names.length} names={names} open={fold.open} onToggle={fold.toggle}>
         {renderAnswer(rest, onCite, sources)}
       </MoreScholars>
       {closing && renderAnswer(closing, onCite, sources)}
@@ -3490,16 +4035,24 @@ function inline(text: string, key: string, onCite: (n: number, e?: React.MouseEv
     if (cite) {
       const nums = cite[1].split(",").map((x) => parseInt(x.trim(), 10));
       if (moments) {
-        nodes.push(<TimeLinks key={`${key}-c${pi}`} nums={nums} said={parts[pi - 1] ?? ""} sources={moments} />);
+        // the punctuation after a time stays on its line
+        const stop = parts[pi + 1]?.match(/^[.,;:!?،؛؟]+/)?.[0] ?? "";
+        if (stop) parts[pi + 1] = parts[pi + 1].slice(stop.length);
+        nodes.push(
+          <span key={`${key}-c${pi}`} className={nums.length === 1 ? "whitespace-nowrap" : undefined}>
+            <TimeLinks nums={nums} said={parts[pi - 1] ?? ""} sources={moments} />
+            {stop}
+          </span>
+        );
         return;
       }
       nodes.push(
         <span key={`${key}-c${pi}`} dir="ltr" className="cites">
           {nums.map((n, j) => (
             <span key={j}>
-              <sup className="cite" onClick={(e) => onCite(n, e)} title={`Jump to source ${n}`}>
+              <button type="button" className="cite" onClick={(e) => onCite(n, e)} title={`Jump to source ${n}`}>
                 {n}
-              </sup>
+              </button>
               {j < nums.length - 1 ? <span className="cite-sep" /> : ""}
             </span>
           ))}
@@ -3538,7 +4091,8 @@ function italics(text: string, key: string) {
           {m[1]}
         </em>
       ) : (
-        <span key={`${key}-i${i}`}>{seg}</span>
+        // an Arabic quote inside an English sentence keeps its quote marks at its own two ends
+        seg.split(/([“«]\s*[\u0600-\u06FF][^”»]*[”»])/).map((x, j) => (j % 2 ? <bdi key={`${key}-i${i}-${j}`} dir="rtl">{x}</bdi> : <span key={`${key}-i${i}-${j}`}>{x}</span>))
       );
     });
 }

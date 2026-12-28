@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { signInWithGoogle, signUpEmail, signInEmail, continueAsGuest } from "../lib/auth";
+import { signInWithGoogle, signUpEmail, signInEmail, continueAsGuest, resetPassword } from "../lib/auth";
 import { useLang, LangToggle } from "../lib/i18n";
 
 // map Firebase's error codes to a dictionary key ("" = silent, e.g. the user closed the popup)
@@ -18,30 +18,20 @@ function errKey(e: unknown): string {
   return "signin.err.generic";
 }
 
-// the guest limit prompt sets this so we open straight into the right mode
-function initialMode(): "in" | "up" {
-  try {
-    const m = localStorage.getItem("authMode");
-    localStorage.removeItem("authMode");
-    if (m === "up") return "up";
-  } catch {
-    /* ignore */
-  }
-  return "in";
-}
-
+// A guest making an account sees this over their session: `start` says which form, `onBack` returns to it.
 // `title`/`tagline` replace the usual welcome (the Claude-connector sign-in uses its own); `noGuest`
 // hides "Continue as guest" where a guest session can't be used.
-export default function SignIn({ title, tagline, noGuest = false }: { title?: string; tagline?: string; noGuest?: boolean } = {}) {
+export default function SignIn({ title, tagline, noGuest = false, start = "in", onBack }: { title?: string; tagline?: string; noGuest?: boolean; start?: "in" | "up"; onBack?: () => void } = {}) {
   const { t } = useLang();
   const friendly = (e: unknown) => {
     const k = errKey(e);
     return k ? t(k) : "";
   };
-  const [mode, setMode] = useState<"in" | "up">(initialMode);
+  const [mode, setMode] = useState<"in" | "up">(start);
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
+  const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
 
   async function withGoogle() {
@@ -68,6 +58,26 @@ export default function SignIn({ title, tagline, noGuest = false }: { title?: st
     }
   }
 
+  async function forgot() {
+    setErr("");
+    setNote("");
+    if (!email.trim()) {
+      setErr(t("signin.resetFirst"));
+      return;
+    }
+    setBusy(true);
+    try {
+      await resetPassword(email.trim());
+      setNote(t("signin.resetSent"));
+    } catch (e) {
+      // whether an address has an account is nobody else's business
+      if (((e as { code?: string })?.code || "").includes("user-not-found")) setNote(t("signin.resetSent"));
+      else setErr(friendly(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function submit(e: React.FormEvent) {
     e.preventDefault();
     setErr("");
@@ -82,21 +92,27 @@ export default function SignIn({ title, tagline, noGuest = false }: { title?: st
     }
   }
 
+  // 16px keeps iOS Safari from zooming in when a field is focused
   const field =
-    "w-full rounded-lg border border-line bg-raised px-3.5 py-2.5 text-sm text-ink placeholder:text-faint focus:border-accent focus:outline-none";
+    "w-full rounded-lg border border-line bg-raised px-3.5 py-2 text-base text-ink placeholder:text-faint focus:border-accent focus:outline-none";
 
   return (
     <main className="relative mx-auto flex min-h-[100dvh] w-full max-w-sm flex-col justify-center px-5 pb-16">
-      <div className="absolute end-0 top-5">
+      <div className="absolute end-5 top-5">
         <LangToggle />
       </div>
+      {onBack && (
+        <button type="button" onClick={onBack} className="absolute start-5 top-5 py-1.5 text-[13px] text-muted transition hover:text-ink">
+          {t("signin.back")}
+        </button>
+      )}
       <div className="fade-up">
         <span className="logo-mark" role="img" aria-label="La Tafti" />
         <h1 dir="auto" className="mt-6 font-serif text-[1.7rem] font-medium leading-tight text-ink">
           {title ?? (mode === "up" ? t("signin.createTitle") : t("signin.welcome"))}
         </h1>
         <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">
-          {tagline ?? t("signin.tagline")}
+          {tagline ?? t(onBack ? "signin.keep" : "signin.tagline")}
         </p>
 
         <button
@@ -119,9 +135,10 @@ export default function SignIn({ title, tagline, noGuest = false }: { title?: st
         </div>
 
         <form onSubmit={submit} className="space-y-2.5">
-          <input type="email" required autoComplete="email" dir="auto" placeholder={t("signin.email")} value={email} onChange={(e) => setEmail(e.target.value)} className={field} />
-          <input type="password" required autoComplete={mode === "up" ? "new-password" : "current-password"} dir="auto" placeholder={t("signin.password")} value={pw} onChange={(e) => setPw(e.target.value)} className={field} />
-          {err && <p className="text-[13px] text-danger">{err}</p>}
+          <input type="email" required autoComplete="email" dir="auto" placeholder={t("signin.email")} aria-label={t("signin.email")} value={email} onChange={(e) => setEmail(e.target.value)} className={field} />
+          <input type="password" required autoComplete={mode === "up" ? "new-password" : "current-password"} dir="auto" placeholder={t("signin.password")} aria-label={t("signin.password")} value={pw} onChange={(e) => setPw(e.target.value)} className={field} />
+          {err && <p role="alert" dir="auto" className="text-[13px] text-danger">{err}</p>}
+          {note && <p role="status" dir="auto" className="text-[13px] text-accent">{note}</p>}
           <button
             type="submit"
             disabled={busy}
@@ -130,8 +147,13 @@ export default function SignIn({ title, tagline, noGuest = false }: { title?: st
             {busy ? "…" : mode === "up" ? t("signin.create") : t("signin.signIn")}
           </button>
         </form>
+        {mode === "in" && (
+          <button type="button" onClick={forgot} disabled={busy} className="mt-2 py-1 text-[13px] text-muted transition hover:text-ink hover:underline">
+            {t("signin.forgot")}
+          </button>
+        )}
 
-        {!noGuest && (
+        {!noGuest && !onBack && (
           <>
             <button
               type="button"

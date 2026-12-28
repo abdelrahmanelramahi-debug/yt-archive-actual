@@ -236,15 +236,17 @@ function fromFs(v: FsValue): unknown {
 const fromFields = (f?: Record<string, FsValue>) =>
   Object.fromEntries(Object.entries(f || {}).map(([k, x]) => [k, fromFs(x)])) as Record<string, unknown>;
 
-// Save one answered question to the account's history (as the website does after an answer).
-export async function saveHistory(uid: string, item: Record<string, unknown>): Promise<void> {
+// Save one answered question to the account's history (as the website does after an answer). With an `id`
+// it is saved once: a whole answer already there stays, one that was cut short is replaced.
+export async function saveHistory(uid: string, item: Record<string, unknown>, id?: string): Promise<void> {
   const token = await accessToken();
   const fields = (toFs({ ...item, createdAt: new Date() }).mapValue as { fields: Record<string, FsValue> }).fields;
-  const r = await fetch(`${DOC}/${uid}/chats`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ fields }),
-  });
+  const init = { headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, body: JSON.stringify({ fields }) };
+  let r = await fetch(`${DOC}/${uid}/chats${id ? `?documentId=${id}` : ""}`, { method: "POST", ...init });
+  if (r.status === 409 && id) {
+    if (!(await getHistory(uid, id))?.partial) return;
+    r = await fetch(`${DOC}/${uid}/chats/${id}`, { method: "PATCH", ...init });
+  }
   if (!r.ok) throw new Error(`history save failed: ${r.status}`);
 }
 
@@ -312,7 +314,9 @@ export async function verifyIdToken(
     });
     const uid = (payload.sub as string) || "";
     const email = ((payload.email as string) || "").toLowerCase();
-    const anon = (payload.firebase as { sign_in_provider?: string } | undefined)?.sign_in_provider === "anonymous";
+    // a guest who has since made an account keeps the session that began as a guest's, now with an identity
+    const fb = payload.firebase as { sign_in_provider?: string; identities?: Record<string, unknown> } | undefined;
+    const anon = fb?.sign_in_provider === "anonymous" && !Object.keys(fb.identities ?? {}).length;
     const admin = !anon && (payload.admin === true || (email !== "" && ADMIN_EMAILS.includes(email)));
     return uid ? { uid, email, admin, anon } : null;
   } catch {

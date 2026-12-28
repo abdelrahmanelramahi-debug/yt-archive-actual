@@ -1,5 +1,6 @@
-import { NextRequest, NextResponse } from "next/server";
+import { after, NextRequest, NextResponse } from "next/server";
 import { verifyIdToken, consumeDaily, consumeChat, refundUse } from "../../../../lib/firebase-admin";
+import { keep, watch } from "../../../../lib/keep-answer";
 import { withoutCost } from "../../../../lib/no-cost";
 import { allowedChannels, channelNameOverrides } from "../../../../lib/channels";
 import { trialStyle } from "../../../../lib/trial-style";
@@ -32,6 +33,7 @@ export async function POST(req: NextRequest) {
     speakers?: string[];
     mode?: string;
     style?: string;
+    searched?: string | null; // whose talks, in words, for the saved answer
     cand_max?: number;
     answer_max?: number;
     chat?: boolean;
@@ -76,6 +78,7 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json(
         {
+          limit: res.cap,
           error: chat
             ? `You've used your ${res.cap} chat messages for today. They reset at midnight (UTC) — Research still works.`
             : `You've used your ${res.cap} free answers for today. They reset at midnight (UTC).`,
@@ -132,8 +135,18 @@ export async function POST(req: NextRequest) {
       const data = await r.json().catch(() => ({ error: "The brain returned an unexpected response." }));
       return NextResponse.json(data, { status: r.status || 502 });
     }
-    // pass the SSE body through unbuffered (what it cost is for admins only)
-    return new Response(auth.admin ? r.body : withoutCost(r.body), {
+    // pass the SSE body through unbuffered (what it cost is for admins only); an answer that fails isn't
+    // counted, and one whose page closed is still saved
+    const { stream, seen } = watch(r.body);
+    after(async () => {
+      if (chat) {
+        if (seen.end === "error") await refundUse(uid, "chat");
+        return;
+      }
+      const searched = typeof body.searched === "string" ? body.searched.slice(0, 300) : null;
+      await keep(uid, seen, { q: question, style, searched, admin: auth.admin });
+    });
+    return new Response(auth.admin ? stream : withoutCost(stream), {
       status: 200,
       headers: {
         "Content-Type": "text/event-stream; charset=utf-8",
