@@ -23,7 +23,7 @@ import time
 import urllib.request
 import warnings
 from urllib.parse import quote, unquote
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
@@ -44,6 +44,7 @@ OUTPUT = ROOT / "output"
 ALL = OUTPUT / "ALL"
 ANSWERS = OUTPUT / "answers"
 SETTINGS_PATH = ROOT / "settings.json"
+SPEAKERS_PATH = ROOT / "speakers.json"  # who speaks where: see "speakers" below
 SPEND_PATH = OUTPUT / "spend.json"
 TOPIC_MAP_PATH = OUTPUT / "topic_map.json"
 
@@ -3289,7 +3290,7 @@ def kw_index_channel(ch, status_fn=None):
 
 _KW_SELECT = ("SELECT info.chunk_id, info.video_id, info.title, info.date, info.ts, info.url, "
               "info.channel, info.type, info.text FROM fts JOIN info ON info.rowid = fts.rowid "
-              "WHERE fts MATCH ? ORDER BY bm25(fts) LIMIT ?")
+              "WHERE fts MATCH ?{only} ORDER BY bm25(fts) LIMIT ?")
 KW_RARE_MAX = 40  # a search term found in at most this many moments of a channel counts as rare there
 KW_RARE_PER = 8   # moments holding a rare term, taken from each channel ahead of the broad search
 
@@ -3309,13 +3310,22 @@ def _kw_rows(rows):
              "channel": r[6], "type": r[7], "text": r[8]} for r in rows]
 
 
-def kw_search(ch, terms, limit=40):
+def _kw_only(con, keep):
+    """SQL that limits a keyword search to the moments `keep` marks (row number -> 0/1, see
+    _speaker_rows), or '' for the whole channel."""
+    if keep is None:
+        return ""
+    con.create_function("picked", 1, lambda rid: keep[rid] if rid < len(keep) else 0)
+    return " AND picked(fts.rowid)"
+
+
+def kw_search(ch, terms, limit=40, keep=None):
     parts = _fts_phrases(terms)
     if not parts or not (cpaths(ch)["search"] / "keyword.db").exists():
         return []
     con = kw_db(ch)
     try:
-        rows = con.execute(_KW_SELECT, (" OR ".join(parts), limit)).fetchall()
+        rows = con.execute(_KW_SELECT.format(only=_kw_only(con, keep)), (" OR ".join(parts), limit)).fetchall()
     except Exception:
         rows = []
     con.close()
@@ -3331,7 +3341,7 @@ def _kw_video_rows(con, video_id, cols):
     return rows or con.execute(f"SELECT {cols} FROM info WHERE video_id=? ORDER BY chunk_id", (video_id,)).fetchall()
 
 
-def kw_rare_search(ch, terms, limit=KW_RARE_PER):
+def kw_rare_search(ch, terms, limit=KW_RARE_PER, keep=None):
     """The search terms that are rare in this channel (a technical word like سبلان), each with how many
     moments hold it here and its best moments: [(phrase, count, hits)]. In the broad search such a
     moment can rank below dozens that merely repeat the common words and fall past the cut, so
@@ -3343,13 +3353,14 @@ def kw_rare_search(ch, terms, limit=KW_RARE_PER):
         return []
     out = []
     con = kw_db(ch)
+    only = _kw_only(con, keep)
     try:
         for ph in parts:
             try:  # counting stops at KW_RARE_MAX + 1, so a common term costs no more than a rare one
-                n = con.execute("SELECT count(*) FROM (SELECT rowid FROM fts WHERE fts MATCH ? LIMIT ?)",
+                n = con.execute(f"SELECT count(*) FROM (SELECT rowid FROM fts WHERE fts MATCH ?{only} LIMIT ?)",
                                 (ph, KW_RARE_MAX + 1)).fetchone()[0]
                 if 0 < n <= KW_RARE_MAX:
-                    out.append((ph, n, _kw_rows(con.execute(_KW_SELECT, (ph, limit)).fetchall())))
+                    out.append((ph, n, _kw_rows(con.execute(_KW_SELECT.format(only=only), (ph, limit)).fetchall())))
             except Exception:
                 continue
     finally:
@@ -4748,6 +4759,81 @@ def _deep_answer(anth, settings, q, candidates, lang, names, style=None, answer_
     return answer, cost + u, relevant
 
 
+# ---------- speakers: choosing a sheikh rather than a channel ----------
+# speakers.json lists the people in the archive. A person's own `channels` are theirs entirely. On a
+# `shared_channels` channel (Kunuz al-Ilm, Fatawa Islamiyya...) each video goes to whoever its title
+# names, matched against the person's `names`; a joint session goes to each of them. Whatever is left
+# (an unlisted name, a channel nobody claims) goes by the channel itself, so nothing drops out of the
+# search. It is worked out from the titles when the search loads: new videos sort themselves, and
+# adding a person is one line in speakers.json, with no re-indexing or publish.
+
+def _name_key(text):
+    """A name or title squeezed for matching: Arabic letter forms, spaces, punctuation and "bn" ignored."""
+    words = re.findall(r"[^\W_]+", _AR_DIAC.sub("", text or "").translate(_AR_TR).lower())
+    return "".join(w for w in words if w not in ("بن", "ابن"))
+
+
+def assign_speakers(scope, catalog):
+    """Who speaks in each video: (speakers, by_video, the shared channels' slugs). speakers = {id: {id, en, ar, channels, person}},
+    where a channel nobody claims is its own entry (person False, id = its slug); by_video =
+    {(slug, video id): (speaker id, ...)}."""
+    cfg = read_obj(SPEAKERS_PATH)
+    people = {p["id"]: {"id": p["id"], "en": p["en"], "ar": p["ar"], "channels": p.get("channels") or [], "person": True}
+              for p in cfg.get("speakers") or []}
+    owner = {slug: pid for pid, p in people.items() for slug in p["channels"]}
+    keys = [(p["id"], [_name_key(n) for n in p.get("names") or []]) for p in cfg.get("speakers") or []]
+    shared = set(cfg.get("shared_channels") or [])
+    speakers = dict(people)
+    for ch in scope:
+        if ch["slug"] not in owner:
+            speakers[ch["slug"]] = {"id": ch["slug"], "en": full_name(ch), "ar": full_name(ch),
+                                    "channels": [ch["slug"]], "person": False}
+    by_video = {}
+    for _, title, slug, _, _, vid in catalog:
+        who = ()
+        if slug in shared:
+            t = _name_key(title)
+            who = tuple(pid for pid, names in keys if any(n in t for n in names))
+        by_video[(slug, vid)] = who or (owner.get(slug, slug),)
+    return speakers, by_video, shared
+
+
+def _speaker_videos(ctx, speakers):
+    """What the chosen speakers cover: {slug: None for the whole channel, or the set of their videos in it}."""
+    chosen, mine, rest = set(speakers), {}, set()
+    for (slug, vid), who in ctx["by_video"].items():
+        if chosen.isdisjoint(who):
+            rest.add(slug)
+        else:
+            mine.setdefault(slug, set()).add(vid)
+    return {slug: (vids if slug in rest else None) for slug, vids in mine.items()}
+
+
+def _speaker_rows(ctx, slug, vids):
+    """The keyword-index rows of these videos, as a row number -> 0/1 lookup for kw_search."""
+    import numpy as np
+    row_vid, vid_no = ctx["kw_rows"][slug]
+    ok = np.zeros(len(vid_no) + 1, dtype=np.uint8)
+    ok[[vid_no[v] for v in vids if v in vid_no]] = 1
+    return ok[row_vid].tobytes()
+
+
+def _speaker_label(ctx, slug, vid, channel_names, ar):
+    """(who speaks in a video, the channel it is on when that isn't their own, else None), in Arabic or
+    English. An admin's name for a channel is also the name of the person whose main channel it is."""
+    def pick(slug_, en, ar_):
+        o = (channel_names or {}).get(slug_) or {}
+        return (o.get("ar") if ar else o.get("en")) or o.get("en") or o.get("ar") or (ar_ if ar else en)
+
+    who = [ctx["speakers"][i] for i in ctx["by_video"].get((slug, vid)) or () if i in ctx["speakers"]]
+    ch = next((c for c in ctx["scope"] if c["slug"] == slug), None)
+    channel = pick(slug, full_name(ch), full_name(ch)) if ch else slug
+    if not who:
+        return channel, None
+    names = [pick(p["channels"][0] if p["channels"] else None, p["en"], p["ar"]) for p in who]
+    return (" و" if ar else " & ").join(names), (None if any(slug in p["channels"] for p in who) else channel)
+
+
 def searchable_channels(settings):
     """Channels with a usable search index for the current search model; warns about any indexed with
     a different model. Cheap readiness check (no heavy loading). Shared by the CLI and the web server."""
@@ -4831,6 +4917,8 @@ def load_search(settings, scope):
             seen_v.add(c["video_id"])
             catalog.append((norm_text(c["title"]), c["title"], c["_slug"], c["channel"], c.get("date") or "", c["video_id"]))
     embedder = get_embedder(model_name) if mat is not None else None
+    per_vid_n = Counter((c["_slug"], c["video_id"]) for c in chunks)  # (slug, video) -> its moments
+    kw_rows = {}  # slug -> (each keyword row's video number, {video id: number}), to search one speaker's videos
     kw_count, kw_videos = 0, 0
     for ch in kw_scope:
         try:
@@ -4838,8 +4926,16 @@ def load_search(settings, scope):
             n = con.execute("SELECT count(*) FROM info").fetchone()[0]
             v = con.execute("SELECT count(DISTINCT video_id) FROM info").fetchone()[0]
             name = full_name(ch)
-            for vid, title, date in con.execute("SELECT video_id, MIN(title), MIN(date) FROM info GROUP BY video_id"):
+            vid_no = {}
+            for vid, title, date, vn in con.execute("SELECT video_id, MIN(title), MIN(date), count(*) FROM info GROUP BY video_id"):
                 catalog.append((norm_text(title or ""), title or "", ch["slug"], name, date or "", vid))
+                per_vid_n[(ch["slug"], vid)] = vn
+                vid_no[vid] = len(vid_no)
+            last = con.execute("SELECT max(rowid) FROM info").fetchone()[0] or 0
+            row_vid = np.full(last + 1, len(vid_no), dtype=np.int32)  # a row number with no moment: past the last video
+            for rid, vid in con.execute("SELECT rowid, video_id FROM info"):
+                row_vid[rid] = vid_no[vid]
+            kw_rows[ch["slug"]] = (row_vid, vid_no)
             con.close()
             kw_count += n
             kw_videos += v
@@ -4851,7 +4947,18 @@ def load_search(settings, scope):
     lang = {"auto": "Answer in the same language as the question.",
             "english": "Answer in English.", "arabic": "Answer in Arabic."}.get(
                 settings["answer_language"], "Answer in the same language as the question.")
+    speakers, by_video, shared = assign_speakers(scope, catalog)
+    covers = {}  # speaker id -> {slug: [moments, videos]}, so the website can count just what an account sees
+    for (slug, vid), who in by_video.items():
+        for i in who:
+            t = covers.setdefault(i, {}).setdefault(slug, [0, 0])
+            t[0] += per_vid_n[(slug, vid)]
+            t[1] += 1
     return {"settings": settings, "anth": anth, "scope": scope, "kw_scope": kw_scope,
+            "speakers": speakers, "by_video": by_video, "kw_rows": kw_rows,
+            "speakers_meta": [{"id": i, "en": s["en"], "ar": s["ar"], "person": s["person"],
+                               "main": s["channels"][0] if s["channels"] else None, "covers": covers[i]}
+                              for i, s in speakers.items() if i in covers],
             "chunks": chunks, "mat": mat, "lowered": lowered, "embedder": embedder,
             "by_id": {c["chunk_id"]: c for c in chunks},  # chunk lookup for transcript windows
             "model_name": model_name, "lang": lang,
@@ -4863,7 +4970,8 @@ def load_search(settings, scope):
             "channels_meta": [{"slug": c["slug"], "name": full_name(c),
                                "kind": "keyword" if c.get("search") == "keyword" else "meaning",
                                "moments": counts.get(c["slug"], (0, 0))[0],
-                               "videos": counts.get(c["slug"], (0, 0))[1]}
+                               "videos": counts.get(c["slug"], (0, 0))[1],
+                               "shared": c["slug"] in shared}
                               for c in scope],
             "total_moments": len(chunks) + kw_count,
             "total_videos": len({c["video_id"] for c in chunks}) + kw_videos}
@@ -4922,10 +5030,13 @@ def moment_count(candidates):
     return sum(len(c.get("_merged") or [1]) for c in candidates)
 
 
-def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angles=True, given_terms=None):
+def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angles=True, given_terms=None,
+             speakers=None):
     """Find the candidate moments for a question: decompose it into angles, union the semantic and
     keyword retrieval (keeping each chunk's best score), then diversify (<=per_vid per video, up to
     cand_max). `channels` (a list of slugs) limits the search to those channels; None/empty = all.
+    `speakers` (a list of speaker ids) limits it to those people's videos, on whichever of those
+    channels they appear.
     `angles=False` skips the decomposition (a Claude call) and searches the question as given; a list
     of phrasings instead searches those alongside the question, also with no Claude call.
     `given_terms` (keyword terms the caller already has) likewise replaces the Claude call that finds
@@ -4937,6 +5048,13 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
     mat, chunks, lowered, embedder = ctx["mat"], ctx["chunks"], ctx["lowered"], ctx["embedder"]
     model_name = ctx["model_name"]
     sel = set(channels) if channels else None  # selected channel slugs, or None for all
+    partly = {}  # slug -> the only videos to search there (the chosen speakers' on a shared channel)
+    if speakers:
+        theirs = _speaker_videos(ctx, speakers)
+        sel = {s for s in theirs if not sel or s in sel}
+        if not sel:  # nobody known, or only on channels this request can't use: an empty `sel` would mean all
+            return [], [q]
+        partly = {s: v for s, v in theirs.items() if v is not None and s in sel}
     sel_ids = [cid for s, cid in ctx["slug_to_cid"].items() if s in sel] if sel else None
     kw_scope = [ch for ch in ctx["kw_scope"] if not sel or ch["slug"] in sel]
     # the Arabic keyword terms (a Claude call) don't depend on the meaning search: fetch them meanwhile
@@ -4950,6 +5068,9 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
     if mat is not None:
         wterms = [w for w in re.findall(r"\w{4,}", q.lower()) if w not in STOP]
         row_mask = np.isin(ctx["row_cid"], sel_ids) if sel_ids is not None else None
+        for s in partly.keys() & ctx["slug_to_cid"].keys():
+            for i in np.flatnonzero(ctx["row_cid"] == ctx["slug_to_cid"][s]):
+                row_mask[i] = chunks[i]["video_id"] in partly[s]
         best, best_sim = {}, 0.0
         for sq in queries:
             qv = np.array(list(embedder.query_embed([query_text(model_name, sq)]))[0], dtype=np.float32)
@@ -4975,11 +5096,13 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
         if kw_pool:
             kw_pool.shutdown(wait=False)
         per = max(40, 160 // len(kw_scope))
+        keep = {s: _speaker_rows(ctx, s, v) for s, v in partly.items() if s in ctx["kw_rows"]}
         rare_found, lists = [], []
         # each channel is its own SQLite file: search them side by side (one at a time took up to 30 s
         # on a cold disk); the results keep the channel order, so the interleave below is unchanged
         with ThreadPoolExecutor(max_workers=min(8, len(kw_scope))) as ex:
-            found = list(ex.map(lambda ch: (kw_rare_search(ch, terms), kw_search(ch, terms, per)), kw_scope))
+            found = list(ex.map(lambda ch: (kw_rare_search(ch, terms, keep=keep.get(ch["slug"])),
+                                              kw_search(ch, terms, per, keep.get(ch["slug"]))), kw_scope))
         for ch, (rare, hits) in zip(kw_scope, found):
             nm = full_name(ch)  # current display name, so a rename shows without re-indexing
             for h in hits + [h for _, _, rh in rare for h in rh]:
@@ -5013,7 +5136,11 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
             s = ctx["vid_mat"] @ qv
             vbest = s if vbest is None else np.maximum(vbest, s)
         if sel_ids is not None:
-            vbest = np.where(np.isin(ctx["vid_cid"], sel_ids), vbest, -1e9)
+            vid_ok = np.isin(ctx["vid_cid"], sel_ids)
+            for s in partly.keys() & ctx["slug_to_cid"].keys():
+                for i in np.flatnonzero(ctx["vid_cid"] == ctx["slug_to_cid"][s]):
+                    vid_ok[i] = ctx["vid_ids"][i] in partly[s]
+            vbest = np.where(vid_ok, vbest, -1e9)
         floor = best_sim - ROUTE_MARGIN  # only clips nearly as strong as the best direct hit
         for vi in np.argsort(-vbest)[:ROUTE_VIDEOS]:
             vi = int(vi)
@@ -5053,10 +5180,10 @@ def synthesize(ctx, q, candidates, style=None, answer_max=None):
     """Write the cited answer from the candidate moments (the deep map-reduce). `answer_max` caps the
     written answer's length. Returns {answer, usd, cited, coverage}. Raises on a Claude error
     (callers handle credit/billing)."""
-    answer, usd, relevant = _deep_answer(ctx["anth"], ctx["settings"], q, candidates, ctx["lang"], ctx["names"], style, answer_max)
+    answer, usd, relevant = _deep_answer(ctx["anth"], ctx["settings"], q, candidates, ctx["lang"], _names_in(candidates), style, answer_max)
     cited = sorted({int(n) for grp in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer)
                     for n in re.findall(r"\d+", grp) if 0 < int(n) <= len(candidates)})
-    cov_c = len({candidates[n - 1].get("channel") for n in cited}) or len(ctx["scope"])
+    cov_c = len({candidates[n - 1].get("_slug") for n in cited}) or len(ctx["scope"])
     return {"answer": answer, "usd": usd, "cited": cited,
             "relevant": relevant_refs(candidates, relevant if relevant is not None else cited),
             "coverage": {"moments": moment_count(candidates),
@@ -5064,17 +5191,23 @@ def synthesize(ctx, q, candidates, style=None, answer_max=None):
 
 
 def _apply_channel_names(ctx, q, candidates, channel_names):
-    """Return the candidates with their display 'channel' replaced by an admin name override, in the
-    question's language. channel_names is {slug: {"en":.., "ar":..}} sent by the web (from Firestore);
-    the terminal-set names stay the fallback. Candidates are COPIED so the shared in-memory chunks are
-    never mutated (the override is per-request). Applying it here lets the override flow through the
-    excerpt headers, the findings, the verbatim grouping and the source cards with no further plumbing."""
-    if not channel_names:
-        return candidates
-    override = _channel_name_map(ctx, channel_names, bool(re.search(r"[؀-ۿ]", q)))  # the question's language
-    if not override:
-        return candidates
-    return [{**c, "channel": override.get(c.get("channel"), c.get("channel"))} for c in candidates]
+    """Return the candidates with their display 'channel' set to who is speaking, in the question's
+    language, so the answer credits the sheikh rather than the channel that posted him; `via` then holds
+    the channel's name when it isn't his own. channel_names is {slug: {"en":.., "ar":..}}, the admin's
+    names sent by the web (from Firestore); speakers.json and the terminal-set names are the fallback.
+    Candidates are COPIED so the shared in-memory chunks are never mutated. Applying it here lets the name
+    flow through the excerpt headers, the findings, the verbatim grouping and the source cards."""
+    ar = bool(re.search(r"[؀-ۿ]", q))  # the question's language
+    out = []
+    for c in candidates:
+        who, via = _speaker_label(ctx, c.get("_slug"), c.get("video_id"), channel_names, ar)
+        out.append({**c, "channel": who, "via": via})
+    return out
+
+
+def _names_in(candidates):
+    """Everyone the candidates come from, for the writer's prompt."""
+    return ", ".join(dict.fromkeys(c.get("channel") or "" for c in candidates))
 
 
 def _channel_name_map(ctx, channel_names, ar):
@@ -5091,9 +5224,9 @@ def _channel_name_map(ctx, channel_names, ar):
 
 
 def answer_question(ctx, q, channels=None, mode=None, style=None, channel_names=None,
-                    cand_max=None, answer_max=None):
+                    cand_max=None, answer_max=None, speakers=None):
     """Retrieve + synthesize in one call: the whole deluxe answer as plain data (empty=True if nothing
-    matched). `channels` (slugs) limits the search; `mode` (quick/standard/deep) sets the depth;
+    matched). `channels` (slugs) and `speakers` (ids) limit the search; `mode` (quick/standard/deep) sets the depth;
     `style` (topical/verbatim) sets how the answer is written; `channel_names` (slug -> {en, ar}) is the
     admin name override. `cand_max`/`answer_max` override the mode's moment and answer-length budgets
     (the admin 'custom' depth), clamped. No printing or file I/O - callers format and persist it."""
@@ -5101,7 +5234,7 @@ def answer_question(ctx, q, channels=None, mode=None, style=None, channel_names=
     cmax = max(1, min(int(cand_max), CUSTOM_MOMENTS_MAX)) if cand_max else m["cand_max"]
     amax = max(1000, min(int(answer_max), CUSTOM_ANSWER_MAX)) if answer_max else m.get("answer_max")
     candidates, queries = retrieve(ctx, q, channels=channels, cand_max=cmax,
-                                   per_vid=m["per_video"], route=m.get("route", False))
+                                   per_vid=m["per_video"], route=m.get("route", False), speakers=speakers)
     if not candidates:
         return {"q": q, "empty": True, "answer": None, "candidates": [], "cited": [], "queries": queries,
                 "coverage": {"moments": 0, "videos": 0, "channels": 0}, "usd": 0.0}
@@ -5111,7 +5244,7 @@ def answer_question(ctx, q, channels=None, mode=None, style=None, channel_names=
 
 
 def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel_names=None,
-                           cand_max=None, answer_max=None):
+                           cand_max=None, answer_max=None, speakers=None):
     """Streaming deluxe answer: a generator of (kind, payload) events for the website's live answer.
     Yields ('status', stage) as it searches then reads, many ('delta', text) as the answer writes,
     then one ('done', {...}) with the final answer, candidates and cited numbers - or ('empty', None)
@@ -5124,7 +5257,7 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
     amax = max(1000, min(int(answer_max), CUSTOM_ANSWER_MAX)) if answer_max else m.get("answer_max")
     yield ("status", "searching")
     candidates, _ = retrieve(ctx, q, channels=channels, cand_max=cmax,
-                             per_vid=m["per_video"], route=m.get("route", False))
+                             per_vid=m["per_video"], route=m.get("route", False), speakers=speakers)
     if not candidates:
         yield ("empty", None)
         return
@@ -5132,7 +5265,7 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
     yield ("status", "reading")
     findings, map_cost, relevant = _map_findings(ctx["anth"], ctx["settings"], q, candidates)
     yield ("status", "writing")
-    prompt = _reduce_prompt(q, candidates, findings, style, ctx["names"], ctx["lang"])
+    prompt = _reduce_prompt(q, candidates, findings, style, _names_in(candidates), ctx["lang"])
     answer, reduce_cost, emitted = "", 0.0, set()
     cite_re = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
@@ -5162,7 +5295,7 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
             answer += payload[0]
             reduce_cost += payload[1]
     yield from new_sources(answer)  # sources stream in after the full answer (keeps the text smooth)
-    cov_c = len({candidates[n - 1].get("channel") for n in sorted(emitted)}) or len(ctx["scope"])
+    cov_c = len({candidates[n - 1].get("_slug") for n in sorted(emitted)}) or len(ctx["scope"])
     yield ("done", {"usd": map_cost + reduce_cost,
                     "relevant": relevant_refs(candidates, relevant if relevant is not None else sorted(emitted)),
                     "coverage": {"moments": moment_count(candidates),
@@ -5252,18 +5385,21 @@ def _chat_search_query(anth, model, q, history):
     return search, titles, usd
 
 
-def catalog_search(ctx, phrases, channels=None):
+def catalog_search(ctx, phrases, channels=None, speakers=None):
     """Videos whose TITLES contain any of the phrases (every word of a phrase, after Arabic
     normalisation), grouped into series: same channel + the title without its lesson number.
     Returns [{channel, title, count, numbers, missing, first, last, videos}], biggest first; `videos`
     is each video in lesson order: {n, title, date, url}."""
     allowed = set(channels) if channels else None
+    chosen = set(speakers) if speakers else None
     terms = [t for t in (norm_text(p).split() for p in phrases) if t]
     if not terms:
         return []
     groups = {}
     for nt, title, slug, chan, date, vid in ctx.get("catalog") or []:
         if allowed is not None and slug not in allowed:
+            continue
+        if chosen is not None and chosen.isdisjoint(ctx["by_video"].get((slug, vid)) or ()):
             continue
         words = set(nt.split())
         if not any(all(x in words for x in t) for t in terms):
@@ -5309,7 +5445,7 @@ def _catalog_block(found):
     return "\n".join(lines)
 
 
-def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_names=None):
+def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_names=None, speakers=None):
     """Chat mode, streamed: the same (kind, payload) events as answer_question_stream - 'status',
     'delta's, the cited 'source's, then 'done' - for one message in a conversation. `history` is the
     conversation so far ([{role, content}], oldest first)."""
@@ -5321,7 +5457,8 @@ def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_n
     search_q, title_terms, usd = _chat_search_query(anth, settings["tag_model"], q, hist)
     candidates = []
     if search_q:
-        candidates, _ = retrieve(ctx, search_q, channels=channels, cand_max=cmax, per_vid=per_vid, route=route)
+        candidates, _ = retrieve(ctx, search_q, channels=channels, cand_max=cmax, per_vid=per_vid, route=route,
+                                 speakers=speakers)
         candidates = _apply_channel_names(ctx, q, candidates, channel_names)
     relevant, material = None, ""
     if candidates:
@@ -5336,7 +5473,7 @@ def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_n
             full = "\n\n".join(numbered[n - 1] for n in relevant[:CHAT_FULL_TEXT])
             material = ("Findings from the archive for my newest message (each starts with its channel and ends "
                         "with its excerpt number):\n" + findings + "\n\nThe fullest of those excerpts, word for word:\n\n" + full)
-    found = catalog_search(ctx, title_terms, channels) if title_terms else []
+    found = catalog_search(ctx, title_terms, channels, speakers) if title_terms else []
     if found:  # the page lists these as links under the reply
         yield ("videos", [{"channel": g["channel"], "title": g["title"], "count": g["count"],
                            "videos": g["videos"][:200]} for g in found])
@@ -5370,7 +5507,7 @@ def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_n
     yield ("done", {"usd": usd, "relevant": relevant_refs(candidates, relevant if relevant else sorted(cited)),
                     "coverage": {"moments": moment_count(candidates),
                                  "videos": len({c["video_id"] for c in candidates}),
-                                 "channels": len({candidates[n - 1].get("channel") for n in cited})}})
+                                 "channels": len({candidates[n - 1].get("_slug") for n in cited})}})
 
 
 # ---------------------------------------------------------------- Claude connector (MCP) tools
@@ -5459,7 +5596,7 @@ def _mcp_search(ctx, args, channels, names):
                 "finds nothing, the archive doesn't cover it.", False)
     blocks = []
     for i, c in enumerate(found, 1):
-        head = " | ".join(x for x in (c.get("channel"), f'"{c.get("title")}"', c.get("date") or "",
+        head = " | ".join(x for x in (c.get("channel"), c.get("via") and f"on {c['via']}", f'"{c.get("title")}"', c.get("date") or "",
                                       f'at {c.get("timestamp")}') if x)
         blocks.append(f"[{i}] {head}\n{c.get('url')}\nvideo_id: {c.get('video_id')}\n{(c.get('text') or '').strip()}")
     intro = (f'{len(found)} passages for "{q}", best matches first. Each is what was said at that moment of '
@@ -5623,7 +5760,7 @@ def source_json(ctx, chunk, n):
     `video_id` + `slug` let the site fetch the video's full transcript on demand (download button)."""
     lines, ci = transcript_context(ctx, chunk)
     out = {"n": n, "timestamp": chunk["timestamp"], "title": chunk["title"],
-           "channel": chunk.get("channel"), "date": chunk.get("date"), "url": chunk["url"],
+           "channel": chunk.get("channel"), "via": chunk.get("via"), "date": chunk.get("date"), "url": chunk["url"],
            "video_id": chunk.get("video_id"), "slug": chunk.get("_slug"),
            "context": lines, "citedIdx": ci}
     try:
@@ -5748,6 +5885,11 @@ def moments_json(ctx, refs, allowed=None):
     if allowed is not None:
         refs = [r for r in refs if r.get("s") in allowed]
     by_slug = {c["slug"]: c for c in ctx["scope"]}
+
+    def said_by(slug, vid):
+        who, via = _speaker_label(ctx, slug, vid, None, False)
+        return f"{who} (on {via})" if via else who
+
     kw_rows = {}
     want = {}
     for r in refs:
@@ -5760,10 +5902,10 @@ def moments_json(ctx, refs, allowed=None):
             con = kw_db(ch)
             for i in range(0, len(cids), 500):
                 part = cids[i:i + 500]
-                q = ("SELECT chunk_id, title, date, ts, url, text FROM info "
+                q = ("SELECT chunk_id, title, date, ts, url, text, video_id FROM info "
                      f"WHERE chunk_id IN ({','.join('?' * len(part))})")
                 for row in con.execute(q, part).fetchall():
-                    kw_rows[row[0]] = {"title": row[1], "channel": full_name(ch), "date": row[2],
+                    kw_rows[row[0]] = {"title": row[1], "channel": said_by(slug, row[6]), "date": row[2],
                                        "timestamp": row[3], "url": row[4], "text": row[5]}
         except Exception:
             pass
@@ -5777,7 +5919,7 @@ def moments_json(ctx, refs, allowed=None):
         if m is None:
             c = ctx.get("by_id", {}).get(cid)
             if c is not None and c.get("_slug") == r.get("s"):
-                m = {"title": c.get("title"), "channel": c.get("channel"), "date": c.get("date"),
+                m = {"title": c.get("title"), "channel": said_by(c["_slug"], c["video_id"]), "date": c.get("date"),
                      "timestamp": c.get("timestamp"), "url": c.get("url"), "text": c.get("text", "")}
         if m is not None:
             out.append(m)

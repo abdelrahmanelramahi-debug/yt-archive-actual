@@ -21,7 +21,7 @@ export async function POST(req: NextRequest) {
   if (!auth) return NextResponse.json({ error: "Please sign in to ask." }, { status: 401 });
   const uid = auth.uid;
 
-  let body: { question?: string; channels?: string[]; mode?: string; style?: string; cand_max?: number; answer_max?: number } = {};
+  let body: { question?: string; channels?: string[]; speakers?: string[]; mode?: string; style?: string; cand_max?: number; answer_max?: number } = {};
   try {
     body = await req.json();
   } catch {
@@ -32,6 +32,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Please type a question." }, { status: 400 });
   }
   const channels = Array.isArray(body?.channels) ? body.channels : undefined;
+  const speakers = Array.isArray(body?.speakers) ? body.speakers : undefined; // searched within the channels below
   const mode = typeof body?.mode === "string" ? body.mode : undefined;
   const style = typeof body?.style === "string" ? body.style : undefined;
   // "custom" depth (admin only); the brain clamps. Ignored for non-admins.
@@ -87,6 +88,7 @@ export async function POST(req: NextRequest) {
       body: JSON.stringify({
         question,
         channels: effectiveChannels,
+        speakers,
         mode,
         style,
         channel_names: Object.keys(names).length ? names : undefined,
