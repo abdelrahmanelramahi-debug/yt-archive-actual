@@ -22,6 +22,8 @@ const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 // these instructions, so search_lectures' own description carries the heart of them.
 const INSTRUCTIONS = `La Tafti (لا تفتي, "don't issue fatwas") is a searchable archive of Islamic scholars' lectures, lessons and Q&A sessions, transcribed from tens of thousands of videos in Arabic and English. Use it whenever the user asks what the scholars say about a ruling, a topic, a hadith or a book. Every ruling comes from the archive, never from your own knowledge.
 
+What it is for: getting an obscure question answered by a scholar the user trusts, in his own words, one click from the minute he said it. The answer is often in a video about something else: a question about blood on a bandage, answered 23 minutes into a lesson on Hajj because a student asked. So judge a passage by what is said in it, never by the video's title, and when that is where the answer was, name the lesson.
+
 Finding the answer yourself (most questions; doesn't use the account's daily answers):
 1. Two or three search_lectures calls: the user's exact situation, the same in other words, and the general rule behind it. Give each 5 to 8 short arabic_terms (the fiqh term, the wording of a hadith on it, the plain words a caller would use): many channels match only exact Arabic words, and long phrases rarely match.
 2. read_transcript around every passage that could bear on the answer. A passage is about a minute and can stop before the ruling, miss its condition, or be a caller's words or a view the scholar goes on to reject.
@@ -29,7 +31,7 @@ Finding the answer yourself (most questions; doesn't use the account's daily ans
 
 Writing it, unless the user wants another layout:
 - First, one to three sentences with the verdict and who says so, naming any scholar who differs.
-- Then a section per scholar, most direct answer first: his position in one sentence; his exact words, copied from one passage in their original language, with a translation if needed and the link to that moment; then any condition or evidence he gives, each with its link.
+- Then a section per scholar, most direct answer first: his position in one sentence; his exact words, copied from one passage in their original language, with a translation if needed and the link to the moment he says them, not the start of the discussion; then any condition or evidence he gives, each with its link.
 - Practical questions: keep it short, three or four scholars in full, then the others you read who answer it, one line and link each. Disagreements: every position.
 - Last, only when it matters, one line on what you didn't find. If you applied a scholar's general rule to the case, say he didn't speak about the case itself.
 - Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.
@@ -58,7 +60,7 @@ const TOOLS = [
     name: "search_lectures",
     title: "Search the scholars' lectures",
     description:
-      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the channel, video title, date, a YouTube link that opens at that moment, and a video_id. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
+      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the channel, video title, date, a YouTube link that opens at that moment, and a video_id. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. The answer is often in a video about something else, so go by the words, not the title. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
     inputSchema: {
       type: "object",
       properties: {
@@ -110,7 +112,7 @@ const TOOLS = [
     name: "read_transcript",
     title: "Read a video's transcript",
     description:
-      "Read part of one video's transcript, with timestamps: the context around a passage (start a minute or two before it), or a whole short lesson. Up to 20 minutes per call; call again to carry on.",
+      "Read part of one video's transcript, each line with its time and the t= to put in a link that opens there: the context around a passage (start a minute or two before it), or a whole short lesson. Up to 20 minutes per call; call again to carry on.",
     inputSchema: {
       type: "object",
       properties: {

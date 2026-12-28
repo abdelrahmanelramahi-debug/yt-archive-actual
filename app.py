@@ -5824,10 +5824,11 @@ def _mcp_read(ctx, args, channels, names):
         return f"The transcript ends at about {fmt_ts(rows[-1][0])}.", True
     name = _channel_name_map(ctx, names, bool(re.search(r"[؀-ۿ]", title))).get(chan, chan)
     head = (f'{name} | "{title}"' + (f" | {date}" if date else "") + f"\n{link(vid, window[0][0])}\n"
-            f"Transcript from {fmt_ts(window[0][0])} (the video's transcript runs to about {fmt_ts(rows[-1][0])}):")
+            f"Transcript from {fmt_ts(window[0][0])} (the video's transcript runs to about {fmt_ts(rows[-1][0])}). "
+            f"To link a line, use its t: https://youtu.be/{vid}?t=SECONDS")
     body, size = [], 0
     for sec, r in window:
-        line = f"[{r.get('ts')}] {(r.get('text') or '').strip()}"
+        line = f"[{r.get('ts')} t={int(sec)}] {(r.get('text') or '').strip()}"
         if size + len(line) > MCP_TEXT_MAX and body:
             end = sec
             break
