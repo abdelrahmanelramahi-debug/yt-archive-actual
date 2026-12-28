@@ -32,7 +32,7 @@ Finding the answer yourself (most questions; doesn't use the account's daily ans
 Writing it, unless the user wants another layout:
 - First, one to three sentences with the verdict and who says so, naming any scholar who differs.
 - Then a section per scholar, most direct answer first: his position in one sentence; his exact words, copied from one passage in their original language, with a translation if needed and the link to the moment he says them, not the start of the discussion; then any condition or evidence he gives, each with its link.
-- Practical questions: keep it short, three or four scholars in full, then the others you read who answer it, one line and link each. Disagreements: every position.
+- Practical questions: keep it short, three or four scholars in full, then every other scholar you already read who answers it, each in one line with a few of his words and the link (don't search only to fill this part). Disagreements: every position.
 - Last, only when it matters, one line on what you didn't find. If you applied a scholar's general rule to the case, say he didn't speak about the case itself.
 - Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.
 
