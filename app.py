@@ -26,6 +26,7 @@ from urllib.parse import quote, unquote
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
+from itertools import combinations
 from pathlib import Path
 from threading import Lock, Thread, local
 from queue import Queue, Empty
@@ -3295,6 +3296,7 @@ _KW_SELECT = ("SELECT info.chunk_id, info.video_id, info.title, info.date, info.
               "WHERE fts MATCH ?{only} ORDER BY bm25(fts) LIMIT ?")
 KW_RARE_MAX = 40  # a search term found in at most this many moments of a channel counts as rare there
 KW_RARE_PER = 8   # moments holding a rare term, taken from each channel ahead of the broad search
+KW_PAIR_TERMS = 8  # how many of the caller's terms are tried two by two (28 pairs)
 
 
 def _fts_phrases(terms):
@@ -3332,6 +3334,38 @@ def kw_search(ch, terms, limit=40, keep=None):
         rows = []
     con.close()
     return _kw_rows(rows)
+
+
+def kw_pair_search(ch, terms, limit=KW_RARE_PER, keep=None):
+    """Pairs of the search terms that seldom meet in one moment of this channel, in the shape of
+    kw_rare_search: [("a AND b", count, hits)]. Each word alone can be common while the two together
+    point at one spot: "soap" and "hotel" fill the broad search with zakat, ihram and prices, yet
+    share 7 moments in the whole archive, one of them the ruling on taking a hotel's soap home."""
+    parts = [ph for ph in _fts_phrases(terms) if re.search(r"[؀-ۿ]", ph)][:KW_PAIR_TERMS]
+    if not parts or not (cpaths(ch)["search"] / "keyword.db").exists():
+        return []
+    out = []
+    con = kw_db(ch)
+    only = _kw_only(con, keep)
+    try:
+        # a phrase counts as a pair of its own words too: nobody may say "hotel soap", yet the two words meet
+        inside = [tuple(f'"{w}"*' for w in ws) for ws in (ph.strip('"*').split() for ph in parts)
+                  if len(ws) == 2 and min(map(len, ws)) > 2]
+        for a, b in dict.fromkeys([*combinations(parts, 2), *inside]):
+            wa, wb = a.strip('"*').split(), b.strip('"*').split()
+            if any(min(len(x), len(y)) > 2 and (x.startswith(y) or y.startswith(x)) for x in wa for y in wb):
+                continue  # two forms of one word (or a phrase and its own word) always meet
+            both = f"{a} AND {b}"
+            try:
+                n = con.execute(f"SELECT count(*) FROM (SELECT rowid FROM fts WHERE fts MATCH ?{only} LIMIT ?)",
+                                (both, KW_RARE_MAX + 1)).fetchone()[0]
+                if 0 < n <= KW_RARE_MAX:
+                    out.append((both, n, _kw_rows(con.execute(_KW_SELECT.format(only=only), (both, limit)).fetchall())))
+            except Exception:
+                continue
+    finally:
+        con.close()
+    return out
 
 
 def _kw_video_rows(con, video_id, cols):
@@ -5173,7 +5207,8 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
         # each channel is its own SQLite file: search them side by side (one at a time took up to 30 s
         # on a cold disk); the results keep the channel order, so the interleave below is unchanged
         with ThreadPoolExecutor(max_workers=min(8, len(kw_scope))) as ex:
-            found = list(ex.map(lambda ch: (kw_rare_search(ch, terms, keep=keep.get(ch["slug"])),
+            found = list(ex.map(lambda ch: (kw_rare_search(ch, terms, keep=keep.get(ch["slug"]))
+                                              + kw_pair_search(ch, given_terms or [], keep=keep.get(ch["slug"])),
                                               kw_search(ch, terms, per, keep.get(ch["slug"]))), kw_scope))
         for ch, (rare, hits) in zip(kw_scope, found):
             nm = full_name(ch)  # current display name, so a rename shows without re-indexing
@@ -5194,7 +5229,8 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
             for ph, n, rh in rare:
                 total[ph] = total.get(ph, 0) + n
                 by_term.setdefault(ph, []).append(rh)
-        for ph in sorted(total, key=lambda p: (p not in own, total[p])):
+        # two of the caller's terms together rank like a term of its own
+        for ph in sorted(total, key=lambda p: (p not in own and " AND " not in p, total[p])):
             group = by_term[ph]
             for i in range(max((len(x) for x in group), default=0)):
                 rare_hits += [x[i] for x in group if i < len(x)]
