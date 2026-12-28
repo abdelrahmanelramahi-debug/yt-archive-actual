@@ -25,6 +25,27 @@ export function withoutCost(body: ReadableStream<Uint8Array>): ReadableStream<Ui
   );
 }
 
+// The same stream, calling `failed` once if the answer ends in an error.
+export function onFailure(body: ReadableStream<Uint8Array>, failed: () => Promise<void>): ReadableStream<Uint8Array> {
+  const dec = new TextDecoder();
+  let tail = "\n";
+  let done = false;
+  return body.pipeThrough(
+    new TransformStream<Uint8Array, Uint8Array>({
+      async transform(chunk, out) {
+        out.enqueue(chunk);
+        if (done) return;
+        const seen = tail + dec.decode(chunk, { stream: true });
+        if (seen.includes("\nevent: error\n")) {
+          done = true;
+          await failed();
+        }
+        tail = seen.slice(-20); // the marker can fall across two chunks
+      },
+    })
+  );
+}
+
 function scrubEvent(block: string): string {
   if (!block.includes("cost_usd")) return block; // nearly every event: passed through untouched
   return block.replace(/^data: (.*)$/m, (line, json: string) => {

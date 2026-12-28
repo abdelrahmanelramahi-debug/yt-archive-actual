@@ -2392,6 +2392,11 @@ function Sidebar({
               {t("sidebar.admin")}
             </button>
           )}
+          {isGuest && (
+            <button type="button" onClick={() => leaveGuest("up")} className="w-full rounded-lg border border-accent px-3 py-2 text-[13px] font-medium text-accent transition hover:bg-accent/10">
+              {t("guest.prompt.create")}
+            </button>
+          )}
           <div className="flex items-center justify-between gap-2 border-t border-line pt-2.5">
             <div className="min-w-0">
               <p className="truncate text-[12px] text-ink" dir={isGuest ? "auto" : "ltr"} title={email}>
@@ -3103,19 +3108,21 @@ function StyleToggle({ value, onChange }: { value: AnswerStyle; onChange: (s: An
   );
 }
 
+/* Ends the guest session, which drops back to the sign-in screen, opened on the form asked for. */
+function leaveGuest(mode: "in" | "up") {
+  try {
+    localStorage.setItem("authMode", mode);
+  } catch {
+    /* ignore */
+  }
+  signOutUser();
+}
+
 /* Shown when a guest has used their free questions — nudges them to sign up or sign in.
    Choosing an option ends the guest session, which drops back to the sign-in screen. */
 function GuestPrompt({ onClose }: { onClose: () => void }) {
   const dialog = useDialog(true, onClose);
   const { t } = useLang();
-  function go(mode: "in" | "up") {
-    try {
-      localStorage.setItem("authMode", mode);
-    } catch {
-      /* ignore */
-    }
-    signOutUser();
-  }
   return (
     <div ref={dialog} className="fixed inset-0 z-[60] flex items-center justify-center p-4 outline-none" role="dialog" aria-modal aria-label={t("guest.prompt.title")}>
       <div className="absolute inset-0 bg-black/50" onClick={onClose} aria-hidden />
@@ -3131,10 +3138,10 @@ function GuestPrompt({ onClose }: { onClose: () => void }) {
           <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">{t("guest.prompt.body")}</p>
         </div>
         <div className="space-y-2.5 px-6 pb-6 pt-3">
-          <button type="button" onClick={() => go("up")} className="w-full rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-paper transition hover:bg-accent2">
+          <button type="button" onClick={() => leaveGuest("up")} className="w-full rounded-lg bg-accent px-4 py-2.5 text-sm font-medium text-paper transition hover:bg-accent2">
             {t("guest.prompt.create")}
           </button>
-          <button type="button" onClick={() => go("in")} className="w-full rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-muted transition hover:border-line2 hover:text-ink">
+          <button type="button" onClick={() => leaveGuest("in")} className="w-full rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-muted transition hover:border-line2 hover:text-ink">
             {t("guest.prompt.signin")}
           </button>
         </div>

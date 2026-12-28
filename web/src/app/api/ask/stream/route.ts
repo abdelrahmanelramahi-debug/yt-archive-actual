@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyIdToken, consumeDaily, consumeChat, refundUse } from "../../../../lib/firebase-admin";
-import { withoutCost } from "../../../../lib/no-cost";
+import { onFailure, withoutCost } from "../../../../lib/no-cost";
 import { allowedChannels, channelNameOverrides } from "../../../../lib/channels";
 import { trialStyle } from "../../../../lib/trial-style";
 
@@ -133,8 +133,9 @@ export async function POST(req: NextRequest) {
       const data = await r.json().catch(() => ({ error: "The brain returned an unexpected response." }));
       return NextResponse.json(data, { status: r.status || 502 });
     }
-    // pass the SSE body through unbuffered (what it cost is for admins only)
-    return new Response(auth.admin ? r.body : withoutCost(r.body), {
+    // pass the SSE body through unbuffered (what it cost is for admins only); an answer that fails isn't counted
+    const stream = onFailure(r.body, () => refundUse(uid, chat ? "chat" : "answer"));
+    return new Response(auth.admin ? stream : withoutCost(stream), {
       status: 200,
       headers: {
         "Content-Type": "text/event-stream; charset=utf-8",
