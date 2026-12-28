@@ -119,9 +119,10 @@ export function MomentCard({ lines, sources }: { lines: string[]; sources: Momen
   const { t } = useLang();
   const all = lines.join("\n");
   const n = parseInt([...all.matchAll(CITE)][0]?.[1] ?? "", 10);
-  const s = sources.find((x) => x.n === n);
   const [quote, ...rest] = lines.map((l) => l.replace(CITE, "").trim()).filter(Boolean);
   if (!quote) return null;
+  // the writer sometimes leaves a quote's number off: then it is the source that holds these words
+  const s = n ? sources.find((x) => x.n === n) : sources.find((x) => saidAt(quote, x) !== null);
   const m = s ? moment(s, quote) : null;
   const vid = s?.url.match(/(?:youtu\.be\/|[?&]v=)([\w-]{11})/)?.[1];
   return (
