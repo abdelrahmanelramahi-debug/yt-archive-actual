@@ -481,6 +481,7 @@ class McpResearch(BaseModel):
     question: str | None = None   # start a new answer...
     job_id: str | None = None     # ...or keep waiting for one already started
     channels: list[str] | None = None
+    sheikhs: list[str] | None = None  # only these people, as the user named them (or speaker ids)
     mode: str | None = None
     style: str | None = None
     channel_names: dict[str, dict[str, str]] | None = None
@@ -532,12 +533,16 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
             return {"state": "error", "error": "Give a question to research."}
         if req.channels is not None and not req.channels:
             return {"state": "error", "error": "There are no channels to search."}
+        speakers, err = brain.mcp_sheikhs(ctx, req.sheikhs, req.channels, req.channel_names)
+        if err:
+            return {"state": "error", "error": err}
         blocked = _rate_limited(f"user:{uid}", "ask")  # every connector call comes from Anthropic's IPs
         if blocked:
             return {"state": "error", "error": blocked}
         mode = req.mode if req.mode in brain.MODES else None
         style = req.style if req.style in ("topical", "verbatim", "moments", "agent") else None
-        ask = AskRequest(question=q, channels=req.channels, mode=mode, style=style, channel_names=req.channel_names)
+        ask = AskRequest(question=q, channels=req.channels, mode=mode, style=style, channel_names=req.channel_names,
+                         speakers=speakers)
         job = _start_job(ctx, q, ask, uid)
     deadline = time.time() + max(1.0, min(110.0, req.wait or MCP_RESEARCH_WAIT))
     with job["cond"]:

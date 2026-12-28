@@ -79,6 +79,12 @@ const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
     ],
   },
   {
+    id: "2026-12-28d",
+    items: [
+      { key: "connector2", icon: WhoSaid },
+    ],
+  },
+  {
     id: "2026-12-28c",
     items: [
       { key: "bugfix", icon: Fixes },

@@ -5062,7 +5062,7 @@ def merge_adjacent(candidates):
     the reader and writer see a sentence that runs across a moment boundary as the one passage it
     is (a moment ending on "...they are called" and the next one carrying on). Keeps the order of
     first appearance; a joined passage keeps its first moment's id, time and link, and lists every
-    moment it holds in `_merged` (for counts and the relevant-moments download)."""
+    moment it holds in `_merged` (for counts and the relevant-moments download) and `_parts` (time, text)."""
     where = {}
     for i, c in enumerate(candidates):
         pos = _chunk_pos(c)
@@ -5092,6 +5092,7 @@ def merge_adjacent(candidates):
             continue
         parts = [candidates[j] for j in run]
         out.append({**parts[0], "text": " ".join(x.get("text", "") for x in parts),
+                    "_parts": [(x.get("timestamp"), x.get("text", "")) for x in parts],
                     "_merged": [x.get("chunk_id") for x in parts]})
     return out
 
@@ -5621,6 +5622,7 @@ MCP_RESULTS_DEFAULT, MCP_RESULTS_MAX = 20, 40
 MCP_PER_VIDEO = 3      # passages from any one video, so one search spans many lectures
 MCP_TEXT_MAX = 60000   # characters returned by one call, at most
 MCP_READ_MINUTES, MCP_READ_MAX_MINUTES = 5, 20
+MCP_MARK_SECONDS = 15  # how often a passage or transcript shows the time it has reached
 MCP_VIDEOS_MAX = 150   # videos listed one by one by find_videos
 
 
@@ -5645,6 +5647,53 @@ def _mcp_scope(ctx, args, channels):
     if not ok:
         return None, "None of those channels are in the archive. list_channels gives each channel's slug."
     return ok, None
+
+
+# titles and connecting words that say nothing about who is meant
+_NAME_FILLER = {"sheikh", "shaykh", "shaikh", "sheik", "sh", "dr", "doctor", "ustadh", "ustaadh", "ust", "imam", "al", "ash", "as",
+                "ibn", "bin", "ben", "bn", "شيخ", "دكتور", "د", "ا", "استاذ", "امام", "بن", "ابن"}
+
+
+def _name_words(text):
+    """The telling words of a name, for matching how a user put it: "Sheikh Aziz bin Farhan" -> {aziz, farhan}."""
+    return {w for w in norm_text(text).replace("_", " ").split() if w not in _NAME_FILLER}
+
+
+def _people(ctx, channels, names):
+    """The people this account can hear: [(id, English name, Arabic name, their videos there)], most videos first."""
+    out = []
+    for s in ctx["speakers_meta"]:
+        videos = sum(n for slug, (_, n) in s["covers"].items() if channels is None or slug in channels)
+        if s["person"] and videos:
+            o = names.get(s["main"]) or {}  # the admin's name for their main channel is their name
+            out.append((s["id"], o.get("en") or o.get("ar") or s["en"], o.get("ar") or o.get("en") or s["ar"], videos))
+    return sorted(out, key=lambda p: -p[3])
+
+
+def mcp_sheikhs(ctx, asked, channels, names):
+    """The speaker ids for the sheikhs a connector call names, as the user put them (English or Arabic) or
+    by id: (ids, or None when it names none; error text or None). A name that fits nobody, or several
+    people, is an error that lists the choices: searching everyone, or a guess, would pass off someone
+    else's words as his."""
+    asked = _mcp_strs(asked, 30, 120)
+    if not asked:
+        return None, None
+    people = _people(ctx, channels, names or {})
+    ids = []
+    for a in asked:
+        want = _name_words(a)
+        found = [p for p in people if p[0] == a.strip().lower()]
+        if not found and want:
+            known = [(p, [_name_words(n) for n in (p[1], p[2])]) for p in people]
+            found = ([p for p, forms in known if want in forms]                   # the very name
+                     or [p for p, forms in known if any(want <= f for f in forms)]  # part of it
+                     or [p for p, forms in known if any(len(f) > 1 and f <= want for f in forms)])  # more than it
+        if len(found) != 1:
+            said = f'"{a}" could be any of these' if found else f'Nobody in the archive goes by "{a}"'
+            return None, (f"{said}. Nothing was searched. Call again with the right id in sheikhs (id | name | videos):\n"
+                          + "\n".join(f"{i} | {en} / {ar} | {n}" for i, en, ar, n in found or people))
+        ids.append(found[0][0])
+    return list(dict.fromkeys(ids)), None
 
 
 def _ts_seconds(ts):
@@ -5674,11 +5723,34 @@ def _mcp_clip(blocks, intro, more_note):
     return "\n\n".join(out)
 
 
+def _mcp_timed(parts, end=None):
+    """[(seconds, text)] as one text with a "(t=SECONDS)" mark about every MCP_MARK_SECONDS, so a link can
+    open near the words themselves. The archive only knows when each minute or so of speech starts, so
+    the marks are placed by how far into it the words come. `end`: when the last part ends, if known."""
+    out = []
+    for i, (sec, text) in enumerate(parts):
+        words = (text or "").split()
+        span = (parts[i + 1][0] if i + 1 < len(parts) else end or sec + CHUNK_SECONDS) - sec
+        n = max(1, min(len(words), round(span / MCP_MARK_SECONDS)))
+        for k in range(n):
+            piece = words[len(words) * k // n:len(words) * (k + 1) // n]
+            out.append(f"(t={int(sec + span * k / n)}) " + " ".join(piece))
+    return " ".join(out)
+
+
+def _who_text(ctx, ids, channels, names):
+    en = {p[0]: p[1] for p in _people(ctx, channels, names)}
+    return ", ".join(en.get(i, i) for i in ids)
+
+
 def _mcp_search(ctx, args, channels, names):
     q = str(args.get("query") or "").strip()[:500]
     if not q:
         return "Give a query: the question or topic to search for.", True
     scope, err = _mcp_scope(ctx, args, channels)
+    if err:
+        return err, True
+    who, err = mcp_sheikhs(ctx, args.get("sheikhs"), scope, names)
     if err:
         return err, True
     terms = _mcp_strs(args.get("arabic_terms"), 12, 80)
@@ -5689,19 +5761,30 @@ def _mcp_search(ctx, args, channels, names):
         n = MCP_RESULTS_DEFAULT
     n = max(1, min(MCP_RESULTS_MAX, n))
     found, _ = retrieve(ctx, q, channels=scope, cand_max=n, per_vid=MCP_PER_VIDEO,
-                        angles=phrasings, given_terms=terms or None)
+                        angles=phrasings, given_terms=terms or None, speakers=who)
     found = _apply_channel_names(ctx, q, found, names)
+    if not found and who:
+        return (f'Nothing by {_who_text(ctx, who, scope, names)} matched "{q}". Try shorter, plainer Arabic terms or other phrasings. '
+                "If it still finds nothing, say so; search other sheikhs only if the user wants that.", False)
     if not found:
-        return (f'Nothing in the archive matched "{q}". Try other phrasings or Arabic terms; if it still '
-                "finds nothing, the archive doesn't cover it.", False)
+        return (f'Nothing in the archive matched "{q}". Try shorter, plainer Arabic terms or other phrasings; '
+                "if it still finds nothing, say you didn't find it.", False)
     blocks = []
     for i, c in enumerate(found, 1):
         head = " | ".join(x for x in (c.get("channel"), c.get("via") and f"on {c['via']}", f'"{c.get("title")}"', c.get("date") or "",
                                       f'at {c.get("timestamp")}') if x)
-        blocks.append(f"[{i}] {head}\n{c.get('url')}\nvideo_id: {c.get('video_id')}\n{(c.get('text') or '').strip()}")
-    intro = (f'{len(found)} passages for "{q}", best matches first. Each is what was said at that moment of '
-             "the video, transcribed from speech (expect small slips). Link each point you take to its "
-             "passage's URL; read_transcript gives more of a video.")
+        blocks.append(f"[{i}] {head}\n{c.get('url')}\nvideo_id: {c.get('video_id')}\n"
+                      + _mcp_timed([(_ts_seconds(ts) or 0, text) for ts, text in
+                                    c.get("_parts") or [(c.get("timestamp"), c.get("text"))]]))
+    only = f" by {_who_text(ctx, who, scope, names)} only" if who else ""
+    intro = (f'{len(found)} passages for "{q}"{only}, best matches first. Each is what was said at that moment of '
+             "the video, transcribed from speech (expect small slips). Link each point you take to the "
+             "moment its words are said: the passage's URL with t set to the last (t=SECONDS) mark before them. "
+             "The marks are estimates, not his words: leave them out of quotes. A passage can stop before the ruling or its condition: read around it with "
+             "read_transcript before you rely on it.")
+    if len(found) < min(n, MCP_RESULTS_DEFAULT) // 2:
+        intro += (f" Only {len(found)} matched, so these words were too narrow to show that nothing else was said: "
+                  "search again with shorter, plainer ones.")
     return _mcp_clip(blocks, intro, "({n} more passages left out to keep this short - search more narrowly.)"), False
 
 
@@ -5712,7 +5795,10 @@ def _mcp_find_videos(ctx, args, channels, names):
     scope, err = _mcp_scope(ctx, args, channels)
     if err:
         return err, True
-    found = catalog_search(ctx, titles, scope)
+    who, err = mcp_sheikhs(ctx, args.get("sheikhs"), scope, names)
+    if err:
+        return err, True
+    found = catalog_search(ctx, titles, scope, who)
     if not found:
         return ("No video titles match " + ", ".join(f'"{t}"' for t in titles) + ". Try other spellings (the "
                 "Arabic and the English name), or search_lectures for what was said.", False)
@@ -5771,10 +5857,13 @@ def _mcp_read(ctx, args, channels, names):
         return f"The transcript ends at about {fmt_ts(rows[-1][0])}.", True
     name = _channel_name_map(ctx, names, bool(re.search(r"[؀-ۿ]", title))).get(chan, chan)
     head = (f'{name} | "{title}"' + (f" | {date}" if date else "") + f"\n{link(vid, window[0][0])}\n"
-            f"Transcript from {fmt_ts(window[0][0])} (the video's transcript runs to about {fmt_ts(rows[-1][0])}):")
+            f"Transcript from {fmt_ts(window[0][0])} (the video's transcript runs to about {fmt_ts(rows[-1][0])}). "
+            f"To link some words, use the last (t=SECONDS) mark before them: https://youtu.be/{vid}?t=SECONDS. "
+            "The marks are estimates, not his words: leave them out of quotes.")
     body, size = [], 0
     for sec, r in window:
-        line = f"[{r.get('ts')}] {(r.get('text') or '').strip()}"
+        after = rows[first + len(body) + 1:first + len(body) + 2]  # the next line, whose start ends this one
+        line = f"[{r.get('ts')}] " + _mcp_timed([(sec, r.get("text"))], after[0][0] if after else None)
         if size + len(line) > MCP_TEXT_MAX and body:
             end = sec
             break
@@ -5795,6 +5884,9 @@ def _mcp_channels(ctx, args, channels, names):
             name += " / " + o["ar"]
         how = "by their exact Arabic words: give arabic_terms" if c["kind"] == "keyword" else "by meaning"
         lines.append(f"{c['slug']} | {name} | {c['videos']} videos | {how}")
+    people = _people(ctx, channels, names)
+    lines += ["", f"{len(people)} sheikhs and speakers, each across all of those channels (id | name | videos):"]
+    lines += [f"{i} | {en} / {ar} | {n} videos" for i, en, ar, n in people]
     return "\n".join(lines), False
 
 
