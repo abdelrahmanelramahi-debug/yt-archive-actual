@@ -14,6 +14,7 @@ type Source = {
   timestamp?: string;
   title?: string;
   channel?: string | null;
+  via?: string | null;
   date?: string | null;
   url?: string;
   video_id?: string | null;
@@ -54,6 +55,7 @@ const lightSource = (s: Source) => ({
   timestamp: s.timestamp ?? "",
   title: s.title ?? "",
   channel: s.channel ?? null,
+  via: s.via ?? null,
   date: s.date ?? null,
   url: s.url ?? "",
   video_id: s.video_id ?? null,
@@ -66,7 +68,7 @@ const lightSource = (s: Source) => ({
 function sourceLines(sources: Source[]): string {
   return sources
     .map((s) => {
-      const head = [s.channel, s.title ? `"${s.title}"` : "", s.date || "", s.timestamp ? `at ${s.timestamp}` : ""]
+      const head = [s.channel, s.via ? `on ${s.via}` : "", s.title ? `"${s.title}"` : "", s.date || "", s.timestamp ? `at ${s.timestamp}` : ""]
         .filter(Boolean)
         .join(" | ");
       const line = s.context?.[s.citedIdx ?? 0]?.text?.trim() || "";

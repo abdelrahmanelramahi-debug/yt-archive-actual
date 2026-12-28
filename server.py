@@ -161,12 +161,12 @@ def transcript(video_id: str = Query(..., min_length=1), slug: str = Query(None)
 
 @app.get("/channels")
 def channels(x_brain_key: str = Header(None)):
-    """The channels available to search (for the website's channel picker) and the depth modes."""
+    """The channels and speakers available to search (for the website's picker) and the depth modes."""
     _check_key(x_brain_key)
     ctx = STATE.get("ctx")
     chans = ctx["channels_meta"] if ctx else []
     modes = [{"id": k, "label": v["label"], "usd": v["usd"]} for k, v in brain.MODES.items()]
-    return {"channels": chans, "modes": modes, "default_mode": brain.DEFAULT_MODE,
+    return {"channels": chans, "speakers": ctx["speakers_meta"] if ctx else [], "modes": modes, "default_mode": brain.DEFAULT_MODE,
             "total_moments": ctx["total_moments"] if ctx else 0,
             "total_videos": ctx.get("total_videos", 0) if ctx else 0}
 
@@ -174,6 +174,7 @@ def channels(x_brain_key: str = Header(None)):
 class AskRequest(BaseModel):
     question: str
     channels: list[str] | None = None  # slugs to limit the search to; None/empty = all
+    speakers: list[str] | None = None  # speaker ids to limit it to, within those channels; None/empty = everyone
     mode: str | None = None            # quick | standard | deep
     style: str | None = None           # topical (default) | verbatim | moments
     channel_names: dict[str, dict[str, str]] | None = None  # slug -> {en, ar} admin name overrides
@@ -207,7 +208,7 @@ def _cache_version(ctx):
     import hashlib
     if _CACHE["ver"] is None:
         h = hashlib.sha256()
-        for f in (brain.ROOT / "app.py", brain.ROOT / "server.py", brain.OUTPUT / ".data-stamp"):
+        for f in (brain.ROOT / "app.py", brain.ROOT / "server.py", brain.SPEAKERS_PATH, brain.OUTPUT / ".data-stamp"):
             try:
                 h.update(f.read_bytes())
             except OSError:
@@ -225,7 +226,7 @@ def _norm_question(q):
 
 def _cache_key(req, q):
     import hashlib
-    k = {"q": _norm_question(q), "ch": sorted(req.channels or []), "mode": req.mode or brain.DEFAULT_MODE,
+    k = {"q": _norm_question(q), "ch": sorted(req.channels or []), "sp": sorted(req.speakers or []), "mode": req.mode or brain.DEFAULT_MODE,
          "style": req.style or "topical", "names": req.channel_names or {}, "cm": req.cand_max, "am": req.answer_max}
     return hashlib.sha256(json.dumps(k, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -291,7 +292,8 @@ def _run_job(job, ctx, q, req):
     try:
         if req.chat:  # chat: depends on the conversation, so never cached
             for kind, payload in brain.chat_answer_stream(ctx, q, history=req.history, channels=req.channels,
-                                                          mode=req.mode, channel_names=req.channel_names):
+                                                          mode=req.mode, channel_names=req.channel_names,
+                                                          speakers=req.speakers):
                 if kind == "status":
                     put("status", {"stage": payload})
                 elif kind == "delta":
@@ -315,7 +317,7 @@ def _run_job(job, ctx, q, req):
                          "relevant": hit.get("relevant") or []})
             return
         text, sources = [], []
-        for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max):
+        for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max, speakers=req.speakers):
             if kind == "status":
                 put("status", {"stage": payload})
             elif kind == "delta":
@@ -431,7 +433,7 @@ def ask(req: AskRequest, request: Request, x_brain_key: str = Header(None),
         return {"q": q, "empty": False, "answer": hit["answer"], "sources": hit["sources"],
                 "coverage": hit["coverage"], "cost_usd": 0.0, "cached": True, "relevant": hit.get("relevant") or []}
     try:
-        res = brain.answer_question(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max)
+        res = brain.answer_question(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max, speakers=req.speakers)
     except Exception as e:
         if brain.is_credit_error(e):
             raise HTTPException(status_code=402, detail="Claude credit is used up")

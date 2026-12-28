@@ -10,7 +10,8 @@ export type MomentSource = {
   n: number;
   timestamp: string;
   title: string;
-  channel: string | null;
+  channel: string | null; // who is speaking
+  via?: string | null; // the channel it is on, when it isn't their own
   date: string | null;
   url: string;
   context?: Line[];
@@ -159,7 +160,8 @@ export function MomentCard({ lines, sources }: { lines: string[]; sources: Momen
             </span>
             <span dir="auto" className="mt-0.5 block w-fit max-w-full truncate text-[12.5px] leading-snug text-muted">{s.title}</span>
             <span className="block truncate text-[12px] leading-snug text-muted">
-              {[s.channel, s.date].filter(Boolean).join(" · ")}
+              {/* the heading above names the speaker, so this says where the video is */}
+              {[s.via ?? s.channel, s.date].filter(Boolean).join(" · ")}
             </span>
           </span>
         </a>
