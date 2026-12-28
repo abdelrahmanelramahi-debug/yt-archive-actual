@@ -6161,7 +6161,8 @@ Write what goes above and around those parts, from them alone. You are not a muf
 
 Write only these lines, each on one line:
 VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case.
-MAIN: the part numbers of the {main} who answer most directly, best first, with commas. Anyone who differs from the rest belongs among them. If scholars are split on the question itself, give every part number.
+KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
+MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
 GAP: one line on a part of the question that none of them answers, saying only that you didn't find it, or - if there is none
 Never mention parts, passages, searching or tools.
 {language}"""
@@ -6293,7 +6294,9 @@ def _panel_answer(ctx, q, desk, found, timing):
     if not verdict:
         return "", usd
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
-    main = main or list(range(1, min(PANEL_MAIN, len(parts)) + 1))
+    main = (main or list(range(1, len(parts) + 1)))[:PANEL_MAIN]
+    if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
+        main += [i for i in range(1, len(parts) + 1) if i not in main]
 
     def section(p, full):
         out = [f"## {p['name']}", p["position"], "", f"> {p['quote']} [{p['n']}]"]
