@@ -6037,7 +6037,8 @@ HEAD_NOTE = ("The first searches have been done for you, with these words:\n{sea
 
 def _head_find(ctx, q, desk, timing):
     """The first searches of an 'agent' answer: (what they found, usd). Found is None when they came to
-    nothing, else a dict: `searches`; `pool`, every passage; `picks`, {place in the pool: the words that
+    nothing, else a dict: `searches`; `pool`, every passage; `close`, those that mention nearly every part of
+    the question; `picks`, {place in the pool: the words that
     carry the ruling, or ""}, closest to the question first; `named`, whether it asks about certain people."""
     anth, model, usd = ctx["anth"].with_options(timeout=HEAD_TIMEOUT, max_retries=0), ctx["settings"]["tag_model"], 0.0
     t = time.monotonic()
@@ -6066,11 +6067,12 @@ def _head_find(ctx, q, desk, timing):
     # question than one that has a single word of it, however rare, so those are looked at first.
     things = [[w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)]
     things = [re.compile("|".join(r"(?<!\w)(?:[وف]?(?:ال|بال|لل|[بلك])?)" + re.escape(norm_text(w).lower()) for w in g)) for g in things if g]
-    sure = []
+    sure, close = [], set()
     if len(things) > 1:
         hits = {c["chunk_id"]: sum(bool(x.search(norm_text(c.get("text") or "").lower())) for x in things) for c in pool}
         pool = sorted(pool, key=lambda c: -hits[c["chunk_id"]])[:HEAD_POOL]
-        sure = [n for n, c in enumerate(pool[:HEAD_SURE], 1) if hits[c["chunk_id"]] >= max(2, len(things) - 1)]
+        close = {n for n, c in enumerate(pool, 1) if hits[c["chunk_id"]] >= max(2, len(things) - 1)}
+        sure = [n for n in range(1, HEAD_SURE + 1) if n in close]
     timing.append((f"search, {len(sure)} sure", time.monotonic() - t))
     if not pool:
         return None, usd
@@ -6102,7 +6104,7 @@ def _head_find(ctx, q, desk, timing):
     for *_, n, p in ranked:
         picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
     timing.append(("pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
-    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who)}, usd
+    return {"searches": searches, "pool": pool, "picks": picks, "close": close, "named": bool(who)}, usd
 
 
 def _head_clips(ctx, found):
@@ -6142,8 +6144,9 @@ def _head_text(desk, found):
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
 PANEL_SCHOLARS = 10      # writers at most
 PANEL_READS = 3          # stretches of transcript each gets
+PANEL_MORE = 6           # other passages of his that mention nearly every part of the question, as they are
 PANEL_MAIN = 4           # scholars shown before the page's fold
-PANEL_MIN = 2            # fewer than this ruling on the very question: the searching writer takes over
+PANEL_MIN = 2            # fewer than this ruling on the question or nearly the same case: the searching writer takes over
 PANEL_TIMEOUT = 40
 
 PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
@@ -6153,11 +6156,13 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 
 - The captions can be garbled. ">>" marks a change of speaker. In Q&A the caller speaks first, and the answer can come minutes later.
 - A caller's words, a view he only reports, or a view he goes on to reject are not his ruling. Read on to where he settles it.
+- Speakers often finish a thought a line or two later. Before you write that he forbids, limits or excepts something, read the lines after it, and tie the limit to exactly what he was speaking of there: looking at a phone is not silencing it.
+- If he adds a case in which the answer is the opposite, that belongs in POSITION, even when he says it in another talk.
 - The speaker is most likely {name}. If that is a channel's name and not a person's, take the speaker from the title or the words; if nothing names him, write the channel's name and "(speaker not named)". Never guess.
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
-FIT: 3 if he rules on this very question, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. Speaking of the same things in another matter is 0. After 0, stop.
+FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a general rule that decides it, 0 if he gives no ruling on it. Speaking of the same things in another matter is 0. After 0, stop.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about.
 QUOTE [number]: the one or two sentences that carry his ruling, exactly as they stand
@@ -6178,10 +6183,10 @@ These scholars answer it, each in his own part of the page:
 Write what goes above and around those parts, from them alone. You are not a mufti: don't add a ruling, pick a side or smooth over a difference.
 
 Write only these lines, each on one line:
-VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case.
+VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case. Say only what they said: never that nobody else rules on it, or that something wasn't found.
 KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
 MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
-GAP: one line on a part of the question that none of them answers, saying only that you didn't find it, or - if there is none
+GAP: one line on something the question itself asks that none of them answers, saying only that you didn't find an answer to it, or - if there is none. Not a further case the question doesn't raise, and never that no scholar speaks about it.
 Never mention parts, passages, searching or tools.
 {language}"""
 
@@ -6246,18 +6251,24 @@ def _panel_answer(ctx, q, desk, found, timing):
                 window, more = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": HEAD_MINUTES})[1]
                 windows.append(desk.show("read", (window, more)))
                 lines.update({w["chunk_id"]: w for w in window})
+        # a condition he gave in another lesson would be missed if only the best of his passages were read
+        more = [c for c in (found["pool"][n - 1] for n in sorted(found["close"])) if c["channel"] == cs[0]["channel"]
+                and ctx["by_video"].get((c["_slug"], c["video_id"])) and c["chunk_id"] not in lines][:PANEL_MORE]
+        if more and ctx["by_video"].get((cs[0]["_slug"], cs[0]["video_id"])):
+            windows.append("Single passages from his other talks:\n\n" + desk.show("search", more))
+            lines.update({c["chunk_id"]: c for c in more})
         # where the first look saw something: the line, with the words that seemed to carry the ruling
         flagged = [f"[{desk.number[at]}]" + (f' ("{found["picks"][n]}")' if found["picks"][n] and found["picks"][n] in " ".join((c.get("text") or "").split()) else "")
                    for n, c in zip(ns, cs) for at in [next((i for i in c.get("_merged") or [c["chunk_id"]] if i in lines), None)] if at]
         jobs.append((cs[0]["channel"], windows, {desk.number[cid]: " ".join((w.get("text") or "").split()) for cid, w in lines.items()},
-                     ", ".join(dict.fromkeys(flagged)) or "these lines"))
+                     ", ".join(dict.fromkeys(flagged)) or "these lines", bool(ctx["by_video"].get((cs[0]["_slug"], cs[0]["video_id"])))))
     language = _agent_reminder(ctx, q)
 
     def write(job, again=True):
-        name, windows, texts, flagged = job
+        name, windows, texts, flagged, known = job
         try:
             text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
-                q=q, name=name, flagged=flagged, language=language, lines="\n\n".join(windows)), "medium")
+                q=q, name=name, flagged=flagged, language=language, lines="\n\n".join(windows)), "high")
         except Exception as e:
             if is_credit_error(e):
                 raise
@@ -6281,7 +6292,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         if part["fit"] == 0:
             return part, cost
         if part["fit"] and part.get("position") and part.get("quote"):
-            return {**part, "name": part.get("name") or name}, cost
+            return {**part, "name": name if known else part.get("name") or name}, cost
         if again:  # he may have ruled on it, so an unusable part gets a second try
             part, more = write(job, again=False)
             return part, cost + more
@@ -6297,7 +6308,7 @@ def _panel_answer(ctx, q, desk, found, timing):
     found["off"] = {n for ns, (p, _) in zip(given, written) if p and p["fit"] == 0 for n in ns}
     timing.append((f"panel of {len(jobs)}, {lost} lost (" + ", ".join(
         f"{job[0]} {p['fit'] if p else '-'}" for job, (p, _) in zip(jobs, written)) + ")", time.monotonic() - t))
-    if sum(p["fit"] == 3 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
+    if sum(p["fit"] > 1 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
         return "", usd
     t = time.monotonic()
     shown = [f"Part {i}: {p['name']} (" + {3: "on this very question", 2: "on nearly the same case", 1: "only a general rule"}[p["fit"]]
@@ -6396,7 +6407,7 @@ One sentence with his position on exactly what was asked.
 ## Name of the next scholar
 ...
 
-Then, only when it matters, and always before the line of only ---: one line on what you didn't find an answer to. Say that you didn't find it, never that the archive or the scholar has nothing on it, and never about something the answer already covers. If you had to apply a scholar's general rule to this case, say plainly that he didn't speak about the case itself.
+Then, only when it matters, and always before the line of only ---: one line on a part of the question itself that is still open, saying only that you didn't find an answer to it, never about something the answer already covers. If you had to apply a scholar's general rule to this case, say plainly that he gave it as a general rule.
 
 ---
 
@@ -6416,6 +6427,7 @@ One sentence with his position.
 - Every point under a quote is one line and ends with 4 to 8 of his exact words in “ ” and their number.
 - Whether something is allowed and whether the prayer in it is valid are two parts of one position, not a change of view. If his answer to the SAME question changed, give the dates and put the latest first. A date in a title is when it was said; the date in brackets is only when it was uploaded.
 - Keep disagreements distinct. Don't harmonise them, pick a side, or add a ruling.
+- Never say or hint that nobody rules on something, that no other scholar does, or that the archive has nothing on it: you read a small part of it, and another search might well find it. Never open with what you didn't find. Only when nothing you read bears on the question at all, write just one sentence: you couldn't bring up an answer this time, and asking in other words may help.
 - Never mention passages, numbering, searching or tools.
 - Everything but the quoted words is in the question's language, with names transliterated where needed. {language}
 
