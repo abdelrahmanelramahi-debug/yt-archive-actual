@@ -103,8 +103,8 @@ type Answer = {
 const EMPTY_COV: Coverage = { moments: 0, videos: 0, channels: 0 };
 
 // An answer being written: what has arrived so far, how many of its events (`seen`), and the brain
-// job to reconnect to if the connection drops.
-type StreamState = { text: string; style: AnswerStyle; acc: string; srcs: Source[]; gotDelta: boolean; seen: number; jobId: string | null };
+// job to reconnect to if the connection drops. `run` says which question it belongs to (see answerRun).
+type StreamState = { run: number; text: string; style: AnswerStyle; acc: string; srcs: Source[]; gotDelta: boolean; seen: number; jobId: string | null };
 
 // The answer in progress, kept so a page the phone reloaded can reconnect to it.
 type Pending = { id: string; q: string; uid: string; t: number; style?: AnswerStyle };
@@ -124,8 +124,10 @@ function readPending(): Pending | null {
     return null;
   }
 }
-function clearPending() {
+// With an id, only that answer is forgotten: a newer question's stays.
+function clearPending(id?: string | null) {
   try {
+    if (id && readPending()?.id !== id) return;
     localStorage.removeItem(PENDING_KEY);
   } catch {
     /* ignore */
@@ -876,6 +878,9 @@ export default function Home() {
   const [chatUsed, setChatUsed] = useState(0);
   const [chatCap, setChatCap] = useState(CHAT_CAP);
   const chatDocId = useRef<string | null>(null); // the saved conversation this one grows
+  // bumped on every new question, opened chat or reset. An answer still being written for an older one is
+  // saved to history when it finishes, but no longer touches the page: it would land under another question.
+  const answerRun = useRef(0);
   const chatSession = useRef(0); // bumped on new/open, so a reply still streaming can't land in the wrong chat
 
   useEffect(() => {
@@ -1209,6 +1214,7 @@ export default function Home() {
 
   // from a Chat reply: carry the message over to Research, ready to run in depth
   function researchThis(question: string) {
+    answerRun.current++;
     setView("research");
     setAsked(null);
     setResult(null);
@@ -1232,6 +1238,7 @@ export default function Home() {
       setTimeout(() => window.scrollTo({ top: document.body.scrollHeight }), 30);
       return;
     }
+    answerRun.current++; // (a Chat conversation above leaves Research, and what it is writing, as it was)
     setView("research");
     setAsked(c.q);
     setAnswerStyle(asStyle(c.style));
@@ -1297,6 +1304,7 @@ export default function Home() {
       setGuestOpen(true);
       return;
     }
+    const run = ++answerRun.current;
     setAsked(text);
     setAnswerStyle(style);
     setStatus("loading");
@@ -1309,6 +1317,7 @@ export default function Home() {
     setReturnY(null);
     setCiteToast(null);
     const token = await idToken();
+    if (run !== answerRun.current) return; // they moved on before it was sent
     if (!token) {
       setError(t("err.signInAgain"));
       setStatus("error");
@@ -1321,11 +1330,12 @@ export default function Home() {
     // Prefer the streaming answer; fall back to the one-shot endpoint if a stream can't be opened.
     setLive(true);
     try {
-      await streamAnswer(text, payload, headers);
+      await streamAnswer(run, text, payload, headers);
       return;
     } catch {
       /* stream unavailable — fall through to /api/ask */
     }
+    if (run !== answerRun.current) return; // nobody is waiting for it any more: don't ask again
     setLive(false);
     try {
       const r = await fetch("/api/ask", {
@@ -1335,6 +1345,7 @@ export default function Home() {
       });
       const data: Answer & { guest?: boolean; updating?: boolean } = await r.json();
       if (!r.ok || data.error) {
+        if (run !== answerRun.current) return;
         if (data.guest) {
           setGuestOpen(true);
           setStatus("idle");
@@ -1345,11 +1356,14 @@ export default function Home() {
         setStatus("error");
         return;
       }
-      setResult(data);
-      setStatus("done");
-      setCurrentChatId(null);
+      if (run === answerRun.current) {
+        setResult(data);
+        setStatus("done");
+        setCurrentChatId(null);
+      }
       saveChat(text, style, data.answer, data.sources || [], data.coverage, data.cost_usd, data.relevant);
     } catch {
+      if (run !== answerRun.current) return;
       setError(t("err.server"));
       setStatus("error");
     }
@@ -1357,7 +1371,7 @@ export default function Home() {
 
   // Open the SSE stream and drive the UI from its events (see followAnswer). Throws only when no
   // answer was started at all, so ask() can fall back to the one-shot endpoint.
-  async function streamAnswer(text: string, payload: object, headers: HeadersInit) {
+  async function streamAnswer(run: number, text: string, payload: object, headers: HeadersInit) {
     const r = await fetch("/api/ask/stream", {
       method: "POST",
       headers,
@@ -1368,6 +1382,7 @@ export default function Home() {
       // (sign-in, daily cap, brain error) is shown directly, so it isn't retried and double-counted.
       if (r.status && r.status !== 404 && r.status !== 405) {
         const data = await r.json().catch(() => ({}));
+        if (run !== answerRun.current) return;
         if ((data as { guest?: boolean }).guest) {
           setGuestOpen(true);
           setStatus("idle");
@@ -1383,7 +1398,7 @@ export default function Home() {
       }
       throw new Error("stream unavailable");
     }
-    await followAnswer({ text, style, acc: "", srcs: [], gotDelta: false, seen: 0, jobId: null }, r.body);
+    await followAnswer({ run, text, style, acc: "", srcs: [], gotDelta: false, seen: 0, jobId: null }, r.body);
   }
 
   // Drive the UI from an answer's events until it finishes. The answer runs as a job on the brain,
@@ -1421,13 +1436,14 @@ export default function Home() {
         /* still offline: try again */
       }
     }
-    clearPending();
+    clearPending(st.jobId);
     if (st.gotDelta) {
       // couldn't finish: keep what arrived, with whatever evidences came with it
       finishAnswer(st, EMPTY_COV);
       return;
     }
     if (st.jobId) {
+      if (st.run !== answerRun.current) return;
       setError(t("err.interrupted"));
       setStatus("error");
       setLive(false);
@@ -1439,6 +1455,7 @@ export default function Home() {
   // Read one connection's events into `st`. "terminal" once the answer is finished (or failed) and
   // shown; "ended" if the connection closed before that.
   async function readAnswer(st: StreamState, body: ReadableStream<Uint8Array>): Promise<"terminal" | "ended"> {
+    const shown = () => st.run === answerRun.current; // still the answer on the page?
     const reader = body.getReader();
     const dec = new TextDecoder();
     let buf = "";
@@ -1447,7 +1464,7 @@ export default function Home() {
     let rafPending = false;
     const flush = () => {
       rafPending = false;
-      setStreamText(st.acc);
+      if (shown()) setStreamText(st.acc);
     };
     const scheduleRender = () => {
       if (!rafPending) {
@@ -1479,37 +1496,39 @@ export default function Home() {
         if (ev === "job") {
           // not one of the answer's own events (so not counted): the id to reconnect with
           st.jobId = obj.id || null;
-          if (st.jobId && user) savePending({ id: st.jobId, q: st.text, uid: user.uid, t: Date.now(), style: st.style });
+          if (st.jobId && user && shown()) savePending({ id: st.jobId, q: st.text, uid: user.uid, t: Date.now(), style: st.style });
           continue;
         }
         st.seen++;
         if (ev === "status") {
-          setStage(STAGE_IDX[obj.stage ?? ""] ?? 1);
+          if (shown()) setStage(STAGE_IDX[obj.stage ?? ""] ?? 1);
         } else if (ev === "delta") {
-          if (!st.gotDelta) setStatus("streaming");
+          if (!st.gotDelta && shown()) setStatus("streaming");
           st.gotDelta = true;
           st.acc += obj.text || "";
           scheduleRender();
         } else if (ev === "clips") {
-          setClips((obj as { sources?: Clip[] }).sources ?? []);
+          if (shown()) setClips((obj as { sources?: Clip[] }).sources ?? []);
         } else if (ev === "source") {
           // the brain streams sources after the answer; collect them and show them once it's done. In
           // the "moments" style they come while it writes, and light up the watch links as they arrive.
           st.srcs.push(obj as Source);
-          if (st.style === "moments") setStreamSrcs([...st.srcs]);
+          if (st.style === "moments" && shown()) setStreamSrcs([...st.srcs]);
         } else if (ev === "empty") {
-          clearPending();
+          clearPending(st.jobId);
+          if (!shown()) return "terminal";
           setResult({ q: st.text, empty: true, answer: null, sources: [], coverage: EMPTY_COV });
           setStatus("done");
           setLive(false);
           return "terminal";
         } else if (ev === "done") {
-          clearPending();
+          clearPending(st.jobId);
           finishAnswer(st, obj.coverage || EMPTY_COV, obj.cost_usd, obj.cached, obj.relevant);
           return "terminal";
         } else if (ev === "error") {
           // the answer itself failed (e.g. no Claude credit): show it, never re-run and re-charge
-          clearPending();
+          clearPending(st.jobId);
+          if (!shown()) return "terminal";
           setError(obj.error || t("err.generic"));
           setStatus("error");
           setLive(false);
@@ -1520,10 +1539,12 @@ export default function Home() {
   }
 
   function finishAnswer(st: StreamState, coverage: Coverage, cost?: number, cached?: boolean, relevant?: Ref[]) {
-    setResult({ q: st.text, empty: false, answer: st.acc, sources: st.srcs, coverage, cost_usd: cost, cached, relevant });
-    setStatus("done");
-    setLive(false);
-    setCurrentChatId(null);
+    if (st.run === answerRun.current) {
+      setResult({ q: st.text, empty: false, answer: st.acc, sources: st.srcs, coverage, cost_usd: cost, cached, relevant });
+      setStatus("done");
+      setLive(false);
+      setCurrentChatId(null);
+    }
     saveChat(st.text, st.style, st.acc, st.srcs, coverage, cost, relevant);
   }
 
@@ -1538,6 +1559,7 @@ export default function Home() {
       if (p) clearPending();
       return;
     }
+    const run = ++answerRun.current;
     setAsked(p.q);
     setAnswerStyle(asStyle(p.style));
     setStatus("loading");
@@ -1548,7 +1570,8 @@ export default function Home() {
     setResult(null);
     setError("");
     setLive(true);
-    followAnswer({ text: p.q, style: asStyle(p.style), acc: "", srcs: [], gotDelta: false, seen: 0, jobId: p.id }, null).catch(() => {
+    followAnswer({ run, text: p.q, style: asStyle(p.style), acc: "", srcs: [], gotDelta: false, seen: 0, jobId: p.id }, null).catch(() => {
+      if (run !== answerRun.current) return;
       setError(t("err.interrupted"));
       setStatus("error");
       setLive(false);
@@ -1568,6 +1591,7 @@ export default function Home() {
 
   // start a fresh question — the landing hero + empty ask bar (a soft reset, no reload)
   function newChat() {
+    answerRun.current++;
     setAsked(null);
     setResult(null);
     setStatus("idle");
