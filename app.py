@@ -1705,13 +1705,14 @@ MAP_TOOL = {
 }
 
 
-def call_claude_tool(client, model, prompt, tool, max_tokens):
-    """Ask Claude to answer through a tool, so the API hands back well-formed data instead of text to parse."""
+def call_claude_tool(client, model, prompt, tool, max_tokens, **extra):
+    """Ask Claude to answer through a tool, so the API hands back well-formed data instead of text to parse.
+    `extra` joins the request as it is."""
     usd = 0.0
     for attempt in range(2):
         msg = client.messages.create(model=model, max_tokens=max_tokens, tools=[tool],
                                      tool_choice={"type": "tool", "name": tool["name"]},
-                                     messages=[{"role": "user", "content": prompt}])
+                                     messages=[{"role": "user", "content": prompt}], **extra)
         usd += claude_cost(model, msg.usage)
         for b in msg.content:
             if getattr(b, "type", "") == "tool_use" and isinstance(getattr(b, "input", None), dict):
@@ -5960,6 +5961,128 @@ AGENT_CHECK = ("Go through the question part by part: whether the thing itself i
                "by itself, in the plain words a caller would use and in the words the scholars used in what you have read.")  # once, after the second
 
 
+# The head start: before the answer model's first turn, the quick model writes the first searches and picks
+# the passages that bear on the question from a wide net. The answer model then opens on those, already
+# read around, instead of spending its first turns on finding them, and the page can show the best of them
+# as clips while the answer is written. The quick model only chooses: what the answer model gets is the
+# transcript itself, plus the next-best passages, in case the choice missed one.
+HEAD_SEARCHES = 3
+HEAD_RESULTS = 60        # passages per search: a bigger list takes the search no longer
+HEAD_PASSAGE = 1200      # characters of each passage the quick model sees
+HEAD_PICKS = 8           # passages read around
+HEAD_MINUTES = 5
+HEAD_OTHERS = 24         # further passages handed over as they are
+HEAD_CLIPS = 4           # shown on the page
+HEAD_TIMEOUT = 12        # seconds for one quick-model call; past it the answer goes on without a head start
+
+HEAD_PLAN_TOOL = {
+    "name": "searches",
+    "description": "The first searches of the archive for a question.",
+    "input_schema": {"type": "object", "properties": {
+        "searches": {"type": "array", "items": {"type": "object", "properties": {
+            "query": {"type": "string", "description": "What to find, as a full question in English."},
+            "arabic_terms": {"type": "array", "items": {"type": "string"}}},
+            "required": ["query", "arabic_terms"]}},
+        "scholars": {"type": "array", "items": {"type": "string"},
+                     "description": "Ids of the scholars the question names. Empty when it names none."}},
+        "required": ["searches", "scholars"]},
+}
+HEAD_PLAN_PROMPT = """Someone asks an archive of Islamic lectures and Q&A, most of it in Arabic:
+{q}
+
+Write {n} searches for passages that answer it: the exact situation, the same in the plain words a caller would use, and the general rule behind it.
+Give each 5 to 8 Arabic terms without harakat. The Arabic transcripts match exact words only, and long phrases rarely match, so make most terms one or two words: the fiqh term, the wording of a hadith on it, the everyday noun and the everyday verb. Don't repeat the same terms across the searches.
+If the question names a scholar from this list, give his id. Otherwise leave scholars empty.
+
+id | name
+{people}
+
+Use the searches tool."""
+
+HEAD_PICK_TOOL = {
+    "name": "picks",
+    "description": "The passages that bear on the question.",
+    "input_schema": {"type": "object", "properties": {
+        "picks": {"type": "array", "items": {"type": "object", "properties": {
+            "n": {"type": "integer", "description": "The passage's number."},
+            "words": {"type": "string", "description": "6 to 15 words in a row, copied exactly from that passage."},
+            "ruling": {"type": "boolean", "description": "True only when those words are the scholar's own ruling on this question, "
+                                                         "not a caller's words or a view he only reports."}},
+            "required": ["n", "words", "ruling"]}}},
+        "required": ["picks"]},
+}
+HEAD_PICK_PROMPT = """A question to an archive of Islamic lectures and Q&A:
+{q}
+
+Below are numbered passages from the transcripts, about a minute each. Pick up to {n} in which a scholar rules on this question, or on the rule it turns on, most direct first. Judge by what is said, never by the title: the answer is often a listener's question inside a lesson on something else. Prefer different scholars over the same one repeating himself. A passage where a caller asks this very question counts even when the reply comes after it. Leave out passages that only share words with the question. Pick nothing if none fits.
+For each, copy the 6 to 15 words in a row that carry the scholar's ruling, exactly as they stand, mistakes included, and say whether they are his ruling.
+
+{passages}
+
+Use the picks tool."""
+HEAD_NOTE = ("The first searches have been done for you, with these words:\n{searches}\n\n"
+             "Below are the passages that looked most direct, each with the minutes around it, then others those searches found. "
+             "They were chosen quickly, so judge them yourself: some may be off the point, and the best passage may still be missing.")
+
+
+def _head_start(ctx, q, desk, timing):
+    """The first searches of an 'agent' answer, done before the answer model starts: (its text for the
+    model, the clips for the page, usd). None when it came to nothing, and then the model starts by itself."""
+    anth, model, usd = ctx["anth"].with_options(timeout=HEAD_TIMEOUT, max_retries=0), ctx["settings"]["tag_model"], 0.0
+    t = time.monotonic()
+    plan, cost = call_claude_tool(anth, model, HEAD_PLAN_PROMPT.format(
+        q=q, n=HEAD_SEARCHES, people="\n".join(f"{i} | {name}" for i, name in desk.people.items())),
+        HEAD_PLAN_TOOL, 1000, **_no_thinking(model))
+    usd += cost
+    who = [i for i in _mcp_strs(plan.get("scholars"), 5, 120) if i in desk.people]
+    searches = [{"query": s["query"], "arabic_terms": s["arabic_terms"], "scholars": who}
+                for s in (plan.get("searches") or [])[:HEAD_SEARCHES]
+                if isinstance(s, dict) and s.get("query") and _mcp_strs(s.get("arabic_terms"), 12, 80)]
+    timing.append(("plan", time.monotonic() - t))
+    if not searches:
+        return None, [], usd
+    t = time.monotonic()
+    with ThreadPoolExecutor(max_workers=HEAD_SEARCHES) as ex:
+        lists = [found for _, found in ex.map(lambda s: desk.run("search_lectures", s, HEAD_RESULTS), searches)]
+    pool, seen = [], set()
+    for i in range(max(map(len, lists))):  # best of each search first
+        for c in (x[i] for x in lists if i < len(x)):
+            ids = set(c.get("_merged") or [c["chunk_id"]])
+            if not ids & seen:
+                pool.append(c)
+            seen |= ids
+    timing.append(("search", time.monotonic() - t))
+    if not pool:
+        return None, [], usd
+    t = time.monotonic()
+    data, cost = call_claude_tool(anth, model, HEAD_PICK_PROMPT.format(q=q, n=HEAD_PICKS, passages="\n\n".join(
+        f"[{i}] {c['channel']} | \"{c['title']}\"\n{(c.get('text') or '').strip()[:HEAD_PASSAGE]}" for i, c in enumerate(pool, 1))),
+        HEAD_PICK_TOOL, 1500, **_no_thinking(model))
+    usd += cost
+    picks = {}
+    for p in data.get("picks") or []:
+        if isinstance(p, dict) and isinstance(p.get("n"), int) and 0 < p["n"] <= len(pool) and len(picks) < HEAD_PICKS:
+            picks.setdefault(p["n"], " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
+    timing.append(("pick", time.monotonic() - t))
+    t = time.monotonic()
+    parts, clips, read = [], [], set()
+    for n, words in picks.items():
+        c = pool[n - 1]
+        if c["chunk_id"] not in read:  # not already inside the minutes read around an earlier pick
+            window, more = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": HEAD_MINUTES})[1]
+            read |= {w["chunk_id"] for w in window}
+            parts.append(f"video_id: {c['video_id']}\n" + desk.show("read", (window, more)))
+        # a clip shows words under his name, so they must be his ruling and really stand in the passage; one per video
+        if (len(clips) < HEAD_CLIPS and len(words.split()) >= 4 and words in " ".join((c.get("text") or "").split())
+                and c["video_id"] not in {s["video_id"] for s in clips}):
+            clips.append({**source_json(ctx, c, desk.number.get(c["chunk_id"], 0)), "words": words})
+    others = [c for i, c in enumerate(pool, 1) if i not in picks and c["chunk_id"] not in read][:HEAD_OTHERS]
+    note = HEAD_NOTE.format(searches="\n".join("- " + ", ".join(s["arabic_terms"]) for s in searches))
+    text = "\n\n".join([note, *parts, *(["Others found:\n\n" + desk.show("search", others)] if others else [])])
+    timing.append(("read", time.monotonic() - t))
+    return text, clips, usd
+
+
 def _agent_language(ctx, q):
     """The language the answer has to be in: 'Arabic', 'English' (or another language
     in plain Latin letters: the wording to the writer allows for it), or None when that can't be told."""
@@ -6124,16 +6247,16 @@ class _ArchiveDesk:
         return ((not self.channels or slug in self.channels)
                 and (self.speakers is None or not set(self.speakers).isdisjoint(self.ctx["by_video"].get((slug, vid)) or ())))
 
-    def run(self, name, args):
+    def run(self, name, args, results=AGENT_RESULTS):
         """The archive work of one call, touching nothing shared, so calls can run side by side.
-        Returns what `show` turns into text."""
+        Returns what `show` turns into text. `results` is how many passages a search gives."""
         args = args if isinstance(args, dict) else {}
         if name == "search_lectures":
             q = str(args.get("query") or "").strip()[:500]
             terms = _mcp_strs(args.get("arabic_terms"), 12, 80)
             if not q or not terms:
                 raise ValueError("Give a query and arabic_terms.")
-            found, _ = retrieve(self.ctx, q, channels=self.channels, cand_max=AGENT_RESULTS, per_vid=MCP_PER_VIDEO,
+            found, _ = retrieve(self.ctx, q, channels=self.channels, cand_max=results, per_vid=MCP_PER_VIDEO,
                                 angles=_mcp_strs(args.get("other_phrasings"), 3, 300), given_terms=terms,
                                 speakers=self._who(args))
             return "search", _apply_channel_names(self.ctx, self.q, found, self.names)
@@ -6246,6 +6369,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     messages, reminder = [{"role": "user", "content": q}], _agent_reminder(ctx, q)
     usd, taken, answer, cited, failed = 0.0, 0, "", set(), None
     english, redone = _agent_language(ctx, q) == "English", False
+    began, timing, head = time.monotonic(), [], None  # timing: (what, seconds) for each step, in order
 
     def new_sources():
         for n in _cited_numbers(answer, len(desk.shown)):
@@ -6255,20 +6379,35 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
 
     yield ("status", "searching")
     try:
+        head, clips, cost = _head_start(ctx, q, desk, timing)
+        usd += cost
+    except Exception as e:  # an extra: without it the model makes the first searches itself
+        if is_credit_error(e):
+            raise
+        print(f"agent head start skipped: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        desk.shown, desk.number, clips = [], {}, []
+    if head:
+        taken = len(head)
+        messages = [{"role": "user", "content": [{"type": "text", "text": x} for x in (q, head, AGENT_CHECK, reminder)]}]
+        if clips:
+            yield ("clips", clips)
+        yield ("status", "reading")
+    try:
         # past the last search: one turn to be told to write, one if it still asks to search, one to translate
         for turn in range(rounds + 4):
-            text, msg = "", None
+            text, msg, t = "", None, time.monotonic()
             for kind, payload in _agent_turn(ctx["anth"], model, system, messages):
                 if kind == "done":
                     msg = payload
                     continue
                 text += payload
-                if AGENT_MARK not in text or not turn:  # an answer before any search isn't from the archive
+                if AGENT_MARK not in text or not (turn or head):  # an answer before any search isn't from the archive
                     continue
                 body = text.split(AGENT_MARK, 1)[1].lstrip()
                 if not answer:
                     if english and not redone and (len(body) < AGENT_HOLD or _slid_into_arabic(body)):
                         continue  # held back until its language is known; the end of the turn deals with it
+                    timing.append(("first words", time.monotonic() - began))
                     yield ("status", "writing")
                 new = body[len(answer):]
                 if new:
@@ -6278,6 +6417,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                         yield from new_sources()
             usd += claude_cost(model, msg.usage)
             calls = [b for b in msg.content if getattr(b, "type", "") == "tool_use"]
+            timing.append((f"turn {turn + 1}: {msg.usage.output_tokens} tokens, {len(calls)} calls", time.monotonic() - t))
             if answer or msg.stop_reason != "tool_use" or not calls:
                 # held back above, or written without the marker line
                 body = text.split(AGENT_MARK, 1)[-1].strip()
@@ -6307,8 +6447,10 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                     except ValueError as e:
                         return "error", str(e)
 
+                t = time.monotonic()
                 with ThreadPoolExecutor(max_workers=3) as ex:
                     found = list(ex.map(work, run))
+                timing.append(("archive", time.monotonic() - t))
                 for b, (kind, data) in zip(run, found):  # numbered in order, once all are back
                     out = data if kind == "error" else desk.show(kind, data)
                     taken += len(out)
@@ -6317,7 +6459,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
             content = [{"type": "tool_result", "tool_use_id": b.id, "content": out, "is_error": bad} for b, out, bad in results]
             if not over and (turn + 1 >= rounds or taken >= budget):
                 content.append({"type": "text", "text": "That was the last search. Write the answer now from what you have."})
-            elif turn < 2:
+            elif turn < 2 and not head:  # with a head start it was told at the outset
                 content.append({"type": "text", "text": AGENT_CHECK if turn else AGENT_NUDGE})
             content.append({"type": "text", "text": reminder})
             messages += [{"role": "assistant", "content": msg.content}, {"role": "user", "content": content}]
@@ -6338,7 +6480,10 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     answer += "".join(f" [{n}]" for n in _uncited_quotes(answer, desk.shown))  # for the lookup below only
     yield from new_sources()
     seen = {cid for c in desk.shown for cid in c.get("_merged") or [c["chunk_id"]]}
-    yield ("done", {"usd": usd, "relevant": relevant_refs(desk.shown, sorted(cited)),
+    timing.append(("total", time.monotonic() - began))
+    timed = "; ".join(f"{what} {sec:.1f}s" for what, sec in timing)
+    print(f"agent answer timing: {timed}", flush=True)
+    yield ("done", {"usd": usd, "timing": timed, "relevant": relevant_refs(desk.shown, sorted(cited)),
                     "coverage": {"moments": len(seen), "videos": len({c["video_id"] for c in desk.shown}),
                                  "channels": len({desk.shown[n - 1]["_slug"] for n in cited})}})
 

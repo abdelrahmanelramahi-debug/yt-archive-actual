@@ -95,6 +95,26 @@ export function MoreScholars({ total, names, open, onToggle, children }: {
   );
 }
 
+/* The first moments found, to watch while the answer is still being written. They were picked quickly, so
+   they are marked as not checked yet, and the answer takes their place. */
+export type Clip = MomentSource & { words: string };
+export function EarlyClips({ clips }: { clips: Clip[] }) {
+  const { t } = useLang();
+  if (!clips.length) return null;
+  return (
+    <section className="fade-up mt-8" aria-label={t("clips.title")}>
+      <h3 className="font-serif text-[15px] font-medium text-ink">{t("clips.title")}</h3>
+      <p className="mt-0.5 text-[13px] text-muted">{t("clips.note")}</p>
+      {clips.map((c) => (
+        <div key={c.url} className="mt-4">
+          <p dir="auto" className="text-[14px] font-semibold text-ink">{c.channel}</p>
+          <MomentCard lines={[`${c.words} [${c.n}]`]} sources={[c]} />
+        </div>
+      ))}
+    </section>
+  );
+}
+
 /* A scholar's own words with the video they come from. The whole video row is the link. */
 export function MomentCard({ lines, sources }: { lines: string[]; sources: MomentSource[] }) {
   const { t } = useLang();
