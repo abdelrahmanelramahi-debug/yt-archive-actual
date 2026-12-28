@@ -8,6 +8,7 @@ import {
   signInAnonymously,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
+  sendPasswordResetEmail,
   signOut as fbSignOut,
   type User,
 } from "firebase/auth";
@@ -29,6 +30,7 @@ export const signInWithGoogle = () => signInWithPopup(auth, new GoogleAuthProvid
 export const continueAsGuest = () => signInAnonymously(auth); // guest mode (a real anonymous session)
 export const signUpEmail = (email: string, pw: string) => createUserWithEmailAndPassword(auth, email, pw);
 export const signInEmail = (email: string, pw: string) => signInWithEmailAndPassword(auth, email, pw);
+export const resetPassword = (email: string) => sendPasswordResetEmail(auth, email);
 export const signOutUser = () => fbSignOut(auth);
 
 // the Firebase ID token for the current user, sent to the API so the server can verify who's asking
