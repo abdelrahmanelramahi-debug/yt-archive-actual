@@ -26,7 +26,7 @@ from urllib.parse import quote, unquote
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
-from itertools import combinations
+from itertools import combinations, product
 from pathlib import Path
 from threading import Lock, Thread, local
 from queue import Queue, Empty
@@ -3301,14 +3301,42 @@ KW_MEET = 400     # moments of one channel in which the things a question is abo
 KW_PAIR_TERMS = 8  # how many of the caller's terms are tried two by two (28 pairs)
 
 
+# norm_text only takes ال off words of five letters or more, so a two-letter word is indexed apart from its
+# own forms with it: حج, الحج, بالحج. The search asks for all of them. Left out: particles, and the words
+# that ال turns into another one (له into الله).
+_AL_FORMS = ("", "ال", "وال", "بال", "فال", "كال", "لل", "ولل")
+_AL_NEVER = set("له لي ذي تي ان لا لم لن من في عن ما او ام اي اذ قد هل كم كي لو هو هي به بي ها يا كل مع ثم".split())
+
+
+def _al_forms(tok):
+    """The ways the index holds a word of the search: itself, and for a two-letter word its forms with ال."""
+    bare = next((tok[len(x):] for x in sorted(_AL_FORMS, key=len, reverse=True) if x and tok.startswith(x)
+                 and len(tok) - len(x) == 2), tok)
+    if len(bare) != 2 or bare in _AL_NEVER or not re.fullmatch("[ء-ي]+", bare):
+        return [tok]
+    return [x + bare for x in _AL_FORMS]
+
+
 def _fts_phrases(terms):
-    """The search terms as FTS phrases (normalised; a lone word also matches as a prefix), de-duplicated."""
+    """The search terms as FTS phrases (normalised; a lone word also matches as a prefix), de-duplicated.
+    A phrase with a short word in it becomes ("a" OR "b" ...), its plain form first."""
     parts = []
     for t in terms:
         toks = norm_text(t).split()
-        if toks:
-            parts.append('"' + " ".join(toks) + '"' + ("*" if len(toks) == 1 and len(toks[0]) >= 3 else ""))
+        if not toks:
+            continue
+        forms = [_al_forms(w) for w in toks]
+        if sum(len(f) > 1 for f in forms) > 2:  # no real term has three; keeps the query small
+            forms = [[w] for w in toks]
+        star = "*" if len(toks) == 1 and len(toks[0]) >= 3 and len(forms[0]) == 1 else ""
+        ways = [f'"{" ".join(w)}"{star}' for w in product(*forms)]
+        parts.append(ways[0] if len(ways) == 1 else "(" + " OR ".join(ways) + ")")
     return list(dict.fromkeys(parts))
+
+
+def _phrase_words(ph):
+    """The words of one of _fts_phrases' phrases, in their plain form."""
+    return ph.split(" OR ")[0].strip('("*)').split()
 
 
 def _kw_rows(rows):
@@ -3351,10 +3379,10 @@ def kw_pair_search(ch, terms, limit=KW_RARE_PER, keep=None):
     only = _kw_only(con, keep)
     try:
         # a phrase counts as a pair of its own words too: nobody may say "hotel soap", yet the two words meet
-        inside = [tuple(f'"{w}"*' for w in ws) for ws in (ph.strip('"*').split() for ph in parts)
+        inside = [tuple(f'"{w}"*' for w in ws) for ws in (_phrase_words(ph) for ph in parts)
                   if len(ws) == 2 and min(map(len, ws)) > 2]
         for a, b in dict.fromkeys([*combinations(parts, 2), *inside]):
-            wa, wb = a.strip('"*').split(), b.strip('"*').split()
+            wa, wb = _phrase_words(a), _phrase_words(b)
             if any(min(len(x), len(y)) > 2 and (x.startswith(y) or y.startswith(x)) for x in wa for y in wb):
                 continue  # two forms of one word (or a phrase and its own word) always meet
             both = f"{a} AND {b}"
