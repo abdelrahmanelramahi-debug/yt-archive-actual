@@ -30,3 +30,23 @@ export function splitScholars(text: string): [string, string, string] {
 
 /* The whole answer without the line, for where nothing folds. */
 export const unfolded = (text: string): string => splitScholars(text).filter(Boolean).join("\n");
+
+/* The first scholar's name and quote, to open the answer with, and the text without that quote (so it isn't
+   shown twice). Null when there is none, or, while the answer is being written, until the quote is whole. */
+export function leadQuote(text: string, writing = false): { name: string; quote: string[]; rest: string } | null {
+  const lines = text.split("\n");
+  const head = lines.findIndex((l) => SECTION.test(l));
+  if (head < 0) return null;
+  const isQuote = (l: string) => /^\s*>/.test(l);
+  let from = head + 1;
+  while (from < lines.length && !isQuote(lines[from]) && !SECTION.test(lines[from])) from++;
+  if (from >= lines.length || !isQuote(lines[from])) return null;
+  let to = from;
+  while (to < lines.length && isQuote(lines[to])) to++;
+  if (writing && to === lines.length) return null;
+  return {
+    name: lines[head].match(SECTION)![1].replace(/\*\*/g, "").trim(),
+    quote: lines.slice(from, to).map((l) => l.replace(/^\s*>\s?/, "")),
+    rest: [...lines.slice(0, from), ...lines.slice(to)].join("\n"),
+  };
+}

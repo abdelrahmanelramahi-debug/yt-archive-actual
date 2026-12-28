@@ -172,3 +172,21 @@ export function MomentCard({ lines, sources }: { lines: string[]; sources: Momen
     </figure>
   );
 }
+
+/* What a "By scholar" answer opens with: the first scholar's words and their video. While the answer is still
+   being written it holds the place, so the text below doesn't jump when the card arrives. */
+export function LeadCard({ lead, sources }: { lead: { name: string; quote: string[] } | null; sources: MomentSource[] }) {
+  if (!lead)
+    return (
+      <div aria-hidden className="mb-6 animate-pulse">
+        <div className="h-5 w-40 rounded bg-line" />
+        <div className="my-4 h-[290px] rounded-xl border border-line bg-raised sm:h-[220px]" />
+      </div>
+    );
+  return (
+    <section className="mb-6">
+      <p dir="auto" className="font-serif text-[1.05rem] font-medium leading-snug text-ink">{lead.name}</p>
+      <MomentCard lines={lead.quote} sources={sources} />
+    </section>
+  );
+}
