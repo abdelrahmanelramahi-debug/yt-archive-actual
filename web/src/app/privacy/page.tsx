@@ -43,7 +43,8 @@ export default function PrivacyPage() {
         (Anthropic&rsquo;s Claude) which generates the answer from the relevant transcript excerpts. Please
         avoid including sensitive personal information in your questions. Answers link to public YouTube
         videos at the cited moments; opening a link takes you to YouTube under its own terms and privacy
-        policy.
+        policy. Answers in the &ldquo;By scholar&rdquo; style also show each video&rsquo;s preview picture, which
+        your browser loads from YouTube&rsquo;s image server.
       </p>
 
       <h2>Using La Tafti in Claude</h2>

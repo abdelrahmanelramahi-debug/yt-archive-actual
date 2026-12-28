@@ -9,6 +9,7 @@ import SignIn from "./SignIn";
 import UpdatePopup from "./UpdatePopup";
 import ClaudePanel from "./ClaudePanel";
 import { useArchiveStatus, StatusBanner } from "./ArchiveStatus";
+import { MomentCard, TimeLinks } from "./Moments";
 
 const DAILY_CAP = 20; // free answers per user per day (keep in sync with the server's cap)
 const GUEST_CAP = 2; // free questions for a guest (anonymous) before they're asked to sign up
@@ -49,6 +50,10 @@ type Turn = {
   stage?: string;
   error?: string;
 };
+
+// how an answer is written: by point, as quotes, or scholar by scholar with the moments to watch
+type AnswerStyle = "topical" | "verbatim" | "moments";
+const asStyle = (s?: string): AnswerStyle => (s === "verbatim" || s === "moments" ? s : "topical");
 
 type Line = { ts: string | null; text: string };
 type Source = {
@@ -98,10 +103,10 @@ const EMPTY_COV: Coverage = { moments: 0, videos: 0, channels: 0 };
 
 // An answer being written: what has arrived so far, how many of its events (`seen`), and the brain
 // job to reconnect to if the connection drops.
-type StreamState = { text: string; acc: string; srcs: Source[]; gotDelta: boolean; seen: number; jobId: string | null };
+type StreamState = { text: string; style: AnswerStyle; acc: string; srcs: Source[]; gotDelta: boolean; seen: number; jobId: string | null };
 
 // The answer in progress, kept so a page the phone reloaded can reconnect to it.
-type Pending = { id: string; q: string; uid: string; t: number };
+type Pending = { id: string; q: string; uid: string; t: number; style?: AnswerStyle };
 const PENDING_KEY = "pendingAnswer";
 function savePending(p: Pending) {
   try {
@@ -845,8 +850,9 @@ export default function Home() {
   const [mode, setMode] = useState("standard");
   const [customMoments, setCustomMoments] = useState(1500); // admin "custom" depth: moments read in
   const [customTokens, setCustomTokens] = useState(16000);  // admin "custom" depth: answer length (tokens)
-  const [style, setStyle] = useState<"topical" | "verbatim">("topical"); // how the answer is written
-  const [answerStyle, setAnswerStyle] = useState<"topical" | "verbatim">("topical"); // the displayed answer's style
+  const [style, setStyle] = useState<AnswerStyle>("topical"); // how the answer is written
+  const [answerStyle, setAnswerStyle] = useState<AnswerStyle>("topical"); // the displayed answer's style
+  const [streamSrcs, setStreamSrcs] = useState<Source[]>([]); // "moments" style: sources that came so far
   const [totals, setTotals] = useState<{ moments: number; videos: number } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true); // open by default (desktop)
   const [chats, setChats] = useState<ChatDoc[]>([]);
@@ -976,7 +982,7 @@ export default function Home() {
   }, [user]);
 
   // save one answered question to history; load / delete past ones from the sidebar
-  async function saveChat(q: string, answer: string | null, sources: Source[], coverage: Coverage, cost?: number, relevant?: Ref[]) {
+  async function saveChat(q: string, asked: AnswerStyle, answer: string | null, sources: Source[], coverage: Coverage, cost?: number, relevant?: Ref[]) {
     if (!user || !answer) return;
     try {
       await addDoc(collection(db, "users", user.uid, "chats"), {
@@ -988,9 +994,7 @@ export default function Home() {
         cost_usd: cost ?? null,
         // the relevant moments as compact refs (~50 bytes each), so a reopened chat can still download them
         relevant: (relevant ?? []).map((r) => ({ c: r.c, s: r.s })),
-        // the style the answer was actually asked in (`style`); answerStyle is the displayed copy and
-        // lags a render behind when saving right after asking, so it would save the wrong style.
-        style,
+        style: asked, // the style this answer was asked in, whatever the toggle says by now
         createdAt: serverTimestamp(),
       });
     } catch {
@@ -1224,7 +1228,7 @@ export default function Home() {
     }
     setView("research");
     setAsked(c.q);
-    setAnswerStyle(c.style === "verbatim" ? "verbatim" : "topical");
+    setAnswerStyle(asStyle(c.style));
     setResult({ q: c.q, empty: false, answer: c.answer, sources: c.sources || [], coverage: c.coverage, cost_usd: isAdmin ? c.cost_usd ?? undefined : undefined, relevant: c.relevant });
     setStatus("done");
     setStreamText("");
@@ -1292,6 +1296,7 @@ export default function Home() {
     setStatus("loading");
     setStage(0);
     setStreamText("");
+    setStreamSrcs([]);
     setResult(null);
     setError("");
     setReturnY(null);
@@ -1336,7 +1341,7 @@ export default function Home() {
       setResult(data);
       setStatus("done");
       setCurrentChatId(null);
-      saveChat(text, data.answer, data.sources || [], data.coverage, data.cost_usd, data.relevant);
+      saveChat(text, style, data.answer, data.sources || [], data.coverage, data.cost_usd, data.relevant);
     } catch {
       setError(t("err.server"));
       setStatus("error");
@@ -1371,7 +1376,7 @@ export default function Home() {
       }
       throw new Error("stream unavailable");
     }
-    await followAnswer({ text, acc: "", srcs: [], gotDelta: false, seen: 0, jobId: null }, r.body);
+    await followAnswer({ text, style, acc: "", srcs: [], gotDelta: false, seen: 0, jobId: null }, r.body);
   }
 
   // Drive the UI from an answer's events until it finishes. The answer runs as a job on the brain,
@@ -1467,7 +1472,7 @@ export default function Home() {
         if (ev === "job") {
           // not one of the answer's own events (so not counted): the id to reconnect with
           st.jobId = obj.id || null;
-          if (st.jobId && user) savePending({ id: st.jobId, q: st.text, uid: user.uid, t: Date.now() });
+          if (st.jobId && user) savePending({ id: st.jobId, q: st.text, uid: user.uid, t: Date.now(), style: st.style });
           continue;
         }
         st.seen++;
@@ -1479,8 +1484,10 @@ export default function Home() {
           st.acc += obj.text || "";
           scheduleRender();
         } else if (ev === "source") {
-          // the brain streams sources after the answer; collect them and show them once it's done
+          // the brain streams sources after the answer; collect them and show them once it's done. In
+          // the "moments" style they come while it writes, and light up the watch links as they arrive.
           st.srcs.push(obj as Source);
+          if (st.style === "moments") setStreamSrcs([...st.srcs]);
         } else if (ev === "empty") {
           clearPending();
           setResult({ q: st.text, empty: true, answer: null, sources: [], coverage: EMPTY_COV });
@@ -1508,7 +1515,7 @@ export default function Home() {
     setStatus("done");
     setLive(false);
     setCurrentChatId(null);
-    saveChat(st.text, st.acc, st.srcs, coverage, cost, relevant);
+    saveChat(st.text, st.style, st.acc, st.srcs, coverage, cost, relevant);
   }
 
   // An answer still being written when the page was closed or reloaded (a phone does this to
@@ -1523,14 +1530,15 @@ export default function Home() {
       return;
     }
     setAsked(p.q);
-    setAnswerStyle(style);
+    setAnswerStyle(asStyle(p.style));
     setStatus("loading");
     setStage(0);
     setStreamText("");
+    setStreamSrcs([]);
     setResult(null);
     setError("");
     setLive(true);
-    followAnswer({ text: p.q, acc: "", srcs: [], gotDelta: false, seen: 0, jobId: p.id }, null).catch(() => {
+    followAnswer({ text: p.q, style: asStyle(p.style), acc: "", srcs: [], gotDelta: false, seen: 0, jobId: p.id }, null).catch(() => {
       setError(t("err.interrupted"));
       setStatus("error");
       setLive(false);
@@ -1734,7 +1742,7 @@ export default function Home() {
                 {/* the controls sit in one group; the "pick a channel" note floats outside it (out of the
                     layout), so nothing shifts when it appears: to the left of the controls, or - on a
                     phone in Research, where the row is full - just above them */}
-                <div className="relative flex items-center gap-2">
+                <div className="relative flex flex-wrap items-center justify-end gap-2">
                   {noneSelected && (
                     <span
                       className={`pointer-events-none absolute whitespace-nowrap text-[13px] text-danger ${
@@ -1840,19 +1848,19 @@ export default function Home() {
       {!chatView && asked && (
         <section className="mt-9">
           {/* topical answers are AI-synthesized, so flag that up front (verbatim quotes don't need it) */}
-          {answerStyle === "topical" && (status === "streaming" || (status === "done" && result && !result.empty)) && (
+          {answerStyle !== "verbatim" && (status === "streaming" || (status === "done" && result && !result.empty)) && (
             <div dir="auto" className="mb-5 flex items-start gap-2 rounded-lg border border-gold/30 bg-gold/[0.05] px-3.5 py-2.5 text-[12.5px] leading-relaxed text-gold2">
               <svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden className="mt-0.5 shrink-0">
                 <path d="M12 9v4m0 4h.01M10.3 3.9 2 18a2 2 0 0 0 1.7 3h16.6a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
-              <span>{t("style.disclaimer")}</span>
+              <span>{t(answerStyle === "moments" ? "moments.disclaimer" : "style.disclaimer")}</span>
             </div>
           )}
           <div className="flex items-start justify-between gap-4">
             <h2 dir="auto" className="min-w-0 font-serif text-[1.4rem] font-medium leading-snug text-ink">
               {asked}
             </h2>
-            {status === "done" && result && !result.empty && result.sources.length > 0 ? (
+            {answerStyle === "moments" ? null /* the videos are in the answer itself */ : status === "done" && result && !result.empty && result.sources.length > 0 ? (
               <button
                 type="button"
                 onClick={() => document.getElementById("sources")?.scrollIntoView({ behavior: "smooth", block: "start" })}
@@ -1881,7 +1889,7 @@ export default function Home() {
           {status === "loading" && <Loading stage={stage} moments={momentsLabel} />}
 
           {status === "streaming" && (
-            <StreamingAnswer text={streamText} question={asked ?? undefined} onCite={scrollToSource} />
+            <StreamingAnswer text={streamText} question={asked ?? undefined} onCite={scrollToSource} moments={answerStyle === "moments" ? streamSrcs : undefined} />
           )}
 
           {status === "error" && (
@@ -1890,7 +1898,7 @@ export default function Home() {
             </div>
           )}
 
-          {status === "done" && result && <AnswerView result={result} onCite={scrollToSource} />}
+          {status === "done" && result && <AnswerView result={result} onCite={scrollToSource} style={answerStyle} />}
         </section>
       )}
 
@@ -2754,17 +2762,18 @@ function VideoList({ groups }: { groups: VideoGroup[] }) {
   );
 }
 
-/* Topical (synthesized, the default) vs. Verbatim (the speakers' own words, original language). */
-function StyleToggle({ value, onChange }: { value: "topical" | "verbatim"; onChange: (s: "topical" | "verbatim") => void }) {
+/* Topical (synthesized, the default), Verbatim (the speakers' own words, original language), or By
+   scholar (on trial, to replace both: each scholar's position, key words and the moment to watch). */
+function StyleToggle({ value, onChange }: { value: AnswerStyle; onChange: (s: AnswerStyle) => void }) {
   const { t } = useLang();
   return (
     <div className="inline-flex shrink-0 rounded-lg border border-line bg-raised/60 p-0.5 text-[12px]">
-      {(["topical", "verbatim"] as const).map((s) => (
+      {(["topical", "verbatim", "moments"] as const).map((s) => (
         <button
           key={s}
           type="button"
           onClick={() => onChange(s)}
-          className={`rounded-md px-2.5 py-1 transition ${value === s ? "bg-accent/12 font-medium text-accent" : "text-faint hover:text-ink"}`}
+          className={`whitespace-nowrap rounded-md px-1.5 py-1 transition sm:px-2.5 ${value === s ? "bg-accent/12 font-medium text-accent" : "text-faint hover:text-ink"}`}
         >
           {t(`style.${s}`)}
         </button>
@@ -2827,13 +2836,13 @@ function Loading({ stage, moments }: { stage: number; moments?: string }) {
 
 /* The answer as it streams in, with a blinking caret, and the evidences appearing beneath it as
    the answer references them. AnswerView takes over (with the cost line) once the stream finishes. */
-function StreamingAnswer({ text, question, onCite }: { text: string; question?: string; onCite: (n: number, e?: React.MouseEvent) => void }) {
+function StreamingAnswer({ text, question, onCite, moments }: { text: string; question?: string; onCite: (n: number, e?: React.MouseEvent) => void; moments?: Source[] }) {
   // The evidences are intentionally not shown here — they stream in after the answer and appear once
   // it's done, so the text stays smooth while it writes.
   return (
     <div className="fade-up mt-6">
       <article dir={answerDir(stripEchoedQuestion(text, question))} className="max-w-[66ch] text-[16px] leading-[1.8] text-ink">
-        {renderAnswer(stripEchoedQuestion(text, question), onCite)}
+        {renderAnswer(stripEchoedQuestion(text, question), onCite, moments)}
         <span
           className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.18em] animate-pulse bg-accent align-middle"
           aria-hidden
@@ -2863,7 +2872,7 @@ function SourcesList({ sources, actions }: { sources: Source[]; actions?: React.
   );
 }
 
-function AnswerView({ result, onCite }: { result: Answer; onCite: (n: number, e?: React.MouseEvent) => void }) {
+function AnswerView({ result, onCite, style }: { result: Answer; onCite: (n: number, e?: React.MouseEvent) => void; style: AnswerStyle }) {
   const { t } = useLang();
   if (result.empty || !result.answer) {
     return (
@@ -2876,7 +2885,7 @@ function AnswerView({ result, onCite }: { result: Answer; onCite: (n: number, e?
   return (
     <div className="fade-up mt-6">
       <article dir={answerDir(stripEchoedQuestion(result.answer, result.q))} className="max-w-[66ch] text-[16px] leading-[1.8] text-ink">
-        {renderAnswer(stripEchoedQuestion(result.answer, result.q), onCite)}
+        {renderAnswer(stripEchoedQuestion(result.answer, result.q), onCite, style === "moments" ? result.sources : undefined)}
       </article>
 
       {/* provenance + actual cost (clear, echoing the header pill) */}
@@ -2902,7 +2911,15 @@ function AnswerView({ result, onCite }: { result: Answer; onCite: (n: number, e?
         </span>
       </div>
 
-      {result.sources.length ? (
+      {result.sources.length && style === "moments" ? (
+        // every moment is already beside its words above: the full cards and transcripts fold away
+        <details className="group/all mt-6">
+          <summary className="cursor-pointer text-[13px] font-medium text-muted transition hover:text-ink">
+            {t("moments.all", { n: result.sources.length })}
+          </summary>
+          <SourcesList sources={result.sources} actions={<DownloadAll result={result} />} />
+        </details>
+      ) : result.sources.length ? (
         <SourcesList sources={result.sources} actions={<DownloadAll result={result} />} />
       ) : (
         <div className="mt-7">
@@ -3288,6 +3305,7 @@ function QuoteList({ quotes }: { quotes: Quote[] }) {
 /* Lightweight renderer: paragraphs, headings, bullets, **bold**, and [n] citation chips.
    Line-based so a "### Heading" is caught even when the model glues it to the next line. */
 const HEADING = /^\s*(#{1,4})\s+(.*)$/;
+const QUOTE = /^\s*>\s?/;
 const BULLET = /^\s*([-*•]|\d+[.)])\s+/;
 
 /* The model often opens by echoing the question as a heading; the page already shows the
@@ -3314,13 +3332,17 @@ function stripEchoedQuestion(answer: string, question?: string): string {
 // left over right-aligned Arabic quotes, or an Arabic speaker label flipping an English quote). Mixed
 // English/Arabic within a line is still ordered correctly by the browser's bidi algorithm. Verbatim
 // answers are mostly their quotes, so they follow the quotes' script.
-function answerDir(text: string): "rtl" | "ltr" {
+// The quoted lines of a "moments" answer don't count: they keep their own direction in their cards.
+function answerDir(answer: string): "rtl" | "ltr" {
+  const text = answer.replace(/^\s*>.*$/gm, "");
   const ar = (text.match(/[؀-ۿ]/g) || []).length;
   const lat = (text.match(/[A-Za-z]/g) || []).length;
   return ar > lat ? "rtl" : "ltr";
 }
 
-function renderAnswer(text: string, onCite: (n: number, e?: React.MouseEvent) => void) {
+// With `moments` (the answer's sources so far) the answer is in the "moments" style: "> " blocks become
+// quote cards with their video, and every citation a link that opens the video at that time.
+function renderAnswer(text: string, onCite: (n: number, e?: React.MouseEvent) => void, moments?: Source[]) {
   const lines = text.split("\n");
   const out: React.ReactNode[] = [];
   let i = 0;
@@ -3337,10 +3359,20 @@ function renderAnswer(text: string, onCite: (n: number, e?: React.MouseEvent) =>
     if (h) {
       out.push(
         <h3 key={key++} className="mb-2 mt-6 font-serif text-[1.15rem] font-medium text-ink">
-          {inline(h[2], `h-${key}`, onCite)}
+          {inline(h[2], `h-${key}`, onCite, moments)}
         </h3>
       );
       i++;
+      continue;
+    }
+
+    if (moments && QUOTE.test(line)) {
+      const block: string[] = [];
+      while (i < lines.length && QUOTE.test(lines[i])) {
+        block.push(lines[i].replace(QUOTE, ""));
+        i++;
+      }
+      out.push(<MomentCard key={key++} lines={block} sources={moments} />);
       continue;
     }
 
@@ -3356,7 +3388,7 @@ function renderAnswer(text: string, onCite: (n: number, e?: React.MouseEvent) =>
           {items.map((it, li) => (
             <li key={li} className="flex gap-2.5">
               <span className="mt-[0.7em] h-1 w-1 shrink-0 rounded-full bg-gold" />
-              <span className="min-w-0 flex-1">{inline(it, `${k}-${li}`, onCite)}</span>
+              <span className="min-w-0 flex-1">{inline(it, `${k}-${li}`, onCite, moments)}</span>
             </li>
           ))}
         </ul>
@@ -3366,13 +3398,13 @@ function renderAnswer(text: string, onCite: (n: number, e?: React.MouseEvent) =>
 
     // gather a paragraph: consecutive lines that aren't blank, headings, or bullets
     const para: string[] = [];
-    while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !BULLET.test(lines[i])) {
+    while (i < lines.length && lines[i].trim() && !HEADING.test(lines[i]) && !BULLET.test(lines[i]) && !(moments && QUOTE.test(lines[i]))) {
       para.push(lines[i]);
       i++;
     }
     out.push(
       <p key={key++} className="my-3.5">
-        {inline(para.join(" "), `p-${key}`, onCite)}
+        {inline(para.join(" "), `p-${key}`, onCite, moments)}
       </p>
     );
   }
@@ -3382,7 +3414,7 @@ function renderAnswer(text: string, onCite: (n: number, e?: React.MouseEvent) =>
 
 /* inline: **bold** (may contain *italic*), *italic*, and [n] / [n, m] citations.
    Bold is matched lazily so it spans nested single-* italics; italics are parsed within. */
-function inline(text: string, key: string, onCite: (n: number, e?: React.MouseEvent) => void) {
+function inline(text: string, key: string, onCite: (n: number, e?: React.MouseEvent) => void, moments?: Source[]) {
   const nodes: React.ReactNode[] = [];
   // 1) pull out citation chips first (they don't nest with emphasis)
   const parts = text.split(/(\[\d+(?:\s*,\s*\d+)*\])/g).filter(Boolean);
@@ -3390,6 +3422,10 @@ function inline(text: string, key: string, onCite: (n: number, e?: React.MouseEv
     const cite = p.match(/^\[(\d+(?:\s*,\s*\d+)*)\]$/);
     if (cite) {
       const nums = cite[1].split(",").map((x) => parseInt(x.trim(), 10));
+      if (moments) {
+        nodes.push(<TimeLinks key={`${key}-c${pi}`} nums={nums} said={parts[pi - 1] ?? ""} sources={moments} />);
+        return;
+      }
       nodes.push(
         <span key={`${key}-c${pi}`} dir="ltr" className="cites">
           {nums.map((n, j) => (

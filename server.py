@@ -176,7 +176,7 @@ class AskRequest(BaseModel):
     channels: list[str] | None = None  # slugs to limit the search to; None/empty = all
     speakers: list[str] | None = None  # speaker ids to limit it to, within those channels; None/empty = everyone
     mode: str | None = None            # quick | standard | deep
-    style: str | None = None           # topical (default) | verbatim
+    style: str | None = None           # topical (default) | verbatim | moments
     channel_names: dict[str, dict[str, str]] | None = None  # slug -> {en, ar} admin name overrides
     cand_max: int | None = None        # admin "custom" depth: moments to read in (clamped in the brain)
     answer_max: int | None = None      # admin "custom" depth: answer length in tokens (clamped)
@@ -535,7 +535,7 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
         if blocked:
             return {"state": "error", "error": blocked}
         mode = req.mode if req.mode in brain.MODES else None
-        style = req.style if req.style in ("topical", "verbatim") else None
+        style = req.style if req.style in ("topical", "verbatim", "moments") else None
         ask = AskRequest(question=q, channels=req.channels, mode=mode, style=style, channel_names=req.channel_names)
         job = _start_job(ctx, q, ask, uid)
     deadline = time.time() + max(1.0, min(110.0, req.wait or MCP_RESEARCH_WAIT))
