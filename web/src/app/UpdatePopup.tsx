@@ -75,7 +75,10 @@ const Star = (
 const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   {
     id: "2026-12-28l",
-    items: [{ key: "front", icon: Star }],
+    items: [
+      { key: "whole", icon: WhoSaid },
+      { key: "front", icon: Star },
+    ],
   },
   {
     id: "2026-12-28k",

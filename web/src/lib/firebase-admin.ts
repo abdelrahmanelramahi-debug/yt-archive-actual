@@ -2,6 +2,7 @@
 // cleanly into Vercel functions). We verify Firebase ID tokens with `jose` against Google's public
 // keys, and read/write the per-user usage doc through the Firestore REST API with a service-account
 // access token. Needs: FIREBASE_PROJECT_ID, FIREBASE_CLIENT_EMAIL, FIREBASE_PRIVATE_KEY.
+import { createHmac } from "node:crypto";
 import { jwtVerify, createRemoteJWKSet, importPKCS8, SignJWT } from "jose";
 
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "latafti";
@@ -283,6 +284,40 @@ export async function getHistory(uid: string, id: string): Promise<Record<string
   if (!r.ok) throw new Error(`history read failed: ${r.status}`);
   const j = (await r.json()) as { fields?: Record<string, FsValue> };
   return fromFields(j.fields);
+}
+
+// ---- Shared answers (shared/{id}): public copies their owners made a link to. The id can't be guessed, and is
+// the same each time one answer is shared.
+export const sharedId = (uid: string, id: string) =>
+  createHmac("sha256", process.env.FIREBASE_PRIVATE_KEY || "").update(`share:${uid}/${id}`).digest("base64url").slice(0, 22);
+
+export async function shareAnswer(uid: string, id: string): Promise<boolean> {
+  const c = await getHistory(uid, id);
+  if (!c?.answer || c.kind === "chat" || c.partial) return false;
+  const token = await accessToken();
+  const copy = { q: c.q, answer: c.answer, sources: c.sources, coverage: c.coverage, style: c.style, searched: c.searched ?? null, sharedAt: new Date() };
+  const r = await fetch(`${FS_DB}/shared/${sharedId(uid, id)}`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ fields: (toFs(copy).mapValue as { fields: Record<string, FsValue> }).fields }),
+  });
+  if (!r.ok) throw new Error(`share failed: ${r.status}`);
+  return true;
+}
+
+export async function unshareAnswer(uid: string, id: string): Promise<void> {
+  const token = await accessToken();
+  const r = await fetch(`${FS_DB}/shared/${sharedId(uid, id)}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+  if (!r.ok && r.status !== 404) throw new Error(`unshare failed: ${r.status}`);
+}
+
+export async function getShared(id: string): Promise<Record<string, unknown> | null> {
+  if (!/^[A-Za-z0-9_-]{22}$/.test(id)) return null;
+  const token = await accessToken();
+  const r = await fetch(`${FS_DB}/shared/${id}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (r.status === 404) return null;
+  if (!r.ok) throw new Error(`shared read failed: ${r.status}`);
+  return fromFields(((await r.json()) as { fields?: Record<string, FsValue> }).fields);
 }
 
 // Whether the account still exists and isn't disabled (checked when Claude renews its access).
