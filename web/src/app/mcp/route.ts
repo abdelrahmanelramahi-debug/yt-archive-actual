@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { siteOrigin, verifyAccess, metadataUrl, MCP_SCOPE, type Grant } from "../../lib/mcp-auth";
+import { trialStyle } from "../../lib/trial-style";
 import { consumeMcp, consumeDaily, getMcpGen, isAdminEmail, refundUse } from "../../lib/firebase-admin";
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
 import { research, historyList, historyOpen, toolText, UPDATING, type ToolResult } from "../../lib/mcp-research";
@@ -236,7 +237,7 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
     if (name === "check_research") {
       const jobId = typeof args.job_id === "string" ? args.job_id.trim() : "";
       if (!/^[0-9a-f]{32}$/.test(jobId)) return toolText("Give the job_id that research returned.", true);
-      return await research(g.sub, { job_id: jobId });
+      return await research(g.sub, { job_id: jobId }, undefined, isAdminEmail(g.em));
     }
     if (name === "my_history") return await historyList(g.sub);
     if (name === "open_saved") return await historyOpen(g.sub, typeof args.id === "string" ? args.id.trim() : "");
@@ -255,10 +256,12 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
     const names = await channelNameOverrides();
     const depth = ["quick", "standard", "deep"].includes(String(args.depth)) ? String(args.depth) : undefined;
     const style = ["topical", "verbatim", "moments"].includes(String(args.style)) ? String(args.style) : undefined;
+    const admin = isAdminEmail(g.em);
     return await research(
       g.sub,
-      { question, channels: allow.channels, mode: depth, style, channel_names: Object.keys(names).length ? names : undefined },
-      used.remaining
+      { question, channels: allow.channels, mode: depth, style: trialStyle(style, admin), channel_names: Object.keys(names).length ? names : undefined },
+      used.remaining,
+      admin
     );
   } catch {
     return toolText("La Tafti couldn't do that just now - try again in a moment.", true);

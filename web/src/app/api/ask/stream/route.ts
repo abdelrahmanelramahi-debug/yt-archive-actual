@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { verifyIdToken, consumeDaily, consumeChat, refundUse } from "../../../../lib/firebase-admin";
 import { withoutCost } from "../../../../lib/no-cost";
 import { allowedChannels, channelNameOverrides } from "../../../../lib/channels";
+import { trialStyle } from "../../../../lib/trial-style";
 
 // Streams the brain's Server-Sent Events straight through to the browser. Runs server-side only,
 // so the brain URL + key never reach the client. The page falls back to /api/ask on any failure.
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest) {
   const channels = Array.isArray(body?.channels) ? body.channels : undefined;
   const speakers = Array.isArray(body?.speakers) ? body.speakers : undefined; // searched within the channels below
   const mode = typeof body?.mode === "string" ? body.mode : undefined;
-  const style = typeof body?.style === "string" ? body.style : undefined;
+  const style = trialStyle(typeof body?.style === "string" ? body.style : undefined, auth.admin);
   // chat mode: one message in a conversation (its own, cheaper daily allowance). The earlier turns
   // come from the page; the brain re-checks and clips them, so this only bounds the size.
   const chat = body?.chat === true;

@@ -176,7 +176,7 @@ class AskRequest(BaseModel):
     channels: list[str] | None = None  # slugs to limit the search to; None/empty = all
     speakers: list[str] | None = None  # speaker ids to limit it to, within those channels; None/empty = everyone
     mode: str | None = None            # quick | standard | deep
-    style: str | None = None           # topical (default) | verbatim | moments
+    style: str | None = None           # topical (default) | verbatim | moments | agent ("moments" by searching, on trial)
     channel_names: dict[str, dict[str, str]] | None = None  # slug -> {en, ar} admin name overrides
     cand_max: int | None = None        # admin "custom" depth: moments to read in (clamped in the brain)
     answer_max: int | None = None      # admin "custom" depth: answer length in tokens (clamped)
@@ -332,7 +332,8 @@ def _run_job(job, ctx, q, req):
                 brain.add_spend("claude", payload["usd"], "web question")
                 put("done", {"coverage": payload["coverage"], "cost_usd": round(payload["usd"], 4),
                              "relevant": payload.get("relevant") or []})
-                _cache_put(ctx, req, q, "".join(text), sources, payload["coverage"], payload.get("relevant"))
+                if not payload.get("fell_back"):  # a stand-in answer isn't kept: next time gets the real one
+                    _cache_put(ctx, req, q, "".join(text), sources, payload["coverage"], payload.get("relevant"))
     except Exception as e:
         put("error", {"error": "Claude credit is used up" if brain.is_credit_error(e)
                       else f"answer failed: {str(e)[:200]}"})
@@ -347,7 +348,7 @@ def _start_job(ctx, q, req, uid):
     now = time.time()
     job = {"id": uuid.uuid4().hex, "uid": uid or "", "t": now, "events": [], "done": False,
            "cond": threading.Condition(), "q": q, "mode": req.mode or brain.DEFAULT_MODE,
-           "style": req.style or "topical"}
+           "style": "moments" if req.style == "agent" else req.style or "topical"}  # same answer format, saved as such
     with JOBS_LOCK:
         for k in [k for k, j in JOBS.items() if now - j["t"] > JOB_TTL]:
             del JOBS[k]
@@ -535,7 +536,7 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
         if blocked:
             return {"state": "error", "error": blocked}
         mode = req.mode if req.mode in brain.MODES else None
-        style = req.style if req.style in ("topical", "verbatim", "moments") else None
+        style = req.style if req.style in ("topical", "verbatim", "moments", "agent") else None
         ask = AskRequest(question=q, channels=req.channels, mode=mode, style=style, channel_names=req.channel_names)
         job = _start_job(ctx, q, ask, uid)
     deadline = time.time() + max(1.0, min(110.0, req.wait or MCP_RESEARCH_WAIT))
