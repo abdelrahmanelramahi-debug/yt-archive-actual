@@ -6030,9 +6030,10 @@ HEAD_NOTE = ("The first searches have been done for you, with these words:\n{sea
              "They were chosen quickly, so judge them yourself: some may be off the point, and the best passage may still be missing.")
 
 
-def _head_start(ctx, q, desk, timing):
-    """The first searches of an 'agent' answer, done before the answer model starts: (its text for the
-    model, the clips for the page, usd). None when it came to nothing, and then the model starts by itself."""
+def _head_find(ctx, q, desk, timing):
+    """The first searches of an 'agent' answer: (what they found, usd). Found is None when they came to
+    nothing, else a dict: `searches`; `pool`, every passage; `picks`, {place in the pool: the words that
+    carry the ruling, or ""}, closest to the question first; `named`, whether it asks about certain people."""
     anth, model, usd = ctx["anth"].with_options(timeout=HEAD_TIMEOUT, max_retries=0), ctx["settings"]["tag_model"], 0.0
     t = time.monotonic()
     plan, cost = call_claude_tool(anth, model, HEAD_PLAN_PROMPT.format(
@@ -6045,7 +6046,7 @@ def _head_start(ctx, q, desk, timing):
                 if isinstance(s, dict) and s.get("query") and _mcp_strs(s.get("arabic_terms"), 12, 80)]
     timing.append(("plan", time.monotonic() - t))
     if not searches:
-        return None, [], usd
+        return None, usd
     t = time.monotonic()
     with ThreadPoolExecutor(max_workers=HEAD_SEARCHES) as ex:
         lists = [found for _, found in ex.map(lambda s: desk.run("search_lectures", s, HEAD_RESULTS), searches)]
@@ -6058,7 +6059,7 @@ def _head_start(ctx, q, desk, timing):
             seen |= ids
     timing.append(("search", time.monotonic() - t))
     if not pool:
-        return None, [], usd
+        return None, usd
     t = time.monotonic()
     batches = -(-len(pool) // HEAD_BATCH)  # dealt out like cards, so each holds some of the best
 
@@ -6084,27 +6085,232 @@ def _head_start(ctx, q, desk, timing):
     picks = {}
     for *_, n, p in ranked:
         picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
-    spare = list(picks)[HEAD_PICKS:]  # picked, but past what is read around
-    picks = {n: picks[n] for n in list(picks)[:HEAD_PICKS]}
     timing.append(("pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
-    t = time.monotonic()
-    parts, clips, read = [], [], set()
-    for n, words in picks.items():
-        c = pool[n - 1]
+    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who)}, usd
+
+
+def _head_clips(ctx, found):
+    """The clips the page shows while the answer is written. A clip puts words under his name, so they must
+    be his ruling and really stand in the passage; one per video."""
+    clips = []
+    for n, words in found["picks"].items():
+        c = found["pool"][n - 1]
+        if (len(clips) < HEAD_CLIPS and len(words.split()) >= 4 and words in " ".join((c.get("text") or "").split())
+                and c["video_id"] not in {x["video_id"] for x in clips}):
+            clips.append({**source_json(ctx, c, len(clips) + 1), "words": words})
+    return clips
+
+
+def _head_text(desk, found):
+    """What the searches found as text for the answer model: the closest passages with the minutes around
+    them, then others as they are."""
+    pool, order = found["pool"], list(found["picks"])
+    picks, spare = order[:HEAD_PICKS], order[HEAD_PICKS:]  # spare: picked, but past what is read around
+    parts, read = [], set()
+    for c in (pool[n - 1] for n in picks):
         if c["chunk_id"] not in read:  # not already inside the minutes read around an earlier pick
             window, more = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": HEAD_MINUTES})[1]
             read |= {w["chunk_id"] for w in window}
             parts.append(f"video_id: {c['video_id']}\n" + desk.show("read", (window, more)))
-        # a clip shows words under his name, so they must be his ruling and really stand in the passage; one per video
-        if (len(clips) < HEAD_CLIPS and len(words.split()) >= 4 and words in " ".join((c.get("text") or "").split())
-                and c["video_id"] not in {s["video_id"] for s in clips}):
-            clips.append({**source_json(ctx, c, desk.number.get(c["chunk_id"], 0)), "words": words})
-    rest = [i for i in range(1, len(pool) + 1) if i not in picks and i not in spare]
+    rest = [i for i in range(1, len(pool) + 1) if i not in found["picks"]]
     others = [c for c in (pool[i - 1] for i in spare + rest) if c["chunk_id"] not in read][:HEAD_OTHERS]
-    note = HEAD_NOTE.format(searches="\n".join("- " + ", ".join(s["arabic_terms"]) for s in searches))
-    text = "\n\n".join([note, *parts, *(["Others found:\n\n" + desk.show("search", others)] if others else [])])
-    timing.append(("read", time.monotonic() - t))
-    return text, clips, usd
+    note = HEAD_NOTE.format(searches="\n".join("- " + ", ".join(x["arabic_terms"]) for x in found["searches"]))
+    return "\n\n".join([note, *parts, *(["Others found:\n\n" + desk.show("search", others)] if others else [])])
+
+
+# The panel: instead of one writer going through everything and writing scholar after scholar, each scholar
+# gets a writer of his own and they all write at once, so eight scholars take no longer than one. Each sees
+# only his own scholar's words, so it can't put one man's view under another's name, and every quote is
+# checked against the transcript here. A last short call then writes the verdict from the finished parts.
+PANEL_SCHOLARS = 10      # writers at most
+PANEL_READS = 3          # stretches of transcript each gets
+PANEL_MAIN = 4           # scholars shown before the page's fold
+PANEL_MIN = 2            # fewer than this answering the question: the searching writer takes over
+PANEL_TIMEOUT = 40
+
+PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
+{q}
+
+Below is what one speaker said, from automatic captions, as numbered lines of about a minute each. Report his answer to that question, from these lines alone. You are not a mufti: add nothing of your own.
+
+- The captions can be garbled. ">>" marks a change of speaker. In Q&A the caller speaks first, and the answer can come minutes later.
+- A caller's words, a view he only reports, or a view he goes on to reject are not his ruling. Read on to where he settles it.
+- The speaker is most likely {name}. If that is a channel's name and not a person's, take the speaker from the title or the words; if nothing names him, write the channel's name and "(speaker not named)". Never guess.
+- Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
+
+Write only these lines, each on one line:
+FIT: 3 if he rules on this very question, 2 if on nearly the same case, 1 if he only gives a general rule that applies to it, 0 if he gives no ruling on it. After 0, stop.
+NAME: his name, in the question's language
+POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about.
+QUOTE [number]: the one or two sentences that carry his ruling, exactly as they stand
+MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
+POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
+Give no POINT or up to three, only what helps the one asking. If his answer to the same question changed over time, say so in POSITION with the dates, latest first.
+{language}
+
+{lines}"""
+
+PANEL_VERDICT_PROMPT = """Someone asked an archive of Islamic lectures:
+{q}
+
+These scholars answer it, each in his own part of the page:
+
+{parts}
+
+Write what goes above and around those parts, from them alone. You are not a mufti: don't add a ruling, pick a side or smooth over a difference.
+
+Write only these lines, each on one line:
+VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case.
+KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
+MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
+GAP: one line on a part of the question that none of them answers, saying only that you didn't find it, or - if there is none
+Never mention parts, passages, searching or tools.
+{language}"""
+
+
+def _panel_fields(text):
+    """The writer's lines as [(field, number or None, the rest)]."""
+    out = []
+    for line in text.splitlines():
+        m = re.match(r"\W*([A-Z]{3,8})\s*(?:\[(\d+)\])?\s*:\W*?\s*(.*)$", line.strip())
+        if m:
+            out.append((m[1], int(m[2]) if m[2] else None, m[3].strip()))
+        elif out and line.strip():  # a line that ran on
+            out[-1] = (*out[-1][:2], (out[-1][2] + " " + line.strip()).strip())
+    return out
+
+
+def _panel_place(words, n, texts):
+    """The line of `texts` ({number: line}) a writer's quote stands in, and its words exactly as they stand
+    there: (number, words), or (None, ""). Tried in line `n` first. A quote with a word changed or skipped
+    is put right from the transcript; one that can't be placed isn't used."""
+    from difflib import SequenceMatcher
+    want = " ".join(words.strip('"“”«» ').split())
+    lines = [i for i in ([n] if n in texts else []) + [i for i in texts if i != n]]
+    if not want:
+        return None, ""
+    at = next((i for i in lines if want in texts[i]), None)
+    if at:
+        return at, want
+    a = want.split()
+    for i in lines:
+        b = texts[i].split()
+        same = [m for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks() if m.size > 1]
+        if same and sum(m.size for m in same) >= 0.7 * len(a):
+            span = b[same[0].b:same[-1].b + same[-1].size]
+            if len(span) <= 1.4 * len(a):
+                return i, " ".join(span)
+    return None, ""
+
+
+def _panel_ask(ctx, prompt, effort):
+    msg = ctx["anth"].with_options(timeout=PANEL_TIMEOUT, max_retries=1).messages.create(
+        model=ctx["settings"]["answer_model"], max_tokens=6000, messages=[{"role": "user", "content": prompt}],
+        extra_body={"output_config": {"effort": effort}})
+    text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
+    return (text if msg.stop_reason == "end_turn" else ""), claude_cost(ctx["settings"]["answer_model"], msg.usage)
+
+
+def _panel_answer(ctx, q, desk, found, timing):
+    """The whole answer by the panel: (its text, usd), the text "" when too few scholars answer the question."""
+    t, groups = time.monotonic(), {}
+    for n in found["picks"]:  # by speaker, closest to the question first
+        c = found["pool"][n - 1]
+        known = ctx["by_video"].get((c["_slug"], c["video_id"]))
+        groups.setdefault(c["channel"] if known else (c["channel"], c["video_id"]), []).append(c)
+    if len(groups) < PANEL_MIN:
+        return "", 0.0
+    jobs = []
+    for cs in list(groups.values())[:PANEL_SCHOLARS]:
+        lines, windows = {}, []
+        for c in cs:
+            if len(windows) < PANEL_READS and c["chunk_id"] not in lines:
+                window, more = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": HEAD_MINUTES})[1]
+                windows.append(desk.show("read", (window, more)))
+                lines.update({w["chunk_id"]: w for w in window})
+        jobs.append((cs[0]["channel"], windows, {desk.number[cid]: " ".join((w.get("text") or "").split()) for cid, w in lines.items()}))
+    language = _agent_reminder(ctx, q)
+
+    def write(job, again=True):
+        name, windows, texts = job
+        try:
+            text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(q=q, name=name, language=language, lines="\n\n".join(windows)), "low")
+        except Exception as e:
+            if is_credit_error(e):
+                raise
+            print(f"agent panel: no part for {name}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            return None, 0.0
+        part = {"fit": None, "points": []}
+        for field, n, rest in _panel_fields(text):
+            if field == "FIT":
+                part["fit"] = int(rest[:1]) if rest[:1] in ("0", "1", "2", "3") else None
+            elif field in ("NAME", "POSITION", "MEANING"):
+                part[field.lower()] = rest
+            elif field == "QUOTE" and "quote" not in part:
+                at, words = _panel_place(rest, n, texts)
+                if at:
+                    part.update(quote=words, n=at)
+            elif field == "POINT" and "|" in rest:
+                point, words = rest.rsplit("|", 1)
+                at, words = _panel_place(words, n, texts)
+                if at and point.strip():
+                    part["points"].append((point.strip(), words, at))
+        if part["fit"] == 0:
+            return part, cost
+        if part["fit"] and part.get("position") and part.get("quote"):
+            return {**part, "name": part.get("name") or name}, cost
+        if again:  # he may have ruled on it, so an unusable part gets a second try
+            part, more = write(job, again=False)
+            return part, cost + more
+        return None, cost
+
+    with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+        written = list(ex.map(write, jobs))
+    usd = sum(cost for _, cost in written)
+    lost = sum(p is None for p, _ in written)
+    parts = [p for p, _ in written if p and p["fit"] > 1]
+    if len(parts) < PANEL_MIN + 1:  # a general rule only stands in where few speak about the case itself
+        parts += [p for p, _ in written if p and p["fit"] == 1]
+    timing.append((f"panel: {len(jobs)} writers, {len(parts)} parts, {lost} lost", time.monotonic() - t))
+    if len(parts) < PANEL_MIN:
+        return "", usd
+    t = time.monotonic()
+    shown = [f"Part {i}: {p['name']} (" + {3: "on this very question", 2: "on nearly the same case", 1: "only a general rule"}[p["fit"]]
+             + f")\n{p['position']} [{p['n']}]\n\"{p['quote'] if p.get('meaning', '-') == '-' else p['meaning']}\""
+             + "".join(f"\n- {point} [{n}]" for point, _, n in p["points"]) for i, p in enumerate(parts, 1)]
+    try:
+        text, cost = _panel_ask(ctx, PANEL_VERDICT_PROMPT.format(q=q, parts="\n\n".join(shown), main=PANEL_MAIN, language=language), "medium")
+    except Exception as e:
+        if is_credit_error(e):
+            raise
+        print(f"agent panel: no verdict: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        return "", usd
+    usd += cost
+    said = {field: rest for field, _, rest in _panel_fields(text)}
+    timing.append(("verdict", time.monotonic() - t))
+    known = {n for p in parts for n in [p["n"], *(x[2] for x in p["points"])]}
+    verdict = re.sub(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]", lambda m: "".join(
+        f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in known), said.get("VERDICT", "")).strip()
+    if not verdict:
+        return "", usd
+    main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
+    main = (main or list(range(1, len(parts) + 1)))[:PANEL_MAIN]
+    if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
+        main += [i for i in range(1, len(parts) + 1) if i not in main]
+
+    def section(p, full):
+        out = [f"## {p['name']}", p["position"], "", f"> {p['quote']} [{p['n']}]"]
+        if p.get("meaning", "-").strip() not in ("", "-"):
+            out.append(f"> {p['meaning']}")
+        if full and p["points"]:
+            out += ["", *(f"- {point.rstrip('.')}: “{words}” [{n}]" for point, words, n in p["points"])]
+        return "\n".join(out)
+
+    rest = [i for i in range(1, len(parts) + 1) if i not in main]
+    gap = said.get("GAP", "-").strip()
+    blocks = [verdict, *(section(parts[i - 1], True) for i in main),
+              *(["---", *(section(parts[i - 1], False) for i in rest)] if rest else []), *([gap] if len(gap) > 5 else [])]
+    return "\n\n".join(blocks), usd
 
 
 def _agent_language(ctx, q):
@@ -6402,23 +6608,49 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 yield ("source", source_json(ctx, desk.shown[n - 1], n))
 
     yield ("status", "searching")
+    found, written = None, ""
     try:
-        head, clips, cost = _head_start(ctx, q, desk, timing)
+        found, cost = _head_find(ctx, q, desk, timing)
         usd += cost
+        clips = _head_clips(ctx, found) if found else []
     except Exception as e:  # an extra: without it the model makes the first searches itself
         if is_credit_error(e):
             raise
         print(f"agent head start skipped: {type(e).__name__}: {str(e)[:200]}", flush=True)
-        desk.shown, desk.number, clips = [], {}, []
-    if head:
-        taken = len(head)
-        messages = [{"role": "user", "content": [{"type": "text", "text": x} for x in (q, head, AGENT_CHECK, reminder)]}]
-        if clips:
-            yield ("clips", clips)
+        found, clips = None, []
+    if clips:
+        yield ("clips", clips)
+    if found:
         yield ("status", "reading")
+        # one man's view is one writer's work anyway, and Deep is for going on searching
+        if mode != "deep" and not found["named"] and len(desk.people) > 1:
+            try:
+                written, cost = _panel_answer(ctx, q, desk, found, timing)
+                usd += cost
+            except Exception as e:
+                if is_credit_error(e):
+                    raise
+                print(f"agent panel skipped: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            if english and _slid_into_arabic(written):
+                written = ""
+        if written:
+            answer = written
+            yield ("status", "writing")
+            yield ("delta", answer)
+            yield from new_sources()
+        else:  # the numbers start again: this writer hasn't seen what the panel was shown
+            desk.shown, desk.number = [], {}
+            try:
+                head = _head_text(desk, found)
+            except Exception as e:
+                print(f"agent head start skipped: {type(e).__name__}: {str(e)[:200]}", flush=True)
+                desk.shown, desk.number = [], {}
+        if head:
+            taken = len(head)
+            messages = [{"role": "user", "content": [{"type": "text", "text": x} for x in (q, head, AGENT_CHECK, reminder)]}]
     try:
         # past the last search: one turn to be told to write, one if it still asks to search, one to translate
-        for turn in range(rounds + 4):
+        for turn in range(0 if written else rounds + 4):
             text, msg, t = "", None, time.monotonic()
             for kind, payload in _agent_turn(ctx["anth"], model, system, messages):
                 if kind == "done":
@@ -6488,7 +6720,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
             content.append({"type": "text", "text": reminder})
             messages += [{"role": "assistant", "content": msg.content}, {"role": "user", "content": content}]
         else:
-            failed = "kept searching"
+            failed = None if written else "kept searching"
     except Exception as e:
         if answer or is_credit_error(e):
             raise
