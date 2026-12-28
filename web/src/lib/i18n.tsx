@@ -22,6 +22,50 @@ const DICT: Record<Lang, Record<string, string>> = {
 
     "ask.placeholder": "Ask anything…  (English or Arabic)",
     "ask.submit": "Ask",
+    "ask.another": "Ask another question…",
+    "ask.anotherButton": "Ask another question",
+    "ask.alone": "Each question is answered on its own, so include the details. To go back and forth, use Chat.",
+    "ask.left": "{n} answers left today. They reset at {time}.",
+    "ask.leftGuest": "Free questions left: {n}. An account is free and gives you more.",
+    "asked.more": "Show the whole question",
+    "asked.less": "Show less",
+    "asked.searched": "Searched only: {who}",
+    "title.writing": "Writing:",
+    "status.reconnecting": "Connection lost. Reconnecting… your answer is still being written.",
+    "status.answerReady": "The answer is ready.",
+    "answer.partial": "This answer is incomplete: the connection was lost before it was finished, so a condition or an exception may be missing.",
+    "answer.again": "Ask it again",
+    "err.failed": "The answer couldn't be finished. Please try again.",
+    "err.limit": "You've used your {n} answers for today. They reset at {time}.",
+    "err.limitChat": "You've used your {n} chat messages for today. They reset at {time}. Research still works.",
+    "moments.inShort": "In short",
+    "moments.above": "His words are at the top of this answer.",
+    "moments.uploaded": "Uploaded {date}",
+    "moments.share": "Share this quote with its link",
+    "speakers.who": "Who to search",
+    "mode.quick": "Quick",
+    "mode.standard": "Standard",
+    "mode.deep": "Deep",
+    "depth.title": "How the depths differ",
+    "depth.keeps": "keeps {n}",
+    "depth.note": "Every depth searches everything. It only changes how many of the best moments it keeps.",
+    "depth.when.quick": "a fast gist",
+    "depth.when.standard": "most questions",
+    "depth.when.deep": "broad or contested topics",
+    "depth.when.custom": "admin: dial it in",
+    "theme.light": "Light",
+    "theme.sepia": "Sepia",
+    "theme.dark": "Dark",
+    "theme.system": "System",
+    "sidebar.today": "Today",
+    "sidebar.week": "Last 7 days",
+    "sidebar.earlier": "Earlier",
+    "sidebar.deleted": "Question deleted.",
+    "sidebar.undo": "Undo",
+    "aria.back": "Back to where you were",
+    "signin.forgot": "Forgot your password?",
+    "signin.resetFirst": "Type your email above first, then press this again.",
+    "signin.resetSent": "If that email has an account, a link to set a new password is on its way.",
     "status.updating": "La Tafti is being updated. Searching will be back in a few minutes; this notice goes away when it's ready.",
     "status.back": "La Tafti is updated and ready. You can search again.",
     "status.askLater": "La Tafti is being updated, so that question couldn't run. It wasn't counted; please ask again in a few minutes.",
@@ -293,6 +337,10 @@ const DICT: Record<Lang, Record<string, string>> = {
     "whatsnew.claude2.t": "Claude can now run Research",
     "connect.can5": "See your saved questions and answers",
     "connect.can4": "Ask La Tafti for Research answers, counted in your daily answers",
+    "whatsnew.smoother.t": "Smoother all round",
+    "whatsnew.smoother.b": "If your connection drops, your answer now waits and finishes. Every link to a quote opens at the same second, the sheikhs you pick are remembered, and long questions stay in view.",
+    "whatsnew.share.t": "Share a scholar's words",
+    "whatsnew.share.b": "The share button beside a quote sends his words with the link to the moment he says them.",
     "whatsnew.topcard.t": "Hear it straight away",
     "whatsnew.topcard.b": "\"By scholar\" answers now open with a scholar's own words and the video, ready to play from the moment he says them.",
     "whatsnew.bugfix.t": "Bug fixes",
@@ -325,6 +373,50 @@ const DICT: Record<Lang, Record<string, string>> = {
 
     "ask.placeholder": "اسأل أيّ شيء…  (بالعربية أو الإنجليزية)",
     "ask.submit": "اسأل",
+    "ask.another": "اسأل سؤالًا آخر…",
+    "ask.anotherButton": "اسأل سؤالًا آخر",
+    "ask.alone": "يُجاب عن كل سؤال وحده، فاذكر التفاصيل فيه. وللأخذ والرد استخدم المحادثة.",
+    "ask.left": "الإجابات المتبقية اليوم: {n}. تتجدد الساعة {time}.",
+    "ask.leftGuest": "الأسئلة المجانية المتبقية: {n}. الحساب مجاني ويمنحك المزيد.",
+    "asked.more": "اعرض السؤال كاملًا",
+    "asked.less": "اعرض أقل",
+    "asked.searched": "بحثنا في كلام: {who} فقط",
+    "title.writing": "نكتب:",
+    "status.reconnecting": "انقطع الاتصال. نعيد الاتصال… وما زالت إجابتك تُكتب.",
+    "status.answerReady": "الإجابة جاهزة.",
+    "answer.partial": "هذه الإجابة ناقصة: انقطع الاتصال قبل أن تكتمل، فقد يكون فيها شرط أو استثناء لم يظهر.",
+    "answer.again": "اسأل من جديد",
+    "err.failed": "تعذّر إكمال الإجابة. حاول مرة أخرى.",
+    "err.limit": "استخدمت إجاباتك لهذا اليوم ({n}). تتجدد الساعة {time}.",
+    "err.limitChat": "استخدمت رسائل المحادثة لهذا اليوم ({n}). تتجدد الساعة {time}. وما زال البحث متاحًا.",
+    "moments.inShort": "الخلاصة",
+    "moments.above": "كلامه في أول هذه الإجابة.",
+    "moments.uploaded": "نُشر {date}",
+    "moments.share": "شارك هذا النقل مع رابطه",
+    "speakers.who": "البحث في كلام",
+    "mode.quick": "سريع",
+    "mode.standard": "متوسط",
+    "mode.deep": "عميق",
+    "depth.title": "الفرق بين درجات العمق",
+    "depth.keeps": "يُبقي {n}",
+    "depth.note": "كل الدرجات تبحث في كل شيء، والفرق في عدد أفضل اللحظات التي تُبقيها.",
+    "depth.when.quick": "خلاصة سريعة",
+    "depth.when.standard": "أغلب الأسئلة",
+    "depth.when.deep": "المسائل الواسعة أو الخلافية",
+    "depth.when.custom": "للمشرف: اضبطه بنفسك",
+    "theme.light": "فاتح",
+    "theme.sepia": "ورقي",
+    "theme.dark": "داكن",
+    "theme.system": "حسب الجهاز",
+    "sidebar.today": "اليوم",
+    "sidebar.week": "آخر 7 أيام",
+    "sidebar.earlier": "أقدم",
+    "sidebar.deleted": "حُذف السؤال.",
+    "sidebar.undo": "تراجع",
+    "aria.back": "العودة إلى موضع القراءة",
+    "signin.forgot": "نسيت كلمة المرور؟",
+    "signin.resetFirst": "اكتب بريدك في الأعلى أولًا، ثم اضغط هنا مرة أخرى.",
+    "signin.resetSent": "إن كان لهذا البريد حساب فسيصلك رابط لتعيين كلمة مرور جديدة.",
     "status.updating": "يجري تحديث لا تفتي الآن. سيعود البحث خلال دقائق، وتختفي هذه الرسالة حين يصبح جاهزًا.",
     "status.back": "تم تحديث لا تفتي وهو جاهز. يمكنك البحث من جديد.",
     "status.askLater": "يجري تحديث لا تفتي، فلم يُنفَّذ هذا السؤال ولم يُحتسب. أعد السؤال بعد دقائق.",
@@ -596,6 +688,10 @@ const DICT: Record<Lang, Record<string, string>> = {
     "whatsnew.claude2.t": "صار Claude يكتب إجابات «بحث»",
     "connect.can5": "رؤية أسئلتك وإجاباتك المحفوظة",
     "connect.can4": "طلب إجابات «بحث» من لا تفتي، وتُحسب من إجاباتك اليومية",
+    "whatsnew.smoother.t": "تحسينات في كل مكان",
+    "whatsnew.smoother.b": "إذا انقطع اتصالك انتظرت إجابتك حتى تكتمل. وكل رابط إلى نقلٍ يفتح عند الثانية نفسها، ويُحفظ اختيارك للمشايخ، ويبقى السؤال الطويل ظاهرًا أمامك.",
+    "whatsnew.share.t": "شارك كلام الشيخ",
+    "whatsnew.share.b": "زر المشاركة بجانب كل نقل يرسل كلام الشيخ مع رابط اللحظة التي قاله فيها.",
     "whatsnew.topcard.t": "اسمعها مباشرة",
     "whatsnew.topcard.b": "تبدأ إجابات «حسب الشيخ» الآن بكلام الشيخ نفسه مع المقطع، جاهزًا للتشغيل من لحظة قوله.",
     "whatsnew.bugfix.t": "إصلاحات",
@@ -637,7 +733,7 @@ export function LangProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     try {
-      const v = localStorage.getItem("lang");
+      const v = localStorage.getItem("lang") ?? (/^ar\b/i.test(navigator.language) ? "ar" : "en");
       if (v === "ar") setLangState("ar");
     } catch {
       /* ignore */
@@ -684,7 +780,7 @@ export function LangToggle() {
         type="button"
         onClick={() => setLang("en")}
         aria-pressed={lang === "en"}
-        className={`relative z-10 w-[34px] rounded-full py-1 text-center transition-colors ${
+        className={`relative z-10 w-[34px] rounded-full py-1 text-center transition-colors after:absolute after:-inset-y-1 after:inset-x-0 ${
           lang === "en" ? "font-medium text-accent" : "text-faint hover:text-muted"
         }`}
       >
@@ -694,7 +790,7 @@ export function LangToggle() {
         type="button"
         onClick={() => setLang("ar")}
         aria-pressed={lang === "ar"}
-        className={`relative z-10 w-[34px] rounded-full py-1 text-center transition-colors ${
+        className={`relative z-10 w-[34px] rounded-full py-1 text-center transition-colors after:absolute after:-inset-y-1 after:inset-x-0 ${
           lang === "ar" ? "font-medium text-accent" : "text-faint hover:text-muted"
         }`}
       >

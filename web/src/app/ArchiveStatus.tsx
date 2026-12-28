@@ -62,7 +62,7 @@ export function StatusBanner({ state }: { state: ArchiveState }) {
   if (state === "ok") return null;
   const updating = state === "updating";
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-3 z-40 flex justify-center px-4" role="status" aria-live="polite">
+    <div className="pointer-events-none fixed inset-x-0 top-[5.5rem] z-40 sm:top-3 flex justify-center px-4" role="status" aria-live="polite">
       <div
         className={`fade-up pointer-events-auto flex max-w-md items-start gap-2.5 rounded-xl border px-3.5 py-2.5 text-[13px] leading-relaxed shadow-lg ${
           updating ? "border-gold/50 bg-raised text-ink" : "border-accent/40 bg-raised text-ink"

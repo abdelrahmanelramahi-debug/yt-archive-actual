@@ -3,7 +3,9 @@
 // Used by the page's "By scholar" answers and by the connector's Research answers.
 
 type Line = { ts?: string | null; text?: string };
-type Moment = { timestamp?: string; url?: string; context?: Line[]; citedIdx?: number };
+// `at` is where the answer's own quote from it is said, once worked out (see placeQuotes)
+type Moment = { timestamp?: string; url?: string; context?: Line[]; citedIdx?: number; at?: Place };
+export type Place = { time: string; url: string; line: number };
 
 const LEAD_IN = 4; // seconds to start before the words, since their time is an estimate
 const LAST_LINE = 60; // a transcript line runs about a minute; used when no line follows it
@@ -58,6 +60,31 @@ export function saidAt(quote: string, s: Moment): number | null {
 
 export function moment(s: Moment, quote: string): { time: string; url: string } {
   const at = saidAt(quote, s);
-  if (at === null) return { time: s.timestamp ?? "", url: s.url ?? "" };
+  if (at === null) return s.at ?? { time: s.timestamp ?? "", url: s.url ?? "" };
   return { time: clock(at), url: (s.url ?? "").replace(/([?&]t=)\d+/, `$1${at}`) };
+}
+
+/* An answer's sources, each with the moment of the words the answer quotes from it, so that every link to
+   that source (summary, source card, download) opens at the same second as its quote card. */
+export function placeQuotes<T extends Moment & { n: number }>(answer: string, sources: T[]): T[] {
+  const quotes = new Map<number, string>();
+  let start = ""; // a quote's first line: the scholar's words (its translation follows)
+  for (const l of answer.split("\n")) {
+    if (!/^\s*>/.test(l)) {
+      start = "";
+      continue;
+    }
+    start ||= l.replace(/^\s*>\s?/, "").replace(/\[[\d,\s]+\]/g, "").trim();
+    const n = parseInt(l.match(/\[(\d+)/)?.[1] ?? "", 10);
+    if (n && start && !quotes.has(n)) quotes.set(n, start);
+  }
+  return sources.map((s) => {
+    const sec = quotes.has(s.n) ? saidAt(quotes.get(s.n)!, s) : null;
+    if (sec === null) return s;
+    let line = s.citedIdx ?? 0;
+    s.context?.forEach((c, i) => {
+      if (i > line && c.ts && seconds(c.ts) <= sec + LEAD_IN) line = i;
+    });
+    return { ...s, at: { ...moment(s, quotes.get(s.n)!), line } };
+  });
 }

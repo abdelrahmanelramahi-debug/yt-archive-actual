@@ -76,6 +76,7 @@ export async function POST(req: NextRequest) {
       }
       return NextResponse.json(
         {
+          limit: res.cap,
           error: chat
             ? `You've used your ${res.cap} chat messages for today. They reset at midnight (UTC) — Research still works.`
             : `You've used your ${res.cap} free answers for today. They reset at midnight (UTC).`,
