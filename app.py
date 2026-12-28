@@ -5816,6 +5816,21 @@ AGENT_MARK = "=== ANSWER ==="  # what the writer puts before the answer; anythin
 
 AGENT_NUDGE = ("Before you write: read around the passages you would rely on, and search for any part of the question "
                "these don't answer.")  # sent once, after the first search
+AGENT_CHECK = ("Go through the question part by part: whether the thing itself is allowed, whether the prayer or act is valid, "
+               "what to do now, and each case it could mean. For any part that no passage rules on yet, search for that part "
+               "by itself, in the plain words a caller would use and in the words the scholars used in what you have read.")  # once, after the second
+
+
+def _agent_reminder(ctx, q):
+    """A line sent with every batch of findings: after pages of Arabic the writer slid into answering an
+    English question in Arabic, whatever the instructions at the top said."""
+    arabic = re.search(r"[؀-ۿ]", q)
+    if "same language" not in ctx["lang"] or (arabic and re.search(r"[A-Za-z]{3}", q)):
+        return ctx["lang"]
+    if arabic:
+        return "The question is in Arabic: write the answer in Arabic."
+    return ("The question is not in Arabic, so the answer must not be either: headings, positions, points and translations "
+            "are in the question's language, and only the scholars' quoted words stay in Arabic.")
 
 AGENT_PROMPT = """You answer questions from La Tafti, an archive of Islamic lectures and Q&A transcribed from YouTube. You find what the scholars said, read it in context, and report it. You are not a mufti: every ruling comes from the archive, never from your own knowledge.
 
@@ -6057,7 +6072,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         return
     system = AGENT_PROMPT.format(mark=AGENT_MARK, language=ctx["lang"],
                                  people="\n".join(f"{i} | {name}" for i, name in desk.people.items()))
-    messages = [{"role": "user", "content": q}]
+    messages, reminder = [{"role": "user", "content": q}], _agent_reminder(ctx, q)
     usd, taken, answer, cited, failed = 0.0, 0, "", set(), None
 
     def new_sources():
@@ -6119,8 +6134,9 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
             content = [{"type": "tool_result", "tool_use_id": b.id, "content": out, "is_error": bad} for b, out, bad in results]
             if not over and (turn + 1 >= rounds or taken >= budget):
                 content.append({"type": "text", "text": "That was the last search. Write the answer now from what you have."})
-            elif not turn:
-                content.append({"type": "text", "text": AGENT_NUDGE})
+            elif turn < 2:
+                content.append({"type": "text", "text": AGENT_CHECK if turn else AGENT_NUDGE})
+            content.append({"type": "text", "text": reminder})
             messages += [{"role": "assistant", "content": msg.content}, {"role": "user", "content": content}]
         else:
             failed = "kept searching"
