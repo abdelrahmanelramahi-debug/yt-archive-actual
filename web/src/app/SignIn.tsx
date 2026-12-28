@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { signInWithGoogle, signUpEmail, signInEmail, continueAsGuest, resetPassword } from "../lib/auth";
 import { useLang, LangToggle } from "../lib/i18n";
+import SampleMoment from "./SampleMoment";
 
 // map Firebase's error codes to a dictionary key ("" = silent, e.g. the user closed the popup)
 function errKey(e: unknown): string {
@@ -28,6 +29,7 @@ export default function SignIn({ title, tagline, noGuest = false, start = "in", 
     return k ? t(k) : "";
   };
   const [mode, setMode] = useState<"in" | "up">(start);
+  const intro = !title && !noGuest && !onBack; // the site's own front door, not the connector's sign-in or a guest's sign-up
   const [email, setEmail] = useState("");
   const [pw, setPw] = useState("");
   const [err, setErr] = useState("");
@@ -97,7 +99,7 @@ export default function SignIn({ title, tagline, noGuest = false, start = "in", 
     "w-full rounded-lg border border-line bg-raised px-3.5 py-2 text-base text-ink placeholder:text-faint focus:border-accent focus:outline-none";
 
   return (
-    <main className="relative mx-auto flex min-h-[100dvh] w-full max-w-sm flex-col justify-center px-5 pb-16">
+    <main className={`relative mx-auto flex min-h-[100dvh] w-full flex-col justify-center px-5 pb-16 ${intro ? "max-w-sm pt-16 lg:max-w-5xl lg:flex-row lg:items-center lg:gap-16" : "max-w-sm"}`}>
       <div className="absolute end-5 top-5">
         <LangToggle />
       </div>
@@ -106,20 +108,33 @@ export default function SignIn({ title, tagline, noGuest = false, start = "in", 
           {t("signin.back")}
         </button>
       )}
-      <div className="fade-up">
-        <span className="logo-mark" role="img" aria-label="La Tafti" />
-        <h1 dir="auto" className="mt-6 font-serif text-[1.7rem] font-medium leading-tight text-ink">
-          {title ?? (mode === "up" ? t("signin.createTitle") : t("signin.welcome"))}
+      {intro && (
+        <div className="fade-up mb-8 lg:mb-0 lg:flex-1">
+          <span className="logo-mark" role="img" aria-label="La Tafti" />
+          <h1 dir="auto" className="mt-6 text-balance font-serif text-[1.8rem] font-medium leading-tight text-ink lg:text-[2.6rem]">{t("intro.title")}</h1>
+          <p dir="auto" className="mt-3 text-[15px] leading-relaxed text-muted">{t("intro.body")}</p>
+          <SampleMoment className="mt-7" />
+          <button type="button" onClick={asGuest} disabled={busy} className="w-full rounded-lg bg-accent px-4 py-3 text-[15px] font-medium text-paper transition hover:bg-accent2 disabled:opacity-60 lg:w-auto lg:px-6">
+            {t("intro.try")}
+          </button>
+        </div>
+      )}
+      <div className={`fade-up ${intro ? "lg:w-80" : ""}`}>
+        {!intro && <span className="logo-mark" role="img" aria-label="La Tafti" />}
+        <h1 dir="auto" className={intro ? "font-serif text-[1.2rem] font-medium text-ink" : "mt-6 font-serif text-[1.7rem] font-medium leading-tight text-ink"}>
+          {title ?? (mode === "up" ? t("signin.createTitle") : t(intro ? "signin.signIn" : "signin.welcome"))}
         </h1>
-        <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">
-          {tagline ?? t(onBack ? "signin.keep" : "signin.tagline")}
-        </p>
+        {!intro && (
+          <p dir="auto" className="mt-2 text-sm leading-relaxed text-muted">
+            {tagline ?? t(onBack ? "signin.keep" : "signin.tagline")}
+          </p>
+        )}
 
         <button
           type="button"
           onClick={withGoogle}
           disabled={busy}
-          className="mt-7 flex w-full items-center justify-center gap-2.5 rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-ink transition hover:border-line2 disabled:opacity-60"
+          className="mt-5 flex w-full items-center justify-center gap-2.5 rounded-lg border border-line bg-raised px-4 py-2.5 text-sm font-medium text-ink transition hover:border-line2 disabled:opacity-60"
         >
           <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden>
             <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1Z" />
@@ -153,7 +168,7 @@ export default function SignIn({ title, tagline, noGuest = false, start = "in", 
           </button>
         )}
 
-        {!noGuest && !onBack && (
+        {!noGuest && !intro && !onBack && (
           <>
             <button
               type="button"

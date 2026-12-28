@@ -9,6 +9,13 @@ export type Lang = "en" | "ar";
 const DICT: Record<Lang, Record<string, string>> = {
   en: {
     "hero.title": "Ask across the archive",
+    "intro.title": "Hear the scholar answer it, at the exact moment",
+    "intro.body": "Ask any question about Islam. La Tafti finds where the scholars answered it in thousands of hours of video, and opens it at that moment.",
+    "intro.try": "Try it: 2 questions, no account",
+    "sample.label": "For example",
+    "sample.who": "Dr. Salim al-Dubi",
+    "sample.q": "Does toothpaste break the fast?",
+    "sample.translation": "If he is safe from swallowing any, cleans his teeth with it, then spits out the toothpaste and what is left of it, there is no harm in the fasting person using toothpaste.",
     "hero.subtitle":
       "Not a fatwa — the words of the scholars themselves, drawn from thousands of hours of lectures and debates and traced to the exact moment they were said, with a timestamp you can open on the video.",
     "hero.videos": "videos",
@@ -346,6 +353,8 @@ const DICT: Record<Lang, Record<string, string>> = {
     "whatsnew.claude2.t": "Claude can now run Research",
     "connect.can5": "See your saved questions and answers",
     "connect.can4": "Ask La Tafti for Research answers, counted in your daily answers",
+    "whatsnew.front.t": "A clearer first page",
+    "whatsnew.front.b": "New visitors now see a real answer with its video before they sign up, and links to La Tafti show a picture when shared.",
     "whatsnew.fair.t": "Failed answers don't count",
     "whatsnew.fair.b": "If an answer stops with an error, it no longer uses up one of your answers for the day.",
     "whatsnew.smoother.t": "Smoother all round",
@@ -371,6 +380,13 @@ const DICT: Record<Lang, Record<string, string>> = {
   },
   ar: {
     "hero.title": "اسأل عبر الأرشيف",
+    "intro.title": "اسمع الجواب من الشيخ نفسه، عند اللحظة التي قاله فيها",
+    "intro.body": "اسأل أي سؤال في الإسلام، فتجد لك «لا تفتي» أين أجاب عنه العلماء في آلاف الساعات من الدروس، وتفتح لك المقطع عند تلك اللحظة.",
+    "intro.try": "جرّب: سؤالان دون حساب",
+    "sample.label": "مثال",
+    "sample.who": "د. سالم الدوبي",
+    "sample.q": "هل يفطر معجون الأسنان؟",
+    "sample.translation": "",
     "hero.subtitle":
       "ليست فتوى — بل كلام العلماء أنفسهم، مستخرَجٌ من آلاف الساعات من المحاضرات والمناظرات، ومتتبَّعٌ إلى اللحظة التي قيل فيها، مع توقيتٍ يمكنك فتحه على الفيديو.",
     "hero.videos": "مقطع",
@@ -708,6 +724,8 @@ const DICT: Record<Lang, Record<string, string>> = {
     "whatsnew.claude2.t": "صار Claude يكتب إجابات «بحث»",
     "connect.can5": "رؤية أسئلتك وإجاباتك المحفوظة",
     "connect.can4": "طلب إجابات «بحث» من لا تفتي، وتُحسب من إجاباتك اليومية",
+    "whatsnew.front.t": "صفحة أولى أوضح",
+    "whatsnew.front.b": "يرى الزائر الجديد الآن إجابة حقيقية مع مقطعها قبل التسجيل، وتظهر صورة مع روابط «لا تفتي» عند مشاركتها.",
     "whatsnew.fair.t": "الإجابة التي تفشل لا تُحسب",
     "whatsnew.fair.b": "إذا توقفت الإجابة بسبب خطأ، فلن تُخصم من إجاباتك اليومية.",
     "whatsnew.smoother.t": "تحسينات في كل مكان",
