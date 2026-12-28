@@ -6245,6 +6245,7 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - A caller's words, a view he only reports, or a view he goes on to reject are not his ruling. Read on to where he settles it.
 - Speakers often finish a thought a line or two later. Before you write that he forbids, limits or excepts something, read the lines after it, and tie the limit to exactly what he was speaking of there.
 - If he adds a case in which the answer is the opposite, that belongs in POSITION, even when he says it in another talk.
+- The first look can miss his most direct answer. Before you give a FIT below 3, go through every line once more, the single passages included, for someone asking him this very question: a short "not allowed" there is his ruling, and counts for more than a long talk about something near it.
 - The speaker is most likely {name}. If that is a channel's name and not a person's, take the speaker from the title or the words; if nothing names him, write the channel's name and "(speaker not named)". Never guess.
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
@@ -6316,6 +6317,23 @@ def _panel_place(words, n, texts):
     return (i, " ".join(texts[i].split()[at:at + size])) if size >= 8 else (None, "")
 
 
+# Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
+_PANEL_SILENT = re.compile(
+    r"^(?:(?:but|however),? )?(?:he|she) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? (?:mention|address|discuss|speak|talk|rule)\b|sa(?:ys|id) nothing\b)"
+    r"|^(?:the|these) (?:available |given )?(?:captions|lines|passages?|transcripts?) (?:do(?:es)? not|don[’']t|doesn[’']t|cut off|break off)\b"
+    r"|^و?(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتحدث|يتكلم|يصرح)", re.I)
+
+
+def _panel_position(part):
+    """A part's position without the sentences on what he doesn't say: the writers add them whatever the prompt
+    says, and they can be wrong, as he may say it in a talk they weren't given."""
+    sentences = re.split(r"(?<!\bDr\.)(?:(?<=[.!?؟])|(?<=[.!?؟][\"”]))\s+", part["position"])
+    kept = [x for x in sentences if not _PANEL_SILENT.search(x) or re.search(r"\bbut\b|لكن", x)]  # what follows may be his ruling
+    if not kept or len(kept) == len(sentences):
+        return part["position"]
+    return " ".join(kept)
+
+
 def _panel_ask(ctx, prompt, effort):
     msg = ctx["anth"].with_options(timeout=PANEL_TIMEOUT, max_retries=1).messages.create(
         model=ctx["settings"]["answer_model"], max_tokens=6000, messages=[{"role": "user", "content": prompt}],
@@ -6382,7 +6400,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         if part["fit"] == 0:
             return part, cost
         if part["fit"] and part.get("position") and part.get("quote"):
-            return {**part, "name": name if known else part.get("name") or name}, cost
+            return {**part, "position": _panel_position(part), "name": name if known else part.get("name") or name}, cost
         print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
         if again:  # he may have ruled on it, so an unusable part gets a second try
             part, more = write(job, again=False)
@@ -6394,8 +6412,7 @@ def _panel_answer(ctx, q, desk, found, timing):
     usd = sum(cost for _, cost in written)
     lost = sum(p is None for p, _ in written)
     parts = [p for p, _ in written if p and p["fit"] > 1]
-    if len(parts) < PANEL_MIN + 1:  # a general rule only stands in where few speak about the case itself
-        parts += [p for p, _ in written if p and p["fit"] == 1]
+    parts += [p for p, _ in written if p and p["fit"] == 1]  # a general rule comes last, and is labelled as one
     found["off"] = {n for ns, (p, _) in zip(given, written) if p and p["fit"] == 0 for n in ns}
     timing.append((f"panel of {len(jobs)}, {lost} lost (" + ", ".join(
         f"{job[0]} {p['fit'] if p else '-'}" for job, (p, _) in zip(jobs, written)) + ")", time.monotonic() - t))
@@ -6425,8 +6442,10 @@ def _panel_answer(ctx, q, desk, found, timing):
     if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
         main += [i for i in range(1, len(parts) + 1) if i not in main]
 
+    general = {"English": " (A general rule of his.)", "Arabic": " (قاعدة عامة عنده.)"}.get(_agent_language(ctx, q), "")
+
     def section(p, full):
-        out = [f"## {p['name']}", p["position"], "", f"> {p['quote']} [{p['n']}]"]
+        out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), "", f"> {p['quote']} [{p['n']}]"]
         if p.get("meaning", "-").strip() not in ("", "-"):
             out.append(f"> {p['meaning']}")
         if full and p["points"]:
