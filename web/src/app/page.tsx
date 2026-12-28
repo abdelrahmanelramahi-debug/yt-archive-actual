@@ -9,7 +9,8 @@ import SignIn from "./SignIn";
 import UpdatePopup from "./UpdatePopup";
 import ClaudePanel from "./ClaudePanel";
 import { useArchiveStatus, StatusBanner } from "./ArchiveStatus";
-import { MomentCard, TimeLinks } from "./Moments";
+import { MomentCard, MoreScholars, TimeLinks } from "./Moments";
+import { scholarNames, splitScholars } from "../lib/scholar-fold";
 
 const DAILY_CAP = 20; // free answers per user per day (keep in sync with the server's cap)
 const GUEST_CAP = 2; // free questions for a guest (anonymous) before they're asked to sign up
@@ -853,6 +854,10 @@ export default function Home() {
   const [style, setStyle] = useState<AnswerStyle>("topical"); // how the answer is written
   const [answerStyle, setAnswerStyle] = useState<AnswerStyle>("topical"); // the displayed answer's style
   const [streamSrcs, setStreamSrcs] = useState<Source[]>([]); // "moments" style: sources that came so far
+  // "moments" style: the question whose "Show all" is open, kept here so that it stays open when the
+  // finished answer takes over from the streaming one, and is closed on the next question
+  const [openFold, setOpenFold] = useState<string | null>(null);
+  const fold: Fold = { open: !!asked && openFold === asked, toggle: () => setOpenFold((o) => (o === asked ? null : asked)) };
   const [totals, setTotals] = useState<{ moments: number; videos: number } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(true); // open by default (desktop)
   const [chats, setChats] = useState<ChatDoc[]>([]);
@@ -1889,7 +1894,7 @@ export default function Home() {
           {status === "loading" && <Loading stage={stage} moments={momentsLabel} />}
 
           {status === "streaming" && (
-            <StreamingAnswer text={streamText} question={asked ?? undefined} onCite={scrollToSource} moments={answerStyle === "moments" ? streamSrcs : undefined} />
+            <StreamingAnswer text={streamText} question={asked ?? undefined} onCite={scrollToSource} moments={answerStyle === "moments" ? streamSrcs : undefined} fold={fold} />
           )}
 
           {status === "error" && (
@@ -1898,7 +1903,7 @@ export default function Home() {
             </div>
           )}
 
-          {status === "done" && result && <AnswerView result={result} onCite={scrollToSource} style={answerStyle} />}
+          {status === "done" && result && <AnswerView result={result} onCite={scrollToSource} style={answerStyle} fold={fold} />}
         </section>
       )}
 
@@ -2836,13 +2841,15 @@ function Loading({ stage, moments }: { stage: number; moments?: string }) {
 
 /* The answer as it streams in, with a blinking caret, and the evidences appearing beneath it as
    the answer references them. AnswerView takes over (with the cost line) once the stream finishes. */
-function StreamingAnswer({ text, question, onCite, moments }: { text: string; question?: string; onCite: (n: number, e?: React.MouseEvent) => void; moments?: Source[] }) {
+function StreamingAnswer({ text, question, onCite, moments, fold }: { text: string; question?: string; onCite: (n: number, e?: React.MouseEvent) => void; moments?: Source[]; fold: Fold }) {
   // The evidences are intentionally not shown here — they stream in after the answer and appear once
   // it's done, so the text stays smooth while it writes.
   return (
     <div className="fade-up mt-6">
       <article dir={answerDir(stripEchoedQuestion(text, question))} className="max-w-[66ch] text-[16px] leading-[1.8] text-ink">
-        {renderAnswer(stripEchoedQuestion(text, question), onCite, moments)}
+        {moments
+          ? renderMoments(stripEchoedQuestion(text, question), onCite, moments, fold)
+          : renderAnswer(stripEchoedQuestion(text, question), onCite)}
         <span
           className="ml-0.5 inline-block h-[1.05em] w-[2px] translate-y-[0.18em] animate-pulse bg-accent align-middle"
           aria-hidden
@@ -2872,7 +2879,7 @@ function SourcesList({ sources, actions }: { sources: Source[]; actions?: React.
   );
 }
 
-function AnswerView({ result, onCite, style }: { result: Answer; onCite: (n: number, e?: React.MouseEvent) => void; style: AnswerStyle }) {
+function AnswerView({ result, onCite, style, fold }: { result: Answer; onCite: (n: number, e?: React.MouseEvent) => void; style: AnswerStyle; fold: Fold }) {
   const { t } = useLang();
   if (result.empty || !result.answer) {
     return (
@@ -2885,7 +2892,9 @@ function AnswerView({ result, onCite, style }: { result: Answer; onCite: (n: num
   return (
     <div className="fade-up mt-6">
       <article dir={answerDir(stripEchoedQuestion(result.answer, result.q))} className="max-w-[66ch] text-[16px] leading-[1.8] text-ink">
-        {renderAnswer(stripEchoedQuestion(result.answer, result.q), onCite, style === "moments" ? result.sources : undefined)}
+        {style === "moments"
+          ? renderMoments(stripEchoedQuestion(result.answer, result.q), onCite, result.sources, fold)
+          : renderAnswer(stripEchoedQuestion(result.answer, result.q), onCite)}
       </article>
 
       {/* provenance + actual cost (clear, echoing the header pill) */}
@@ -3410,6 +3419,24 @@ function renderAnswer(text: string, onCite: (n: number, e?: React.MouseEvent) =>
   }
 
   return out;
+}
+
+type Fold = { open: boolean; toggle: () => void };
+
+// A "moments" answer. On a practical question the writer puts the scholars who answer it most directly
+// first, then a line of only "---", then everyone else: that part stays closed behind "Show all".
+function renderMoments(text: string, onCite: (n: number, e?: React.MouseEvent) => void, sources: Source[], fold: Fold) {
+  const [first, rest] = splitScholars(text);
+  const names = scholarNames(rest);
+  if (!names.length) return renderAnswer(first, onCite, sources);
+  return (
+    <>
+      {renderAnswer(first, onCite, sources)}
+      <MoreScholars total={scholarNames(first).length + names.length} names={names} open={fold.open} onToggle={fold.toggle}>
+        {renderAnswer(rest, onCite, sources)}
+      </MoreScholars>
+    </>
+  );
 }
 
 /* inline: **bold** (may contain *italic*), *italic*, and [n] / [n, m] citations.

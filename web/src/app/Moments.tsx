@@ -1,5 +1,6 @@
 "use client";
 
+import { useId, type ReactNode } from "react";
 import { useLang } from "../lib/i18n";
 import { moment, saidAt } from "../lib/said-at";
 
@@ -58,6 +59,42 @@ export function TimeLinks({ nums, said, sources }: { nums: number[]; said: strin
   );
 }
 
+/* The rest of the scholars on a practical question, closed until asked for. The button says who is inside. */
+export function MoreScholars({ total, names, open, onToggle, children }: {
+  total: number;
+  names: string[];
+  open: boolean;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  const { t } = useLang();
+  const id = useId();
+  return (
+    <div className="mt-7">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        aria-controls={id}
+        className="flex w-full items-center gap-3 rounded-xl border border-line bg-raised px-4 py-3 text-start transition hover:border-accent/50 hover:bg-accent/[0.06]"
+      >
+        <span className="min-w-0 flex-1">
+          <span dir="auto" className="block text-[14.5px] font-semibold leading-snug text-accent">
+            {open ? t("moments.showFewer") : t("moments.showAll", { n: total })}
+          </span>
+          {!open && (
+            <span dir="auto" className="mt-0.5 block truncate text-[12.5px] leading-snug text-muted">{names.join(" · ")}</span>
+          )}
+        </span>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden className={`shrink-0 text-accent transition-transform ${open ? "rotate-180" : ""}`}>
+          <path d="m6 9 6 6 6-6" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </button>
+      <div id={id}>{open && children}</div>
+    </div>
+  );
+}
+
 /* A scholar's own words with the video they come from. The whole video row is the link. */
 export function MomentCard({ lines, sources }: { lines: string[]; sources: MomentSource[] }) {
   const { t } = useLang();
@@ -103,7 +140,8 @@ export function MomentCard({ lines, sources }: { lines: string[]; sources: Momen
             <span className="block text-[14.5px] font-semibold leading-snug text-accent group-hover:underline">
               {t("moments.watch", { time: m.time })}
             </span>
-            <span dir="auto" className="mt-0.5 block w-fit max-w-full truncate text-[12.5px] leading-snug text-muted">{s.title}</span>
+            {/* the lesson's name in full: an answer often sits in a lesson on something else entirely */}
+            <span dir="auto" className="mt-0.5 line-clamp-2 w-fit max-w-full text-[13px] leading-snug text-ink">{s.title}</span>
             <span className="block truncate text-[12px] leading-snug text-muted">
               {/* the heading above names the speaker, so this says where the video is */}
               {[s.via ?? s.channel, s.date].filter(Boolean).join(" · ")}
