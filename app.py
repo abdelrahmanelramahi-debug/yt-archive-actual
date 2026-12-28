@@ -5969,12 +5969,12 @@ AGENT_CHECK = ("Go through the question part by part: whether the thing itself i
 # as clips while the answer is written. The quick model only chooses: what the answer model gets is the
 # transcript itself, plus the next-best passages, in case the choice missed one.
 HEAD_SEARCHES = 6        # one set of words often misses the ruling, and more searches side by side cost little time
-HEAD_RESULTS = 60        # passages per search: a bigger list takes the search no longer
+HEAD_RESULTS = 150       # passages per search: a bigger list takes the search no longer
 HEAD_PASSAGE = 1200      # characters of each passage the quick model sees
 HEAD_PICKS = 10          # passages read around
 HEAD_BATCH = 90          # passages one quick-model call chooses from; the calls run side by side
 HEAD_MINUTES = 5
-HEAD_OTHERS = 36         # further passages handed over as they are
+HEAD_OTHERS = 36         # further passages handed over as they are, the quick model's other picks first
 HEAD_CLIPS = 4           # shown on the page
 HEAD_TIMEOUT = 12        # seconds for one quick-model call; past it the answer goes on without a head start
 
@@ -5994,7 +5994,7 @@ HEAD_PLAN_PROMPT = """Someone asks an archive of Islamic lectures and Q&A, most 
 {q}
 
 Write {n} searches for passages that answer it: two on the exact situation, two with it in the plain words different callers would use, and two on the general rule behind it.
-Give each 5 to 8 Arabic terms without harakat. The Arabic transcripts match exact words only, and long phrases rarely match, so make most terms one or two words: the fiqh term, the wording of a hadith on it, the everyday noun and the everyday verb. Don't repeat the same terms across the searches: the second of each pair says it with other words, such as another name for the thing or another verb. Keep each query under 12 words.
+Give each 5 to 8 Arabic terms without harakat. The Arabic transcripts match exact words only, and long phrases rarely match, so make most terms one or two words: the fiqh term, the wording of a hadith on it, the everyday noun and the everyday verb. A term also finds longer words that begin with it, with or without ال, but not other forms, so when a noun's plural is a different shape (مسجد, مساجد) give both. Don't repeat the same terms across the searches: the second of each pair says it with other words, such as another name for the thing or another verb. Keep each query under 12 words.
 If the question names a scholar from this list, give his id. Otherwise leave scholars empty.
 
 id | name
@@ -6010,8 +6010,10 @@ HEAD_PICK_TOOL = {
             "n": {"type": "integer", "description": "The passage's number."},
             "words": {"type": "string", "description": "6 to 15 words in a row, copied exactly from that passage."},
             "ruling": {"type": "boolean", "description": "True only when those words are the scholar's own ruling on this question, "
-                                                         "not a caller's words or a view he only reports."}},
-            "required": ["n", "words", "ruling"]}}},
+                                                         "not a caller's words or a view he only reports."},
+            "fit": {"type": "integer", "description": "3: it answers or asks this very question. 2: nearly the same case. "
+                                                      "1: only the general rule behind it."}},
+            "required": ["n", "words", "ruling", "fit"]}}},
         "required": ["picks"]},
 }
 HEAD_PICK_PROMPT = """A question to an archive of Islamic lectures and Q&A:
@@ -6077,12 +6079,14 @@ def _head_start(ctx, q, desk, timing):
     if all(isinstance(found, Exception) for found, _ in chosen):
         raise chosen[0][0]
     chosen = [found for found, _ in chosen if not isinstance(found, Exception)]
+    # the closest to the question first, and among equals the most direct of each batch
+    ranked = sorted((-p["fit"] if p.get("fit") in (1, 2, 3) else 0, i, p["n"], p) for found in chosen for i, p in enumerate(found))
     picks = {}
-    for i in range(max(map(len, chosen))):  # the most direct of each batch first
-        for p in (x[i] for x in chosen if i < len(x)):
-            if len(picks) < HEAD_PICKS:
-                picks.setdefault(p["n"], " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
-    timing.append(("pick", time.monotonic() - t))
+    for *_, n, p in ranked:
+        picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
+    spare = list(picks)[HEAD_PICKS:]  # picked, but past what is read around
+    picks = {n: picks[n] for n in list(picks)[:HEAD_PICKS]}
+    timing.append(("pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
     t = time.monotonic()
     parts, clips, read = [], [], set()
     for n, words in picks.items():
@@ -6095,7 +6099,8 @@ def _head_start(ctx, q, desk, timing):
         if (len(clips) < HEAD_CLIPS and len(words.split()) >= 4 and words in " ".join((c.get("text") or "").split())
                 and c["video_id"] not in {s["video_id"] for s in clips}):
             clips.append({**source_json(ctx, c, desk.number.get(c["chunk_id"], 0)), "words": words})
-    others = [c for i, c in enumerate(pool, 1) if i not in picks and c["chunk_id"] not in read][:HEAD_OTHERS]
+    rest = [i for i in range(1, len(pool) + 1) if i not in picks and i not in spare]
+    others = [c for c in (pool[i - 1] for i in spare + rest) if c["chunk_id"] not in read][:HEAD_OTHERS]
     note = HEAD_NOTE.format(searches="\n".join("- " + ", ".join(s["arabic_terms"]) for s in searches))
     text = "\n\n".join([note, *parts, *(["Others found:\n\n" + desk.show("search", others)] if others else [])])
     timing.append(("read", time.monotonic() - t))
