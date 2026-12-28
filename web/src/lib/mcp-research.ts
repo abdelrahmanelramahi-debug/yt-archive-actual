@@ -2,6 +2,7 @@
 // same answer the website writes: it counts against the account's daily answers, is saved to the
 // account's history once finished, and comes back to Claude as text with its numbered sources.
 import { saveHistory, listHistory, getHistory, refundUse } from "./firebase-admin";
+import { unfolded } from "./scholar-fold";
 
 const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
 const BRAIN_KEY = process.env.BRAIN_KEY || "";
@@ -123,7 +124,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
         (admin && typeof d.cost_usd === "number" ? ` It cost $${d.cost_usd.toFixed(3)}.` : "") + // costs are for admins only
         (left !== undefined ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "") +
         "\nGive the user this answer faithfully: you may format or shorten it, but add no rulings of your own, and keep each [n] citation linked to its source below. It is also saved in their La Tafti history.";
-      return toolText(clip(`${head}\n\n---\n${(d.answer || "").trim()}\n---\n\nSources:\n${sourceLines(sources)}`));
+      return toolText(clip(`${head}\n\n---\n${unfolded((d.answer || "").trim())}\n---\n\nSources:\n${sourceLines(sources)}`));
     }
   }
 }
@@ -194,7 +195,7 @@ export async function historyOpen(uid: string, id: string): Promise<ToolResult> 
     const body = turns
       .map((t, i) => {
         const src = t.sources?.length ? `\n\nSources for this reply:\n${sourceLines(t.sources)}` : "";
-        return `Message ${i + 1}: ${t.q || ""}\n\nLa Tafti's reply:\n${(t.answer || "").trim()}${src}`;
+        return `Message ${i + 1}: ${t.q || ""}\n\nLa Tafti's reply:\n${unfolded((t.answer || "").trim())}${src}`;
       })
       .join("\n\n======\n\n");
     return toolText(clip(`Saved Chat conversation (${when}):\n\n${body}`));
@@ -202,7 +203,7 @@ export async function historyOpen(uid: string, id: string): Promise<ToolResult> 
   const sources = (Array.isArray(doc.sources) ? doc.sources : []) as Source[];
   return toolText(
     clip(
-      `Saved Research answer (${when}${doc.style ? `, ${doc.style} style` : ""}) to: ${doc.q || ""}\n\n---\n${String(doc.answer || "").trim()}\n---\n\nSources:\n${sourceLines(sources)}`
+      `Saved Research answer (${when}${doc.style ? `, ${doc.style} style` : ""}) to: ${doc.q || ""}\n\n---\n${unfolded(String(doc.answer || "").trim())}\n---\n\nSources:\n${sourceLines(sources)}`
     )
   );
 }
