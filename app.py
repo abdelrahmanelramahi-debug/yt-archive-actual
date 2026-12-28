@@ -4964,6 +4964,111 @@ def _speaker_label(ctx, slug, vid, channel_names, ar):
     return (" و" if ar else " & ").join(names), (None if any(slug in p["channels"] for p in who) else channel)
 
 
+# --- Meaning search for Arabic ---------------------------------------------------------------
+# The Arabic channels are matched on exact words, so a ruling said in other words is missed. A channel
+# with search/meaning.npy (one row of int8 numbers per moment, built by `python app.py meaning`) is also searched by
+# meaning. It needs GEMINI_API_KEY, since the question goes through the same model as the moments.
+# Without the file or the key, or when Google doesn't answer in time, the search works as before.
+AR_MODEL = "gemini-embedding-2"
+AR_DIM = 768
+AR_TOP = 400      # moments kept per question, before the per-video limit
+AR_TIMEOUT = 4    # seconds a question may wait for Google
+_AR_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{AR_MODEL}:batchEmbedContents"
+_ar_seen, _ar_lock = {}, Lock()  # question -> its vector
+
+
+def _gemini_embed(texts, timeout=60):
+    """One unit vector per text. The key goes in a header, never in the address, so no log can hold it."""
+    import numpy as np
+    body = json.dumps({"requests": [{"model": f"models/{AR_MODEL}", "content": {"parts": [{"text": t}]},
+                                     "embedContentConfig": {"outputDimensionality": AR_DIM}} for t in texts]})
+    req = urllib.request.Request(_AR_URL, body.encode("utf-8"), {
+        "Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"].strip()})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        v = np.array([e["values"] for e in json.load(r)["embeddings"]], dtype=np.float32)
+    return v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-9)
+
+
+def _ar_query_vecs(queries):
+    """The questions' vectors, or None when Google can't be reached (the word search then goes on alone)."""
+    import numpy as np
+    new = [q for q in dict.fromkeys(queries) if q not in _ar_seen]
+    try:
+        if new:
+            vecs = _gemini_embed([f"task: search result | query: {q}" for q in new], timeout=AR_TIMEOUT)
+            with _ar_lock:
+                if len(_ar_seen) > 2000:
+                    _ar_seen.clear()
+                _ar_seen.update(zip(new, vecs))
+        return np.stack([_ar_seen[q] for q in queries])
+    except Exception as e:
+        print(f"[meaning] Arabic meaning search skipped: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
+        return None
+
+
+def meaning_rows(vecs):
+    """Unit vectors as int8. One scale for every channel, so their scores can be compared."""
+    import numpy as np
+    return np.clip(np.rint(vecs * 400), -127, 127).astype(np.int8)
+
+
+def _load_meaning(kw_scope):
+    """{slug: (int8 matrix, chunk ids, video ids as an array)} for the Arabic channels that have one."""
+    import numpy as np
+    if not (os.environ.get("GEMINI_API_KEY") or "").strip() or os.environ.get("MEANING_AR") == "off":
+        return {}
+    out = {}
+    for ch in kw_scope:
+        s = cpaths(ch)["search"]
+        try:
+            meta = read_obj(s / "meaning.json")
+            if meta.get("model") != AR_MODEL or meta.get("dim") != AR_DIM:
+                continue
+            ids, mat = read_list(s / "meaning_ids.json"), np.load(s / "meaning.npy")
+            if len(ids) == len(mat):
+                out[ch["slug"]] = (mat, ids, np.array([i.rsplit("_", 1)[0] for i in ids]))
+        except Exception as e:
+            warn(f"{channel_label(ch)}: its meaning index couldn't be read ({type(e).__name__}); using words only.")
+    return out
+
+
+def _ar_hits(ctx, queries, kw_scope, partly):
+    """The Arabic moments closest in meaning to any of the questions, closest first."""
+    import numpy as np
+    vecs = _ar_query_vecs(queries)
+    if vecs is None:
+        return []
+    found = []
+    for ch in kw_scope:
+        if ch["slug"] not in ctx["meaning"]:
+            continue
+        mat, ids, vids = ctx["meaning"][ch["slug"]]
+        score = np.empty(len(mat), dtype=np.float32)
+        for a in range(0, len(mat), 16384):  # as floats a slice at a time, so the matrix stays small in memory
+            part = mat[a:a + 16384].astype(np.float32)
+            score[a:a + 16384] = (part @ vecs.T).max(axis=1)
+        if ch["slug"] in partly:
+            score[~np.isin(vids, list(partly[ch["slug"]]))] = -1e9
+        top = np.argpartition(-score, min(AR_TOP, len(score) - 1))[:AR_TOP]
+        found += [(float(score[i]), ch, ids[i]) for i in top if score[i] > -1e8]
+    found.sort(key=lambda x: -x[0])
+    found, rows = found[:AR_TOP], {}
+    for ch in kw_scope:
+        mine = [cid for _, c, cid in found if c is ch]
+        if mine:
+            con = kw_db(ch)
+            try:
+                got = _kw_rows(con.execute(
+                    "SELECT chunk_id, video_id, title, date, ts, url, channel, type, text FROM info "
+                    f"WHERE chunk_id IN ({','.join('?' * len(mine))})", mine))
+            finally:
+                con.close()
+            for h in got:
+                h["channel"], h["_slug"], h["_kw"] = full_name(ch), ch["slug"], True
+                rows[h["chunk_id"]] = h
+    return [rows[cid] for _, _, cid in found if cid in rows]
+
+
 def searchable_channels(settings):
     """Channels with a usable search index for the current search model; warns about any indexed with
     a different model. Cheap readiness check (no heavy loading). Shared by the CLI and the web server."""
@@ -5093,6 +5198,7 @@ def load_search(settings, scope):
             "by_id": {c["chunk_id"]: c for c in chunks},  # chunk lookup for transcript windows
             "model_name": model_name, "lang": lang,
             "names": ", ".join(channel_label(c) for c in scope),
+            "meaning": _load_meaning(kw_scope),
             "row_cid": row_cid, "slug_to_cid": slug_to_cid,
             "vid_ids": vid_ids, "vid_mat": vid_mat, "vid_rows": vid_rows, "vid_cid": vid_cid,
             "quote_db": QUOTE_DB if QUOTE_DB.exists() else None,  # Quran / hadith per moment, read on demand
@@ -5195,6 +5301,8 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
         queries = list(dict.fromkeys([q] + [a.strip() for a in angles if a and a.strip()]))
     else:  # the question broken into several search angles
         queries = _decompose(anth, settings["tag_model"], q) if angles else [q]
+    ar_pool = ThreadPoolExecutor(max_workers=1) if any(c["slug"] in ctx.get("meaning", {}) for c in kw_scope) else None
+    ar_found = ar_pool.submit(_ar_hits, ctx, queries, kw_scope, partly) if ar_pool else None  # beside the rest
     sem_hits, qvs = [], []
     if mat is not None:
         wterms = [w for w in re.findall(r"\w{4,}", q.lower()) if w not in STOP]
@@ -5290,7 +5398,10 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 route_hits.append(chunks[int(rows[int(k)])])
     # cast a wide net: many moments across many videos, then synthesise with a deep map-reduce
     # the rare-term moments lead (capped at a fifth of the set, so they never crowd out the rest)
-    streams = [x for x in (rare_hits[:max(10, cand_max // 5)], sem_hits, kw_hits, route_hits) if x]
+    ar_hits = ar_found.result() if ar_found else []
+    if ar_pool:
+        ar_pool.shutdown(wait=False)
+    streams = [x for x in (rare_hits[:max(10, cand_max // 5)], ar_hits, sem_hits, kw_hits, route_hits) if x]
     candidates, per_video, seen = [], {}, set()
     idx = [0] * len(streams)
     while len(candidates) < cand_max and any(idx[j] < len(streams[j]) for j in range(len(streams))):
@@ -8428,6 +8539,114 @@ def publish_data(settings):
         warn("Just open GitHub Desktop and push to finish (or the brain won't see new channels).")
 
 
+MEANING_TAG = "meaning-v1"            # its own release, so a normal publish leaves it alone
+MEANING_ASSET = "meaning-ar.tar.gz"
+MEANING_FILES = ("meaning.npy", "meaning_ids.json", "meaning.json")
+MEANING_USD = 0.20                    # per million tokens
+MEANING_TOKENS = 210                  # a minute of Arabic, measured on Sheikh Aziz's videos
+
+
+def upload_meaning(settings, token):
+    """Put every channel's meaning index in its own release; the server adds it to the archive at startup."""
+    import tarfile
+    out = ROOT / MEANING_ASSET
+    with tarfile.open(out, "w:gz") as tar:
+        for ch in settings["channels"]:
+            files = [cpaths(ch)["search"] / f for f in MEANING_FILES]
+            if all(f.exists() for f in files):
+                for f in files:
+                    tar.add(f, arcname=f"{ch['slug']}/search/{f.name}")
+    api = f"https://api.github.com/repos/{GH_REPO}/releases"
+    try:
+        rel = _gh_api("GET", f"{api}/tags/{MEANING_TAG}", token)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        rel = _gh_api("POST", api, token, json.dumps({
+            "tag_name": MEANING_TAG, "name": "Arabic meaning index", "make_latest": "false"}).encode())
+    for a in rel.get("assets", []):
+        if a.get("name") == MEANING_ASSET:
+            _gh_api("DELETE", f"https://api.github.com/repos/{GH_REPO}/releases/assets/{a['id']}", token)
+    up = _ProgressReader(out)
+    try:
+        _gh_api("POST", f"https://uploads.github.com/repos/{GH_REPO}/releases/{rel['id']}/assets?name={MEANING_ASSET}",
+                token, data=up, content_type="application/gzip", length=up.total)
+    finally:
+        up.close()
+    print()
+
+
+def meaning_cli(settings, args):
+    """`python app.py meaning [speaker id]` - index the Arabic moments that have no meaning vector yet, for one
+    speaker (default: Sheikh Aziz) or `all`, then upload the result. Says what it costs and asks first."""
+    import numpy as np
+    who = args[0] if args else "aziz-farhan"
+    if not (os.environ.get("GEMINI_API_KEY") or "").strip():
+        err("Add GEMINI_API_KEY to .env first.")
+        return
+    todo, chans = {}, [c for c in settings["channels"] if c.get("search") == "keyword" and (cpaths(c)["search"] / "keyword.db").exists()]
+    if not any((cpaths(c)["search"] / "meaning.json").exists() for c in chans):
+        url = f"https://github.com/{GH_REPO}/releases/download/{MEANING_TAG}/{MEANING_ASSET}"
+        try:  # carry on from the live index instead of paying for it again
+            import tarfile
+            with urllib.request.urlopen(url, timeout=300) as r, tarfile.open(fileobj=r, mode="r|gz") as tar:
+                tar.extractall(OUTPUT, filter="data")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+    rows = {}
+    for ch in chans:
+        con = kw_db(ch)
+        rows[ch["slug"]] = con.execute("SELECT chunk_id, video_id, title, text FROM info ORDER BY rowid").fetchall()
+        con.close()
+    if who != "all":
+        catalog = [("", title, slug, "", "", vid) for slug, rs in rows.items() for vid, title in {r[1]: r[2] for r in rs}.items()]
+        _, by_video, _ = assign_speakers(settings["channels"], catalog)
+        rows = {slug: [r for r in rs if who in by_video.get((slug, r[1]), ())] for slug, rs in rows.items()}
+    for ch in chans:
+        have = set(read_list(cpaths(ch)["search"] / "meaning_ids.json"))
+        new = [r for r in rows[ch["slug"]] if r[0] not in have]
+        if new:
+            todo[ch["slug"]] = new
+    n = sum(map(len, todo.values()))
+    if not n:
+        ok("Every moment already has its vector.")
+    else:
+        say(f"{n:,} moments to index, about ${n * MEANING_TOKENS / 1e6 * MEANING_USD:.2f} on your Google account.")
+        if input("  Go ahead? (y/n) ").strip().lower() != "y":
+            return
+    for ch in chans:
+        new, s = todo.get(ch["slug"], []), cpaths(ch)["search"]
+        for a in range(0, len(new), 2000):  # saved every 2,000, so a stop loses little
+            part, vecs = new[a:a + 2000], []
+            for b in range(0, len(part), 100):
+                texts = [f"title: {r[2] or 'none'} | text: {r[3]}" for r in part[b:b + 100]]
+                for wait in (10, 30, 60, None):
+                    try:
+                        vecs.append(_gemini_embed(texts))
+                        break
+                    except urllib.error.HTTPError as e:
+                        if wait is None or e.code not in (429, 500, 502, 503):
+                            raise
+                        time.sleep(wait)
+            ids, mat = read_list(s / "meaning_ids.json"), meaning_rows(np.vstack(vecs))
+            if ids:
+                mat = np.vstack([np.load(s / "meaning.npy"), mat])
+            np.save(s / "meaning.tmp.npy", mat)
+            os.replace(s / "meaning.tmp.npy", s / "meaning.npy")
+            write_json(s / "meaning_ids.json", ids + [r[0] for r in part])
+            write_json(s / "meaning.json", {"model": AR_MODEL, "dim": AR_DIM})
+            status(f"    {channel_label(ch)[:20]:<20} {bar(a + len(part), len(new), 18)}  {a + len(part):,}/{len(new):,}")
+        if new:
+            status_done()
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        upload_meaning(settings, token)
+        ok("Uploaded. The website uses it from the server's next restart.")
+    else:
+        warn("Add GITHUB_TOKEN to .env to upload it to the website.")
+
+
 def find_channel(settings, key):
     """Find a channel by slug, @handle, or current display name (case-insensitive)."""
     k = key.strip().lower().lstrip("@")
@@ -8550,6 +8769,8 @@ if __name__ == "__main__":
                 spending(s)
             elif cmd == "publish":
                 publish_data(s)
+            elif cmd == "meaning":
+                meaning_cli(s, sys.argv[2:])
             elif cmd == "rename":
                 rename_channel_cli(s, sys.argv[2:])
             else:
