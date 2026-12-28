@@ -1,6 +1,7 @@
 // The connector's Research and history tools (see app/mcp/route.ts). Research asks the brain for the
 // same answer the website writes: it counts against the account's daily answers, is saved to the
 // account's history once finished, and comes back to Claude as text with its numbered sources.
+import { moment } from "./said-at";
 import { saveHistory, listHistory, getHistory, refundUse } from "./firebase-admin";
 
 const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
@@ -65,6 +66,23 @@ const lightSource = (s: Source) => ({
   ...(s.quotes?.length ? { quotes: s.quotes.map((q) => (q.kind === "hadith" ? { ...q, ar_full: "", en: "" } : q)) } : {}),
 });
 
+// A quote's [n] becomes a link that opens where those words are said: its source's own link opens where
+// the passage starts, which can be a minute or more earlier. Other citations keep their number.
+function linkQuotes(answer: string, sources: Source[]): string {
+  const at = (quote: string, n: string) => {
+    const s = sources.find((x) => x.n === Number(n));
+    return s?.url ? `[[${n}]](${moment(s, quote).url})` : `[${n}]`;
+  };
+  return answer
+    .split("\n")
+    .map((line) =>
+      line.startsWith(">")
+        ? line.replace(/^>\s*(.+?)\s*\[(\d+)\]\s*$/, (_, quote, n) => `> ${quote} ${at(quote, n)}`)
+        : line.replace(/([“«])([^”»]+)([”»])(\s*)\[(\d+)\]/g, (_, open, quote, close, gap, n) => `${open}${quote}${close}${gap}${at(quote, n)}`)
+    )
+    .join("\n");
+}
+
 function sourceLines(sources: Source[]): string {
   return sources
     .map((s) => {
@@ -122,8 +140,8 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
         `. It read ${cov.moments ?? "?"} moments across ${cov.videos ?? "?"} videos and cites ${sources.length} of them.` +
         (admin && typeof d.cost_usd === "number" ? ` It cost $${d.cost_usd.toFixed(3)}.` : "") + // costs are for admins only
         (left !== undefined ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "") +
-        "\nGive the user this answer faithfully: you may format or shorten it, but add no rulings of your own, and keep each [n] citation linked to its source below. It is also saved in their La Tafti history.";
-      return toolText(clip(`${head}\n\n---\n${(d.answer || "").trim()}\n---\n\nSources:\n${sourceLines(sources)}`));
+        "\nGive the user this answer faithfully: you may format or shorten it, but add no rulings of your own, and keep each [n] citation linked: with its own link where it has one, which opens at those words, otherwise to its source below. It is also saved in their La Tafti history.";
+      return toolText(clip(`${head}\n\n---\n${linkQuotes((d.answer || "").trim(), sources)}\n---\n\nSources:\n${sourceLines(sources)}`));
     }
   }
 }
@@ -133,7 +151,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
 // when this call counted a daily answer: if no answer could start, that use is given back.
 export async function research(
   uid: string,
-  body: { question?: string; job_id?: string; channels?: string[]; mode?: string; style?: string; channel_names?: unknown },
+  body: { question?: string; job_id?: string; channels?: string[]; sheikhs?: string[]; mode?: string; style?: string; channel_names?: unknown },
   left?: number,
   admin = false
 ): Promise<ToolResult> {
