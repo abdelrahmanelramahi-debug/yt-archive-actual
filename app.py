@@ -6474,9 +6474,15 @@ def _panel_place(words, n, texts):
 # Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
 _PANEL_SILENT = re.compile(
     r"^(?:(?:but|however|also),? )?(?:in (?:these|the) (?:lines|passages|captions),? )?(?:he|she|the speaker) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? "
-    r"(?:(?:mention|address|discuss|speak|talk|rule(?! out))\b|(?:say|state|specify)(?: in (?:these|the) lines)? whether\b)|(?:sa(?:ys|id) nothing|g(?:ives|ave) no (?:\w+ )?(?:ruling|answer|view))\b)"
+    r"(?:(?:mention|address|discuss|speak|talk|answer|rule(?! out))\b|(?:say|state|specify)(?: in (?:these|the) lines)? whether\b)|(?:sa(?:ys|id) nothing|g(?:ives|ave) no (?:\w+ )?(?:ruling|answer|view))\b)"
     r"|^(?:the|these) (?:available |given )?(?:captions|lines|passages?|transcripts?) (?:do(?:es)? not|don[’']t|doesn[’']t|cut off|break off)\b"
     r"|^و?(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتحدث|يتكلم|يصرح)", re.I)
+
+
+# The same in Arabic, where it is mostly tacked on: "…فتسقط عنه الفاتحة، ولم يذكر في هذه السطور لفظ كذا". Only where the
+# captions or his being explicit are spoken of, as "ولم يذكر اسم الله" can be the case he rules on.
+_PANEL_SILENT_AR = re.compile(
+    r"(?:^|\s*[،؛,;.])\s*(?:و|ف|لكنه |ولكنه )?(?:لم|لا) (?:يذكر|يصرح|يتكلم|يتحدث|يتطرق|يتعرض|ينص|يبين)(?=[^.؛;]*(?:هذه (?:ال[أا]سطر|السطور|المقاطع)|صراح))[^.؛;]*(?=[.؛;]|$)")
 
 
 # The same at the end of a sentence: "He permits the miswak; he says nothing about toothpaste in these lines."
@@ -6491,7 +6497,8 @@ def _panel_position(part):
     says, and they can be wrong, as he may say it in a talk they weren't given."""
     sentences = re.split(r"(?<!\bDr\.)(?:(?<=[.!?؟])|(?<=[.!?؟][\"”]))\s+", part["position"])
     kept = [x for x in sentences if not _PANEL_SILENT.search(x) or re.search(r"\bbut\b|لكن", x)]  # what follows may be his ruling
-    return " ".join(x if re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I) else _PANEL_SILENT_END.sub("", x) for x in kept or sentences)
+    kept = [y for y in (_PANEL_SILENT_AR.sub("", x) for x in kept or sentences) if y.strip(" .؛;")] or sentences
+    return " ".join(x if re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I) else _PANEL_SILENT_END.sub("", x) for x in kept)
 
 
 def _panel_ask(ctx, prompt, effort):
@@ -6603,7 +6610,10 @@ def _panel_answer(ctx, q, desk, found, timing):
     if not verdict:
         return "", usd
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
-    main = (main or list(range(1, len(parts) + 1)))[:PANEL_MAIN]
+    main = main or list(range(1, len(parts) + 1))
+    if always and given[0] is groups[always] and written[0][0] in parts and written[0][0]["fit"] > 1:  # he rules on it: his part opens the page
+        main = [parts.index(written[0][0]) + 1] + [i for i in main if parts[i - 1] is not written[0][0]]
+    main = main[:PANEL_MAIN]
     if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
         main += [i for i in range(1, len(parts) + 1) if i not in main]
 
@@ -6611,7 +6621,8 @@ def _panel_answer(ctx, q, desk, found, timing):
 
     def section(p, full):
         out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), "", f"> {p['quote']} [{p['n']}]"]
-        if p.get("meaning", "-").strip() not in ("", "-"):
+        same = bool(re.search(r"[؀-ۿ]", p["quote"])) == bool(re.search(r"[؀-ۿ]", p.get("meaning", "")))
+        if p.get("meaning", "-").strip() not in ("", "-") and not same:  # in the quote's own language it would be a rewording set as his words
             out.append(f"> {p['meaning']}")
         if full and p["points"]:
             out += ["", *(f"- {point.rstrip('.')}: “{words}” [{n}]" for point, words, n in p["points"])]
