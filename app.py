@@ -6272,7 +6272,7 @@ These scholars answer it, each in his own part of the page:
 Write what goes above and around those parts, from them alone. You are not a mufti: don't add a ruling, pick a side or smooth over a difference.
 
 Write only these lines, each on one line:
-VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
+VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
 KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
 MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
 Never mention parts, passages, searching or tools.
@@ -6319,9 +6319,16 @@ def _panel_place(words, n, texts):
 
 # Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
 _PANEL_SILENT = re.compile(
-    r"^(?:(?:but|however),? )?(?:he|she) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? (?:mention|address|discuss|speak|talk|rule)\b|sa(?:ys|id) nothing\b)"
+    r"^(?:(?:but|however),? )?(?:he|she) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? (?:mention|address|discuss|speak|talk|rule)\b|(?:sa(?:ys|id) nothing|g(?:ives|ave) no (?:ruling|answer|view))\b)"
     r"|^(?:the|these) (?:available |given )?(?:captions|lines|passages?|transcripts?) (?:do(?:es)? not|don[’']t|doesn[’']t|cut off|break off)\b"
     r"|^و?(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتحدث|يتكلم|يصرح)", re.I)
+
+
+# The same at the end of a sentence: "He permits the miswak; he says nothing about toothpaste in these lines."
+# Never in a sentence with a condition: "excused if he forgot and did not mention Allah's name" is a ruling.
+_PANEL_SILENT_END = re.compile(
+    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:he (?:sa(?:ys|id) nothing (?:about|on)|g(?:ives|ave) no ruling on|(?:does|did) not (?:mention|address|discuss|speak about))"
+    r"|[\w' -]{1,40} (?:is|are) not mentioned in (?:these|the) lines)(?: [^.;,!?]*)?(?=[.!?]?$)", re.I)
 
 
 def _panel_position(part):
@@ -6329,9 +6336,7 @@ def _panel_position(part):
     says, and they can be wrong, as he may say it in a talk they weren't given."""
     sentences = re.split(r"(?<!\bDr\.)(?:(?<=[.!?؟])|(?<=[.!?؟][\"”]))\s+", part["position"])
     kept = [x for x in sentences if not _PANEL_SILENT.search(x) or re.search(r"\bbut\b|لكن", x)]  # what follows may be his ruling
-    if not kept or len(kept) == len(sentences):
-        return part["position"]
-    return " ".join(kept)
+    return " ".join(x if re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I) else _PANEL_SILENT_END.sub("", x) for x in kept or sentences)
 
 
 def _panel_ask(ctx, prompt, effort):
