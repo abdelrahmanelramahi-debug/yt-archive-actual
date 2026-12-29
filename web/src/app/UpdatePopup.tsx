@@ -70,9 +70,11 @@ const Star = (
   </svg>
 );
 
-// Updates, newest first. Add a new entry at the TOP (with a fresh id) to re-show the pop-up; older
-// entries stay as flip-back pages. The id of the top entry is what "seen" is tracked against.
-const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
+// Updates, newest first. Add a new entry at the TOP, with a fresh id that starts with its date. The id
+// of the top entry is what "seen" is tracked against. An entry stays silent unless an item is marked
+// `big`: only something new that most people would use, or need to know, earns a pop-up.
+type Update = { id: string; items: { key: string; icon: ReactNode; big?: true }[] };
+const UPDATES: Update[] = [
   {
     id: "2026-12-29f",
     items: [
@@ -88,19 +90,19 @@ const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   {
     id: "2026-12-29d",
     items: [
-      { key: "stars", icon: Answers },
+      { key: "stars", icon: Answers, big: true },
     ],
   },
   {
     id: "2026-12-29c",
     items: [
-      { key: "meaning", icon: Arabic },
+      { key: "meaning", icon: Arabic, big: true },
     ],
   },
   {
     id: "2026-12-29b",
     items: [
-      { key: "whole", icon: WhoSaid },
+      { key: "whole", icon: WhoSaid, big: true },
       { key: "front", icon: Star },
     ],
   },
@@ -167,13 +169,13 @@ const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   {
     id: "2026-12-28b",
     items: [
-      { key: "scholar", icon: WhoSaid },
+      { key: "scholar", icon: WhoSaid, big: true },
     ],
   },
   {
     id: "2026-12-28",
     items: [
-      { key: "sheikh", icon: WhoSaid },
+      { key: "sheikh", icon: WhoSaid, big: true },
     ],
   },
   {
@@ -197,7 +199,7 @@ const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   {
     id: "2026-11-17b",
     items: [
-      { key: "claude", icon: Plug },
+      { key: "claude", icon: Plug, big: true },
     ],
   },
   {
@@ -221,7 +223,7 @@ const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   {
     id: "2026-11-16",
     items: [
-      { key: "chat", icon: Chat },
+      { key: "chat", icon: Chat, big: true },
     ],
   },
   {
@@ -288,13 +290,13 @@ const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   {
     id: "2026-11-01b",
     items: [
-      { key: "scholars", icon: Book },
+      { key: "scholars", icon: Book, big: true },
     ],
   },
   {
     id: "2026-11-01",
     items: [
-      { key: "sc", icon: WhoSaid },
+      { key: "sc", icon: WhoSaid, big: true },
     ],
   },
   {
@@ -381,39 +383,54 @@ const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   },
 ];
 const LATEST_ID = UPDATES[0].id;
-const MOST = 3; // pages for someone who has been away: the newest few, not every one they missed
-const MINOR = new Set(["bugfix", "polish", "fixes"]); // not worth a pop-up on their own
+const MOST = 3; // pages in one pop-up: the newest few, not every one they missed
+const REST = 7 * 24 * 60 * 60 * 1000; // at most one pop-up a week, however often the site changes
+
+// What to pop up for someone who last acknowledged `seen`, at time `at` (ms, 0 if not recorded).
+export function updatesToShow(seen: string, at: number, now: number): Update[] {
+  // people from before the time was recorded: the day in the id they acknowledged is close enough
+  const last = at || Date.parse(seen.slice(0, 10)) || 0;
+  if (now - last < REST) return []; // not lost: `seen` stays put, so these wait for the next pop-up
+  const idx = UPDATES.findIndex((u) => u.id === seen);
+  const missed = (idx === -1 ? UPDATES : UPDATES.slice(0, idx))
+    .map((u) => ({ ...u, items: u.items.filter((it) => it.big) }))
+    .filter((u) => u.items.length);
+  // an id that is no longer listed says nothing about what they missed: just the newest one
+  return missed.slice(0, idx === -1 ? 1 : MOST);
+}
+
+function markSeen() {
+  try {
+    localStorage.setItem("seenUpdate", LATEST_ID);
+    localStorage.setItem("seenUpdateAt", String(Date.now()));
+  } catch {
+    /* ignore */
+  }
+}
 
 export default function UpdatePopup() {
   const { t, dir } = useLang();
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState(0);
   // only the entries newer than the one this person last acknowledged (newest-first)
-  const [toShow, setToShow] = useState<typeof UPDATES>([]);
+  const [toShow, setToShow] = useState<Update[]>([]);
 
   useEffect(() => {
     let seen: string | null = null;
+    let at = 0;
     try {
       seen = localStorage.getItem("seenUpdate");
+      at = Number(localStorage.getItem("seenUpdateAt")) || 0;
     } catch {
       return; // storage blocked: don't pop up at all rather than replay everything
     }
     if (!seen) {
       // brand-new visitor: nothing here is "new" to them, so show nothing — just mark where they
       // start, so only entries shipped AFTER this first visit ever pop up for them.
-      try {
-        localStorage.setItem("seenUpdate", LATEST_ID);
-      } catch {
-        /* ignore */
-      }
+      markSeen();
       return;
     }
-    if (seen === LATEST_ID) return; // already up to date
-    const idx = UPDATES.findIndex((u) => u.id === seen);
-    // entries newer than the last-seen one; if that id is gone, just show the newest one
-    const unseen = (idx === -1 ? UPDATES.slice(0, 1) : UPDATES.slice(0, idx))
-      .filter((u) => u.items.some((it) => !MINOR.has(it.key)))
-      .slice(0, MOST);
+    const unseen = updatesToShow(seen, at, Date.now());
     if (unseen.length) {
       setToShow(unseen);
       setOpen(true);
@@ -421,11 +438,7 @@ export default function UpdatePopup() {
   }, []);
 
   function dismiss() {
-    try {
-      localStorage.setItem("seenUpdate", LATEST_ID);
-    } catch {
-      /* ignore */
-    }
+    markSeen();
     setOpen(false);
   }
 
