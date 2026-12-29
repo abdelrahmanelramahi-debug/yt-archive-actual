@@ -14,6 +14,7 @@ import { EarlyClips, LeadCard, MomentCard, MoreScholars, NameContext, TimeLinks,
 import { leadQuote, scholarNames, splitScholars, unfolded } from "../lib/scholar-fold";
 import { placeQuotes, type Place } from "../lib/said-at";
 import { useDialog } from "../lib/use-dialog";
+import { accountId } from "../lib/account-id";
 
 const DAILY_CAP = 20; // free answers per user per day (keep in sync with the server's cap)
 const GUEST_CAP = 2; // free questions for a guest (anonymous) before they're asked to sign up
@@ -2095,6 +2096,7 @@ export default function Home() {
         onNew={() => newChat()}
         onJoin={join}
         email={user.email ?? user.providerData?.[0]?.email ?? ""}
+        uid={user.uid}
         usedToday={usedToday}
         dailyCap={user.isAnonymous ? GUEST_CAP : dailyCap}
         chatUsed={chatUsed}
@@ -2471,6 +2473,7 @@ function Sidebar({
   onDeleteChat,
   onNew,
   email,
+  uid,
   usedToday,
   dailyCap,
   chatUsed,
@@ -2491,6 +2494,7 @@ function Sidebar({
   onDeleteChat: (id: string) => void;
   onNew: () => void;
   email: string;
+  uid: string;
   usedToday: number;
   dailyCap: number;
   chatUsed: number;
@@ -2646,6 +2650,9 @@ function Sidebar({
                   : t("sidebar.answersToday", { used: usedToday, cap: dailyCap })}
               </p>
               <p className="text-[11px] text-faint">{t("sidebar.chatToday", { used: chatUsed, cap: chatCap })}</p>
+              <p className="text-[11px] text-faint">
+                {t("sidebar.accountId")} <bdi className="select-all font-mono">{accountId(uid)}</bdi>
+              </p>
             </div>
             <button type="button" onClick={() => signOutUser()} aria-label={t("aria.signout")} title={t("aria.signout")} className="shrink-0 rounded-md p-1.5 text-faint transition hover:bg-line/40 hover:text-ink rtl:-scale-x-100">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden>
@@ -2666,7 +2673,7 @@ function Sidebar({
 
 /* Admin-only: raise or reset each account's per-day answer limit. Every action is re-checked
    server-side, so this panel can't grant anything the caller isn't already allowed to do. */
-type AdminUser = { uid: string; email: string; cap: number | null; usedToday: number; show: string[] };
+type AdminUser = { uid: string; guest: boolean; me: boolean; cap: number | null; usedToday: number; show: string[] };
 type NamedChannel = { slug: string; name: string };
 
 function AdminPanel({ onClose }: { onClose: () => void }) {
@@ -3017,7 +3024,10 @@ function AdminRow({
     <div className="rounded-lg px-2 py-2 hover:bg-line/20">
       <div className="flex items-center gap-2">
         <div className="min-w-0 flex-1">
-          <p className="truncate text-[13px] text-ink" dir="ltr" title={user.email}>{user.email || user.uid}</p>
+          <p className="truncate text-[13px] text-ink" title={user.uid}>
+            <bdi className="font-mono">{accountId(user.uid)}</bdi>
+            {(user.me || user.guest) && <span className="text-[11px] text-faint"> · {t(user.me ? "admin.you" : "guest.label")}</span>}
+          </p>
           <p className="text-[11px] text-faint">
             {t("admin.today", { used: user.usedToday, cap: user.cap ?? defaultCap })}
             {user.cap == null ? t("admin.default") : ""}
@@ -3028,7 +3038,7 @@ function AdminRow({
           value={val}
           onChange={(e) => setVal(e.target.value.replace(/[^0-9]/g, ""))}
           placeholder={String(defaultCap)}
-          aria-label={`Daily limit for ${user.email || user.uid}`}
+          aria-label={`Daily limit for ${accountId(user.uid)}`}
           className="w-16 rounded-md border border-line bg-paper px-2 py-1 text-end text-[13px] text-ink outline-none focus:border-line2"
         />
         <button

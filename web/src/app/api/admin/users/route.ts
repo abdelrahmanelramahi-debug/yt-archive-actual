@@ -3,7 +3,7 @@ import { verifyIdToken, listUsers, readUserMeta, getHiddenChannels, getDefaultCa
 import { brainChannelList } from "../../../../lib/channels";
 
 // Admin only: every account with its effective daily cap, today's usage, and any per-account channel
-// exceptions — plus the globally-hidden channels (with names) those exceptions apply to.
+// exceptions (never its email: admins see an account id) — plus the globally-hidden channels (with names) those exceptions apply to.
 export async function GET(req: NextRequest) {
   const auth = await verifyIdToken(req.headers.get("authorization"));
   if (!auth) return NextResponse.json({ error: "Please sign in." }, { status: 401 });
@@ -25,13 +25,21 @@ export async function GET(req: NextRequest) {
         const m = meta[u.uid];
         return {
           uid: u.uid,
-          email: u.email,
+          guest: u.guest,
+          me: u.uid === auth.uid,
           cap: m?.cap ?? null, // null = using the default
           usedToday: m && m.day === today ? m.count : 0,
           show: m?.show ?? [], // globally-hidden channels unhidden just for this account
         };
       })
-      .sort((x, y) => (x.email || "").localeCompare(y.email || ""));
+      // the admin's own account, then the busiest today, with guests last
+      .sort(
+        (x, y) =>
+          Number(y.me) - Number(x.me) ||
+          Number(x.guest) - Number(y.guest) ||
+          y.usedToday - x.usedToday ||
+          x.uid.localeCompare(y.uid),
+      );
 
     return NextResponse.json({ users: rows, defaultCap, hiddenChannels });
   } catch {

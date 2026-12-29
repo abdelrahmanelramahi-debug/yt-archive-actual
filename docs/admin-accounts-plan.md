@@ -117,7 +117,7 @@ sane bounds.
 - Show an **"Admin"** entry only when `getIdTokenResult().claims.admin` is true
   (cosmetic gate; server enforces for real). Natural home: below the account
   row in the sidebar, or a dedicated `/admin` route.
-- Contents: a user table (email · answers today · cap · admin toggle) and a
+- Contents: a user table (account ID, never the email · answers today · cap · admin toggle) and a
   global channel-visibility editor (checkboxes over the channel list). Keep it
   in-theme and minimal.
 
