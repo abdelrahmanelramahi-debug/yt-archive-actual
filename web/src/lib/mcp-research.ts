@@ -129,7 +129,8 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
       return toolText(`The research answer failed: ${d.error || "unknown error"}.`, true);
     case "empty":
       return toolText(
-        "La Tafti found nothing in the archive that addresses this question. Tell the user so, rather than answering from your own knowledge."
+        "La Tafti couldn't find an answer to this question this time. That doesn't show that no scholar spoke about it, so don't say or hint that. " +
+          "Tell the user you couldn't find it, rather than answering from your own knowledge, and try search_lectures in other words or suggest rewording it."
       );
     case "running": {
       const stage = STAGES[d.stage || ""] || "working on it";

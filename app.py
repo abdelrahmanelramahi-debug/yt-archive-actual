@@ -4624,6 +4624,10 @@ ROUTE_VIDEOS = 16
 ROUTE_PER_VID = 6
 ROUTE_MARGIN = 0.10
 
+# For every writer that isn't "By scholar" (those have it in their own words): a gap is ours, not the scholar's.
+GAP_RULE = """What you were given is a small part of what these people have said, so their silence there proves nothing. Never write that someone did not say, mention, state or rule on something, or that no scholar did, and never turn a point he left open into a view of his. Leave the gap out. When he says himself that he isn't speaking about something, you may report that as his words, and when his ruling is about a different case, say which case it is about."""
+NOT_FOUND_RULE = """write just one or two sentences, in the question's language: you couldn't find an answer to it this time, and asking in other words may help. Never say that the scholars, the channels or the archive don't cover it"""
+
 MAP_PROMPT = """Question: {q}
 
 Below are numbered transcript excerpts from Islamic lectures and Q&A (auto-generated captions, so wording and names may be garbled; ">>" marks a change of speaker). Each excerpt begins with its number and the channel it is from, like "[12] ChannelName | ...". For EACH excerpt that helps answer the question, write ONE concise line: start with the channel in parentheses, then the relevant point (with a short key quote if useful), ending with its number in brackets, e.g. (ChannelName) ... [12]. Skip excerpts that don't address the question. If none are relevant, reply with exactly: NONE
@@ -4640,7 +4644,8 @@ Write a COMPREHENSIVE, well-organised answer - a thorough briefing, not a summar
 - Put the excerpt number in square brackets after every claim, like [3] or [3, 7]. When several moments support a point, cite them all. Only cite numbers that actually support the claim.
 - Attribute every point to the channel that said it (name the speaker too only when the finding makes it clear; don't invent names). Different channels and speakers may hold different views.
 - Do NOT flatten those differences: where they disagree, lay out each position distinctly under its own channel. Do not resolve the disagreement, harmonise them, pick a side, or add a ruling of your own. You are reporting what was said, not giving a fatwa.
-- If the findings genuinely don't answer the question, say so plainly. Don't fill gaps from outside knowledge.
+- If the findings genuinely don't answer the question, """ + NOT_FOUND_RULE + """. Don't fill gaps from outside knowledge.
+- """ + GAP_RULE + """
 - Cite EVERY point you take from the excerpts, not only rulings: put its excerpt number in square brackets right after it, like [3] or [3, 7].
 - Write only about what the channels said. NEVER mention the findings, excerpts, notes, numbering, truncation, missing citations or how the material was gathered (no "the finding does not say...", "his excerpt is truncated", "only what the findings support"). A point you can't attribute or cite is simply left out, silently.
 - {language}
@@ -4659,7 +4664,8 @@ Answer the question by QUOTING THE SPEAKERS VERBATIM, in their original language
 - Keep each quote word for word in its ORIGINAL language - do NOT paraphrase, summarise, or translate the quoted words. Put its excerpt number in brackets right after it, like [3].
 - EVERYTHING THAT IS NOT A VERBATIM QUOTE - the speaker names and labels, the lead-in, and any note - must be written in the same language as the question, transliterating an Arabic name into that language where needed. {language} Only the quoted words themselves stay in their original language.
 - Different channels and speakers may disagree. Keep their quotes distinct; do not harmonise them, pick a side, or add a ruling of your own. You are reporting what was said, not giving a fatwa. Keep any words of your own to a minimum.
-- Quote EVERY excerpt that DIRECTLY addresses the specific question asked - if many of them do, include them all; do not sample, trim the list, or stop early. The goal is comprehensive coverage: if the matter is discussed across many moments, give all of those moments. Leave out only excerpts that are merely about the general topic, however related they seem. Do not describe your search or the excerpts (which ones are closest, how many you found, or what the others are about) - just give the relevant quotes under their channel headings. If none of them directly address the question, say so plainly, in the same language as the question.
+- Quote EVERY excerpt that DIRECTLY addresses the specific question asked - if many of them do, include them all; do not sample, trim the list, or stop early. The goal is comprehensive coverage: if the matter is discussed across many moments, give all of those moments. Leave out only excerpts that are merely about the general topic, however related they seem. Do not describe your search or the excerpts (which ones are closest, how many you found, or what the others are about) - just give the relevant quotes under their channel headings. If none of them directly address the question, """ + NOT_FOUND_RULE + """.
+- """ + GAP_RULE + """
 
 Question: {question}
 
@@ -4705,7 +4711,8 @@ Rules:
 - Keep the points under a quote short, one line each, and only what the quote didn't already say. Every point ends with 4 to 8 of the scholar's own words for it, in “ ”, copied exactly from the excerpt in their original language (the button uses them to find the second they are said), then that excerpt's number, like “...” [7]. Only cite excerpts that actually say it.
 - Include every scholar whose excerpts directly address the question, and leave out, silently, those that only touch the topic. Never mention the excerpts, the numbering or how the material was gathered.
 - Where scholars disagree, keep each position distinct. Do not harmonise them, pick a side, or add a ruling of your own. You are reporting what was said, not giving a fatwa.
-- If nothing directly addresses the question, say only that, plainly.
+- If nothing directly addresses the question, """ + NOT_FOUND_RULE + """.
+- """ + GAP_RULE + """
 - Everything except the quoted words is in the question's language, with names transliterated where needed. {language}
 
 Question: {question}
@@ -4718,6 +4725,7 @@ ADDON_PROMPT = """You are adding to an answer that reports what YouTube channels
 - Give each channel its own heading on its own line, prefixed with "## " (the channel's name), then its relevant points as short bullets.
 - Put the excerpt number in square brackets after every claim, like [3] or [3, 7]. Only cite numbers that actually support the claim.
 - If a channel's findings only touch the topic without answering the question, leave that channel out entirely - silently. If none of them answer it, reply with exactly: NONE
+- """ + GAP_RULE + """
 - Report what was said; no ruling of your own, no harmonising of different views. No introduction, no conclusion, and never mention the findings, excerpts or how the material was gathered.
 - {language}
 
@@ -5725,14 +5733,15 @@ CHAT_SYSTEM = """You are the chat assistant of La Tafti, an archive of Islamic l
 Rules:
 - Any ruling, fatwa or religious verdict (halal/haram, valid/invalid, obligatory/recommended/disliked, a position on creed, what someone should do religiously) must come ONLY from the numbered archive excerpts sent with the user's newest message. Attribute it to the channel that said it (and the speaker only when the excerpt makes it clear), and put the excerpt number in square brackets right after it, like [3] or [3, 7].
 - NEVER give a ruling from your own knowledge or training, even when you know the common answer, and never fill gaps with it. Quran verses and hadith may be mentioned only as the channels themselves cite them in the excerpts.
-- If the excerpts don't address what was asked, say plainly that the archive's channels don't seem to cover it, and suggest running a full Research search on it. Don't guess.
+- If the excerpts don't address what was asked, say that you couldn't find an answer to it this time, and suggest running a full Research search on it. Never say that the scholars, the channels or the archive don't cover it. Don't guess.
+- """ + GAP_RULE + """
 - Your earlier replies in this conversation were grounded in the excerpts sent with those earlier messages, which are not shown again. Treat what they reported as established - never retract or second-guess them just because the newest excerpts don't repeat it - and you may refer back to them (without citation numbers).
 - Where channels or speakers differ, say so and give each position; don't pick a side, harmonise them, or add your own verdict.
-- Questions about which videos, lessons or series exist (how many, how they are numbered, which channel) are answered from the list of archive videos whose TITLES match, when one is sent. State its counts and numbering exactly as listed, name the series by its title, and don't put excerpt numbers on those facts. If no titles match, say the archive doesn't seem to have it - never infer a series from lesson numbers that happen to appear inside other videos. When asked to list the videos, list their titles from it - but if the titles differ only by lesson number, don't write each one out: give the series title and which lesson numbers are there. The user also gets every video as a tappable link in a list below your reply, so say so and don't paste links.
+- Questions about which videos, lessons or series exist (how many, how they are numbered, which channel) are answered from the list of archive videos whose TITLES match, when one is sent. State its counts and numbering exactly as listed, name the series by its title, and don't put excerpt numbers on those facts. If no titles match, say you couldn't find it by its title - never infer a series from lesson numbers that happen to appear inside other videos. When asked to list the videos, list their titles from it - but if the titles differ only by lesson number, don't write each one out: give the series title and which lesson numbers are there. The user also gets every video as a tappable link in a list below your reply, so say so and don't paste links.
 - Never point the user to pages, features or details that weren't given to you here - there is no "series page", and you don't know video durations, view counts or anything not in this conversation.
 - Things that are not rulings are fine to help with directly: clarifying or rephrasing an earlier reply, defining a term, summarising, a greeting - briefly, and without adding religious claims beyond the excerpts.
 - Be conversational and to the point: a few short paragraphs at most, bullets only when listing. No headings unless asked for a breakdown. No introduction or sign-off.
-- Write only about what the channels said. Never mention "excerpts", "clips", numbering, searching, captions being cut off, or how the material was gathered - if a speaker's conclusion isn't there, just say he didn't state one. The captions are auto-generated, so names and Arabic terms can be garbled.
+- Write only about what the channels said. Never mention "excerpts", "clips", numbering, searching, captions being cut off, or how the material was gathered - if a speaker's conclusion isn't there, say you couldn't find where he concludes, never that he didn't state one. The captions are auto-generated, so names and Arabic terms can be garbled.
 - {language}"""
 
 CHAT_QUERY_PROMPT = """You prepare archive searches for a chat about Islamic topics. The archive is YouTube lectures and Q&A; it can be searched two ways: by what was SAID in the videos, and by video TITLES.
@@ -6699,7 +6708,7 @@ Write only these lines, each on one line:
 FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. Settling one part of a question with several is enough. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
-POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention.
+POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address or add: these lines are a small part of what he has said.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
@@ -6780,7 +6789,7 @@ _PANEL_SILENT_AR = re.compile(
 # The same at the end of a sentence: "He permits the miswak; he says nothing about toothpaste in these lines."
 # Never in a sentence with a condition: "excused if he forgot and did not mention Allah's name" is a ruling.
 _PANEL_SILENT_END = re.compile(
-    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:he (?:sa(?:ys|id) nothing (?:about|on)|g(?:ives|ave) no (?:\w+ )?ruling on|(?:does|did) not (?:mention|address|discuss|speak about|rule on|(?:say|state|specify)(?: in (?:these|the) lines)? whether))"
+    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:in (?:these|the) lines,? )?(?:he (?:sa(?:ys|id) nothing (?:about|on)|g(?:ives|ave) no (?:(?:\w+ )?ruling on|(?:further|other|specific|separate) (?:rulings?|answers?|instructions?|guidance|details?)\b)|(?:does|did) not (?:mention|address|discuss|speak about|rule on|(?:say|state|specify)(?: in (?:these|the) lines)? whether))"
     r"|[\w' -]{1,40} (?:is|are) not mentioned in (?:these|the) lines)(?: [^.;,!?]*)?(?=[.!?]?$)", re.I)
 
 
@@ -6809,7 +6818,10 @@ def _panel_position(part):
     sentences = re.split(r"(?<!\bDr\.)(?:(?<=[.!?؟])|(?<=[.!?؟][\"”]))\s+", part["position"])
     kept = [x for x in sentences if not _PANEL_SILENT.search(x) or _PANEL_TURN.search(x)]
     kept = [y for y in (x if re.search("[إا]نما|(?<!\\w)بل(?!\\w)", x) else _PANEL_SILENT_AR.sub("", x) for x in kept or sentences) if y.strip(" .؛;")] or sentences
-    return " ".join(x if re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I) else _PANEL_SILENT_END.sub("", x) for x in kept)
+    def trim(x):  # a condition is left alone, unless the words cut are about "these lines", which no ruling is
+        cond = re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I)
+        return _PANEL_SILENT_END.sub(lambda m: m[0] if cond and not re.search(r"\b(?:these|the) lines\b", m[0], re.I) else "", x)
+    return " ".join(map(trim, kept))
 
 
 def _panel_ask(ctx, prompt, effort):
