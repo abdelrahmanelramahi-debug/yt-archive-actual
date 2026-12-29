@@ -7254,8 +7254,8 @@ def _panel_position(part):
     return " ".join(map(trim, kept))
 
 
-def _panel_ask(ctx, prompt, effort):
-    msg = ctx["anth"].with_options(timeout=PANEL_TIMEOUT, max_retries=1).messages.create(
+def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT):
+    msg = ctx["anth"].with_options(timeout=timeout, max_retries=1).messages.create(
         model=ctx["settings"]["answer_model"], max_tokens=6000, messages=[{"role": "user", "content": prompt}],
         extra_body={"output_config": {"effort": effort}})
     text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
@@ -7371,6 +7371,10 @@ def _panel_answer(ctx, q, desk, found, timing):
         f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in known), _panel_verdict(said.get("VERDICT", ""))).strip()
     if not verdict:
         return "", usd
+    t, check = time.monotonic(), _SourceCheck(ctx, q, desk)
+    verdict = check.feed(verdict, last=True).strip()
+    usd += check.usd
+    timing.append((f"check, {check.changed} changed", time.monotonic() - t))
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
     main = main or list(range(1, len(parts) + 1))
     lead = [i for p, _ in written[:len(first)] if p and p["fit"] and p["fit"] > 1 for i, x in enumerate(parts, 1) if x is p]
@@ -7397,7 +7401,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         if p is None and at and found["picks"].keys() & set(ns):
             missing.append(f"تكلم {job[0]} في هذا أيضًا، ولم يتيسر تلخيص كلامه هذه المرة؛ فاستمع إليه هنا {at[0]}." if _agent_language(ctx, q) == "Arabic" else
                            f"{job[0]} speaks about this too, but his words couldn't be summed up this time: listen to him here {at[0]}.")
-    blocks = [verdict, *missing, *(section(parts[i - 1], True) for i in main),
+    blocks = [*([verdict] if verdict else []), *missing, *(section(parts[i - 1], True) for i in main),
               *(["---", *(section(parts[i - 1], False) for i in rest)] if rest else [])]
     return "\n\n".join(blocks), usd
 
@@ -7439,6 +7443,144 @@ def _agent_body(ctx, q, body):
     plain = {"English": "I couldn't find an answer to this exact question this time. Below are wider rules, each given by the scholar about something else.",
              "Arabic": "لم أجد جوابًا عن هذا السؤال بعينه هذه المرة. وفيما يلي قواعد أعم، ذكرها كل شيخ في غير هذه المسألة."}.get(_agent_language(ctx, q))
     return f"{plain}\n\n{body[at.start():]}" if plain and _AGENT_OWN.search(body[:at.start()]) else body
+
+
+CHECK_TIMEOUT = 20  # seconds one check may take; the part is then shown as it was written
+CHECK_PROMPT = """Part of an answer reports what Islamic scholars said about this question:
+{q}
+
+Each of its numbered lines below has to be what the scholar himself says in the passages it points to. Check them one by one. You are not a mufti: go by the passages alone, never by what you know or what seems right.
+
+The passages are automatic captions, so words can be garbled. The number in front of a minute is the one the lines cite; the minutes around it are there because a condition, an exception or the caller's question often stands in them. In Q&A the caller speaks first.
+
+A line is wrong when, for any scholar it names{who}:
+- it gives him a view that he only reports or goes on to reject, or a caller's words, or says that most scholars or others hold something he doesn't say they hold
+- it carries what he says about one thing over to another: another act, place, person or case than the one he is speaking of there
+- it turns him round: who should do what, to whom, or whether it is allowed
+- it leaves out a condition or an exception he sets there, or says the opposite of it, so that a reader in that case would do the wrong thing
+- it joins him with others in a view that is not his, even if it is close to it
+- it says what he did not say, allow or mention, as if that were his view
+
+Everything else is right: wording, order, what else could have been added. Most lines are right, so leave a line alone when the passages bear it out. A line that only says no answer was found, or that a rule was given about something else, is right.
+
+For each wrong line reply with its number, a colon, and the line put right: in its own language, no longer than it needs, keeping its [numbers] and its “quoted words” exactly as they stand wherever they still fit. If several scholars are named, say what each one said. Only when the passages give nothing true to say in its place, reply with its number, a colon and CUT.
+If no line is wrong, reply with exactly: RIGHT
+
+Lines:
+{lines}
+
+Passages:
+{passages}"""
+
+
+def _sentences(text):
+    """A paragraph cut into its sentences, not at a title such as "Dr." or "د."."""
+    return re.split(r"(?<!\bDr\.)(?<!\bد\.)(?<=[.!?؟])\s+(?=[^\s\[])", text)
+
+
+class _SourceCheck:
+    """Goes over an answer by scholar part by part (the opening, then each scholar's section) while it is being
+    written: a second reader holds every sentence that isn't a quotation against the minutes it cites, and puts
+    right or takes out what isn't there. The quotes were nearly always real; what was written around them wasn't.
+    Parts are checked side by side and sent on in their order."""
+
+    def __init__(self, ctx, q, desk):
+        self.ctx, self.q, self.desk = ctx, q, desk
+        self.pool, self.queue, self.at = ThreadPoolExecutor(max_workers=8), [], 0
+        self.usd, self.changed = 0.0, 0
+
+    def _passages(self, cited):
+        """The cited passages with the minutes around them, each minute once, by video."""
+        videos = {}
+        for n in cited:
+            c = self.desk.shown[n - 1]
+            ids = c.get("_merged") or [c.get("chunk_id")]
+            lines, at = transcript_context(self.ctx, {**c, "chunk_id": ids[0], "n": _chunk_pos({"chunk_id": ids[0], "n": c.get("n")})},
+                                           before=OPEN_BEFORE, after=len(ids) - 1 + OPEN_AFTER)
+            head, minutes = videos.setdefault((c.get("_slug"), c.get("video_id")), (f"{c.get('channel') or ''} | \"{c.get('title')}\" ({c.get('date')})", {}))
+            for i, x in enumerate(lines):
+                said = minutes.setdefault(_ts_seconds(x["ts"] or "0") or 0, [[], (x["text"] or "").strip()])
+                if i == at:
+                    said[0].append(n)
+        return "\n\n".join(head + "\n" + "\n".join((f"[{', '.join(map(str, ns))}] " if ns else "") + text for _, (ns, text) in sorted(minutes.items()))
+                           for head, minutes in videos.values())
+
+    def part(self, text):
+        """One part as it may be shown, and what checking it cost."""
+        cited = _cited_numbers(text, len(self.desk.shown))
+        if not cited:
+            return text, 0.0
+        head = re.match(r"## +(.+)", text)
+        rows, lines = [], []  # rows: a line as it is, or (what stands before its sentences, their numbers)
+        for row in text.split("\n"):
+            bare = row.strip()
+            if not bare or bare.startswith((">", "#", "---")):
+                rows.append(row)
+                continue
+            lead = re.match(r"\s*(?:[-*]\s+)?", row)[0]
+            said = [bare[len(lead.strip()):].strip()] if lead.strip() else _sentences(bare)
+            rows.append((lead, range(len(lines), len(lines) + len(said))))
+            lines += said
+        if not lines:
+            return text, 0.0
+        try:
+            reply, usd = _panel_ask(self.ctx, CHECK_PROMPT.format(
+                q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
+                lines="\n".join(f"{i}: {x}" for i, x in enumerate(lines, 1)), passages=self._passages(cited)), "medium", CHECK_TIMEOUT)
+        except Exception as e:  # shown as it was written
+            if is_credit_error(e):
+                raise
+            print(f"agent check: a part went unchecked: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            return text, 0.0
+        if not reply:
+            print("agent check: a part went unchecked: no reply", flush=True)
+        new = list(lines)
+        for m in re.finditer(r"^\W*(\d+)\W*:\s*(.+)$", reply, re.M):
+            i = int(m[1]) - 1
+            if 0 <= i < len(lines):
+                new[i] = self._fixed(lines[i], m[2].strip(), cited)
+        cut = sum(a != b for a, b in zip(lines, new))
+        self.changed += cut
+        if not cut:
+            return text, usd
+        out = []
+        for row in rows:
+            if isinstance(row, str):
+                out.append(row)
+            elif said := " ".join(new[i] for i in row[1] if new[i]):
+                out.append(row[0] + said)
+        return re.sub(r"\n{3,}(?!$)", "\n\n", "\n".join(out)), usd
+
+    @staticmethod
+    def _fixed(old, new, cited):
+        """The corrected line, with no number or quoted words that weren't in this part; "" when it was cut."""
+        if re.fullmatch(r"\W*CUT\W*", new):
+            return ""
+        if re.fullmatch(r"\W*(?:RIGHT|OK)\W*", new) or len(new) > 2 * len(old) + 300 or _slid_into_arabic(new) != _slid_into_arabic(old):
+            return old  # no correction, or not one that can stand in the line's place
+        new = _CITE_RE.sub(lambda m: (lambda keep: f"[{', '.join(map(str, keep))}]" if keep else "")(
+            [int(x) for x in re.findall(r"\d+", m[0]) if int(x) in cited]), new)
+        new = re.sub(r"“([^“”]*)”", lambda m: m[0] if m[0] in old else m[1], new)
+        if _CITE_RE.search(old) and not _CITE_RE.search(new):
+            new = new.rstrip(" .") + " " + " ".join(_CITE_RE.findall(old)) + "."
+        return new.strip()
+
+    def feed(self, body, last=False):
+        """`body` is the answer so far. The text that is ready to be shown now; with `last`, all that is left."""
+        cuts = [m.start() for m in re.finditer(r"^(?:## |---[ \t]*$)", body, re.M) if m.start() > self.at] + ([len(body)] if last else [])
+        for end in cuts:
+            if end > self.at:
+                self.queue.append(self.pool.submit(self.part, body[self.at:end]))
+                self.at = end
+        out = ""
+        while self.queue and (last or self.queue[0].done()):
+            text, usd = self.queue.pop(0).result()
+            self.usd += usd
+            out += text
+        if last:
+            self.pool.shutdown(wait=False)
+            print(f"agent check: {self.changed} line(s) put right or taken out", flush=True)
+        return out
 
 
 def _slid_into_arabic(text):
@@ -7497,6 +7639,7 @@ One sentence with his position.
 - Every point under a quote is one line and ends with 4 to 8 of his exact words in “ ” and their number.
 - Whether something is allowed and whether the prayer in it is valid are two parts of one position, not a change of view. If his answer to the SAME question changed, give the dates and put the latest first. A date in a title is when it was said; the date in brackets is only when it was uploaded.
 - Keep disagreements distinct. Don't harmonise them, pick a side, or add a ruling.
+- Your own sentences have to be as exact as the quotes. In the opening too, give each scholar only what he says at the number you put beside him: about that thing, in that case, with the condition he sets. Name two together only when both say it. Keep who should do what the way he puts it, and call something the majority's view only where he does, about the thing he says it of.
 - A verdict is only ever a scholar's own, on this case or nearly the same one. Never work one out yourself from a wider rule, not even as a possibility, with conditions, or labelled as your own application. When all you found are wider rules, open with one sentence saying you couldn't find an answer to this exact question this time, and one saying that what follows are wider rules, then give each scholar's rule in his section with what he was speaking about, and leave it to the reader and a scholar to apply it. Leave out a rule that merely touches the topic.
 - """ + GAP_RULE + """
 - Never say or hint that nobody rules on something, that no other scholar does, or that the archive has nothing on it: you read a small part of it, and another search might well find it. When a scholar does rule on it, never open with what you didn't find. Only when nothing you read bears on the question at all, write just one sentence: you couldn't bring up an answer this time, and asking in other words may help.
@@ -7725,6 +7868,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     messages, reminder = [{"role": "user", "content": q}], _agent_reminder(ctx, q)
     usd, taken, answer, cited, failed = 0.0, 0, "", set(), None
     english, redone = _agent_language(ctx, q) == "English", False
+    check = _SourceCheck(ctx, q, desk)
     began, timing, head = time.monotonic(), [], None  # timing: (what, seconds) for each step, in order
 
     def new_sources():
@@ -7788,33 +7932,42 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 body = _agent_body(ctx, q, text.split(AGENT_MARK, 1)[1].lstrip())
                 if body is None:
                     continue
-                if not answer:
+                if not check.at:
                     if english and not redone and (len(body) < AGENT_HOLD or _slid_into_arabic(body)):
                         continue  # held back until its language is known; the end of the turn deals with it
-                    timing.append(("first words", time.monotonic() - began))
                     yield ("status", "writing")
-                new = body[len(answer):]
+                new = check.feed(body)
                 if new:
+                    if not answer:
+                        timing.append(("first words", time.monotonic() - began))
                     answer += new
                     yield ("delta", new)
-                    if "]" in new:  # a citation just closed: send its source, so its link works at once
-                        yield from new_sources()
+                    yield from new_sources()
             usd += claude_cost(model, msg.usage)
             calls = [b for b in msg.content if getattr(b, "type", "") == "tool_use"]
             timing.append((f"turn {turn + 1}: {msg.usage.output_tokens} tokens, {len(calls)} calls", time.monotonic() - t))
-            if answer or msg.stop_reason != "tool_use" or not calls:
+            if check.at or msg.stop_reason != "tool_use" or not calls:
                 # held back above, or written without the marker line
                 body = text.split(AGENT_MARK, 1)[-1].strip()
-                if not answer and msg.stop_reason == "end_turn" and body and desk.shown:
+                if not check.at and msg.stop_reason == "end_turn" and body and desk.shown:
                     if english and not redone and _slid_into_arabic(body):
                         redone = True
                         messages += [{"role": "assistant", "content": msg.content}, {"role": "user", "content": (
                             f"That is in Arabic, but the question is not. Write {AGENT_MARK} and the same answer again in the "
                             "question's language, with the same quotes and numbers, and a translation under each quote.")}]
                         continue
-                    answer = _agent_body(ctx, q, body) or body
                     yield ("status", "writing")
-                    yield ("delta", answer)
+                elif check.at:
+                    body = text.split(AGENT_MARK, 1)[1].lstrip()
+                else:
+                    body = ""
+                if body:
+                    t = time.monotonic()
+                    new = check.feed(_agent_body(ctx, q, body) or body, last=True)
+                    usd += check.usd
+                    timing.append((f"check, {check.changed} changed", time.monotonic() - t))
+                    answer += new
+                    yield ("delta", new)
                 failed = None if answer else f"stopped without an answer ({msg.stop_reason})"
                 break
             over = turn >= rounds or taken >= budget
