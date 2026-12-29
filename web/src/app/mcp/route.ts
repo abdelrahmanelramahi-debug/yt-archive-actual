@@ -3,7 +3,8 @@ import { siteOrigin, verifyAccess, metadataUrl, MCP_SCOPE, type Grant } from "..
 import { trialStyle } from "../../lib/trial-style";
 import { consumeMcp, consumeDaily, favouritesOrNone, getMcpGen, isAdminEmail, refundUse } from "../../lib/firebase-admin";
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
-import { research, historyList, historyOpen, toolText, UPDATING, type ToolResult } from "../../lib/mcp-research";
+import { research, historyList, historyOpen, toolText, updating, type ToolResult } from "../../lib/mcp-research";
+import { askBrain, isUpdating } from "../../lib/brain";
 
 // The Claude connector: an MCP server (Streamable HTTP, stateless, JSON replies) that lets an account's
 // own Claude do what the account can do on the website: search the archive, find videos, read
@@ -11,9 +12,6 @@ import { research, historyList, historyOpen, toolText, UPDATING, type ToolResult
 // request needs a La Tafti access token; without one Claude gets a 401 pointing at the sign-in metadata
 // and starts the sign-in. Searches count against the account's daily connector allowance, Research
 // against its daily answers; everything stays within the channels it may see. The brain does the work.
-
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
-const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -248,18 +246,16 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
     const allow = await allowedChannels(isAdminEmail(g.em), undefined, g.sub);
     if (allow.blocked) return toolText("There are no channels this account can search.", true);
     channels = allow.channels;
-  } catch {
+  } catch (e) {
+    await refundUse(g.sub, "mcp");
+    if (await isUpdating(e)) return updating();
     return toolText("Couldn't check which channels you can search - try again in a moment.", true);
   }
   const [names, prefer] = await Promise.all([channelNameOverrides(), favouritesOrNone(g.sub, isAdminEmail(g.em))]);
   try {
-    const r = await fetch(`${BRAIN_URL}/mcp/call`, {
+    const d = await askBrain<{ text?: string; is_error?: boolean }>("/mcp/call", 55_000, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}),
-        "X-User-Id": g.sub,
-      },
+      headers: { "Content-Type": "application/json", "X-User-Id": g.sub },
       body: JSON.stringify({
         tool: name,
         arguments: args,
@@ -267,14 +263,12 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
         prefer: prefer.length ? prefer : undefined, // the scholars this account starred
         channel_names: Object.keys(names).length ? names : undefined,
       }),
-      signal: AbortSignal.timeout(55_000),
     });
-    if (!r.ok) throw new Error(`brain ${r.status}`);
-    const d = (await r.json()) as { text?: string; is_error?: boolean };
     return toolText(String(d.text || ""), !!d.is_error);
-  } catch {
-    await refundUse(g.sub, "mcp"); // the archive was restarting: this search isn't counted
-    return toolText(UPDATING, true);
+  } catch (e) {
+    await refundUse(g.sub, "mcp"); // the user got nothing for it, so it isn't counted
+    if (await isUpdating(e)) return updating();
+    return toolText("La Tafti couldn't do that just now - try again in a moment.", true);
   }
 }
 
@@ -316,7 +310,8 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
       used.remaining,
       admin
     );
-  } catch {
+  } catch (e) {
+    if (await isUpdating(e)) return updating(); // couldn't list the channels: no daily answer counted yet
     return toolText("La Tafti couldn't do that just now - try again in a moment.", true);
   }
 }
