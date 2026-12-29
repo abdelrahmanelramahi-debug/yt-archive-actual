@@ -22,7 +22,6 @@ import re
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
 import warnings
 from urllib.parse import quote, unquote
@@ -1535,35 +1534,53 @@ def download_many(client, jobs, on_saved=None, status_fn=None, feed=None):
 
 GONE_PATH = OUTPUT / "gone.json"  # {"checked": day, "videos": {id: {"slug", "since"}}} of those set aside
 GONE_EVERY_DAYS = 7
-GONE_CODES = (401, 403, 404)  # what YouTube answers for a deleted or a private video
+GONE_CODES = {404: "deleted", 403: "private"}  # YouTube's answers; 401 only means that it can't be embedded
 
 
-def _is_down(vid):
-    """YouTube itself says the video isn't there. Any other answer, or none, is not a yes."""
-    url = "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=" + vid
-    try:
-        with urllib.request.urlopen(url, timeout=30):
-            return False
-    except urllib.error.HTTPError as e:
-        return e.code in GONE_CODES
-    except (OSError, http.client.HTTPException):
-        return False
+def _web_code(host, method, path):
+    """The answer's status code, or 0 when there is none. Each thread keeps its connection open, which makes
+    asking about thousands of videos several times faster."""
+    lines = _WEB.__dict__  # this thread's own connections, by host
+    for _ in range(3):
+        try:
+            if host not in lines:
+                lines[host] = http.client.HTTPSConnection(host, timeout=20)
+            lines[host].request(method, path)
+            r = lines[host].getresponse()
+            r.read()
+            return r.status
+        except (OSError, http.client.HTTPException):
+            old = lines.pop(host, None)
+            if old:
+                old.close()
+    return 0
 
 
-def find_gone(ids, key):
-    """Which of these videos are no longer on YouTube: Google's API leaves them out and YouTube's own page
-    says so too. Raises when the API can't be asked, so that a bad connection never looks like a deletion."""
+_WEB = local()
+
+
+def find_gone(ids, progress=None):
+    """{video id: "deleted" | "private"} for those no longer on YouTube. First each video's thumbnail is asked for:
+    that takes no key and is quick (a minute or two for 42,000). Where it's missing, YouTube's own page must say so
+    too. Raises when many couldn't be asked, so that a bad connection never looks like a deletion or like all is well."""
+    def picture(vid):
+        code = _web_code("i.ytimg.com", "HEAD", f"/vi/{vid}/default.jpg")
+        if progress:
+            progress()
+        return code
+
+    def page(vid):
+        return _web_code("www.youtube.com", "GET", "/oembed?format=json&url=https://www.youtube.com/watch?v=" + vid)
+
     ids = sorted(ids)
-    parts = [ids[i:i + 50] for i in range(0, len(ids), 50)]
-
-    def up(part):
-        d = _yt_api("videos", {"part": "id", "id": ",".join(part), "maxResults": 50}, key)
-        return {it["id"] for it in d["items"]}
-
-    with ThreadPoolExecutor(max_workers=8) as ex:
-        there = set().union(*ex.map(up, parts))
-        missing = [i for i in ids if i not in there]
-        return {i for i, down in zip(missing, ex.map(_is_down, missing)) if down}
+    with ThreadPoolExecutor(max_workers=24) as ex:
+        codes = dict(zip(ids, ex.map(picture, ids)))
+        unsure = sum(c not in (200, 404) for c in codes.values())
+        if unsure > len(ids) // 100:
+            raise RuntimeError(f"no answer for {unsure:,} of {len(ids):,}")
+        missing = [i for i in ids if codes[i] == 404]
+        said = dict(zip(missing, ex.map(page, missing)))
+    return {i: GONE_CODES[c] for i, c in said.items() if c in GONE_CODES}
 
 
 def _move_gone(ch, vid, back=False):
@@ -1580,15 +1597,21 @@ def _move_gone(ch, vid, back=False):
 def gone_step(channels):
     """Update step, once a week: look for videos taken off YouTube and offer to take them out of the
     archive. The rest of the Update then drops them from the search, and the next Publish from the website."""
-    key, rec, today = need_key("YOUTUBE_API_KEY"), read_obj(GONE_PATH), datetime.now()
+    rec, today = read_obj(GONE_PATH), datetime.now()
     since = lambda day: (today - datetime.fromisoformat(day)).days  # noqa: E731
-    if not key or os.getenv("AUTO_YES") == "1" or rec.get("checked") and since(rec["checked"]) < GONE_EVERY_DAYS:
+    if os.getenv("AUTO_YES") == "1" or rec.get("checked") and since(rec["checked"]) < GONE_EVERY_DAYS:
         return
     out, by_slug = rec.setdefault("videos", {}), {ch["slug"]: ch for ch in channels}
     have = {ch["slug"]: raw_ids(ch) for ch in channels}
+    ids, n = set(out).union(*have.values()), [0]
+
+    def tick():
+        n[0] += 1
+        if n[0] % 500 == 0:
+            status(f"    checking for videos taken off YouTube {bar(n[0], len(ids), 18)}  {n[0]:,}/{len(ids):,}")
+
     try:
-        status("    checking which videos are still on YouTube ...")
-        gone = find_gone(set(out).union(*have.values()), key)
+        gone = find_gone(ids, tick)
     except Exception as e:
         warn(f"  (couldn't check for videos taken off YouTube: {_redact(str(e))[:100]})")
         return
@@ -1603,7 +1626,7 @@ def gone_step(channels):
             del out[vid]
     day = today.strftime("%Y-%m-%d")
     write_json(GONE_PATH, {**rec, "checked": day})
-    found = {slug: sorted(ids & gone) for slug, ids in have.items() if ids & gone}
+    found = {slug: sorted(ids & gone.keys()) for slug, ids in have.items() if ids & gone.keys()}
     if not found:
         return
     lines = []
@@ -1611,11 +1634,12 @@ def gone_step(channels):
         lines += [full_name(by_slug[slug])]
         for vid in ids:
             v = read_obj(cpaths(by_slug[slug])["raw"] / f"{vid}.json")
-            lines.append(f"  {v.get('date') or ''}  {link(vid)}  {v.get('title') or ''}")
+            lines.append(f"  {v.get('date') or ''}  {gone[vid]}  {link(vid)}  {v.get('title') or ''}")
     (OUTPUT / "gone_videos.txt").write_text("\n".join(lines), encoding="utf-8")
-    say(f"\n{plural(sum(map(len, found.values())), 'video')} no longer on YouTube ("
+    why = Counter(gone[vid] for ids in found.values() for vid in ids)
+    say(f"\n{plural(sum(why.values()), 'video')} no longer on YouTube ({why['deleted']} deleted, {why['private']} made private): "
         + ", ".join(f"{channel_label(by_slug[s])} {len(i):,}" for s, i in found.items())
-        + "). List: output\\gone_videos.txt")
+        + ". List: output\\gone_videos.txt")
     if yes("Take them out of the archive? (the original transcripts are kept)"):
         for slug, ids in found.items():
             for vid in ids:

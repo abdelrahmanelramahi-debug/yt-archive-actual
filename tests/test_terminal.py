@@ -256,34 +256,30 @@ class Meaning(Quiet):
 
 
 class Gone(Quiet):
-    """Videos taken off YouTube. `up` is what Google's API lists, `page` what YouTube's own page answers."""
+    """Videos taken off YouTube. `up` have a picture there, `page` is what YouTube's own page answers."""
 
     def setUp(self):
         super().setUp()
         self.ch = {**app.new_channel("@a", "ar"), "slug": "a", "name": "A"}
-        self.up, self.page, self.asked, self.answer, self.api_down = {"v1", "v2", "v3"}, {}, [], True, False
+        self.up, self.page, self.asked, self.answer, self.offline = {"v1", "v2", "v3"}, {}, [], True, False
         app.save_listing(self.ch, {"fetched": {"video": True}}, [{"videoId": v, "type": "video"} for v in sorted(self.up)])
         for v in self.up:
             app.write_json(app.cpaths(self.ch)["raw"] / f"{v}.json", {"videoId": v, "title": f"title {v}", "date": "2026-01-01",
                            "segments": [{"start": 0, "dur": 5, "text": f"words {v}"}]})
             app.write_json(app.cpaths(self.ch)["tags"] / f"{v}.json", {})
 
-        def api(path, params, key):
-            if self.api_down:
-                raise OSError("offline")
-            return {"items": [{"id": i} for i in params["id"].split(",") if i in self.up]}
-
-        def page(url, timeout=0):
-            code = self.page.get(url.rsplit("=", 1)[1], 200)
-            if code != 200:
-                raise app.urllib.error.HTTPError(url, code, "", {}, None)
-            return mock.MagicMock()
+        def web(host, method, path):
+            if self.offline:
+                return 0
+            if host == "i.ytimg.com":
+                return 200 if path.split("/")[2] in self.up else 404
+            return self.page.get(path.rsplit("=", 1)[1], 200)
 
         def yes(q):
             self.asked.append(q)
             return self.answer
-        for where, name, new in ((app, "GONE_PATH", self.dir / "output" / "gone.json"), (app, "_yt_api", api), (app, "yes", yes),
-                                 (app, "need_key", lambda n: "k"), (app.urllib.request, "urlopen", page)):
+        for where, name, new in ((app, "GONE_PATH", self.dir / "output" / "gone.json"), (app, "yes", yes),
+                                 (app, "_web_code", web)):
             p = mock.patch.object(where, name, new)
             p.start()
             self.addCleanup(p.stop)
@@ -303,7 +299,8 @@ class Gone(Quiet):
         self.assertEqual(app.read_obj(base / "gone" / "raw" / "v2.json")["segments"][0]["text"], "words v2", "the original is kept")
         self.assertTrue((base / "gone" / "tags" / "v2.json").exists())
         self.assertEqual(app.pending_transcripts(self.ch), [], "it isn't downloaded again")
-        self.assertIn("title v2", (app.OUTPUT / "gone_videos.txt").read_text(encoding="utf-8"))
+        self.assertRegex((app.OUTPUT / "gone_videos.txt").read_text(encoding="utf-8"), "deleted .*title v2")
+        self.assertIn("1 deleted, 0 made private): A 1", "".join(self.said))
         self.assertEqual(self.check(400), {"v1", "v3"})
         self.assertTrue((base / "gone" / "raw" / "v2.json").exists(), "for good")
         self.assertEqual(len(self.asked), 1, "asked once")
@@ -313,9 +310,9 @@ class Gone(Quiet):
 
     def test_doubt_is_not_a_deletion(self):
         self.up = {"v1"}
-        self.page = {"v2": 429, "v3": 503}  # Google's API leaves them out, YouTube doesn't say that they're gone
+        self.page = {"v2": 429, "v3": 401}  # no picture, but YouTube doesn't say that they're gone
         self.check()
-        self.api_down, self.page = True, {"v2": 404, "v3": 404}
+        self.offline, self.page = True, {"v2": 404, "v3": 404}
         self.assertEqual(self.check(8), {"v1", "v2", "v3"})
         self.assertEqual(self.asked, [])
         self.assertEqual(app.read_obj(app.GONE_PATH)["checked"], ago(8), "tried again at the next Update")
