@@ -4367,6 +4367,7 @@ def _update(settings, unattended, only=None):
         match_quotes(all_ch)
     except Exception as e:
         warn(f"  (couldn't mark the Quran / hadith recitations: {str(e)[:150]})")
+    copies_step(settings)
 
     fails = sum(1 for ch in all_ch for f in load_failed(ch).values() if f.get("attempts", 0) >= MAX_FAIL_ATTEMPTS)
     left = sum(len(pending_transcripts(ch)) for ch in all_ch)
@@ -5248,6 +5249,7 @@ def load_search(settings, scope):
             "model_name": model_name, "lang": lang,
             "names": ", ".join(channel_label(c) for c in scope),
             "meaning": _load_meaning(kw_scope),
+            "copies": _load_copies(speakers, by_video),  # which minutes of which videos are the same talk
             "row_cid": row_cid, "slug_to_cid": slug_to_cid,
             "vid_ids": vid_ids, "vid_mat": vid_mat, "vid_rows": vid_rows, "vid_cid": vid_cid,
             "quote_db": QUOTE_DB if QUOTE_DB.exists() else None,  # Quran / hadith per moment, read on demand
@@ -5493,7 +5495,7 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
     if ar_pool:
         ar_pool.shutdown(wait=False)
     streams = [x for x in (rare_hits[:max(10, cand_max // 5)], ar_hits, sem_hits, kw_hits, route_hits) if x]
-    candidates, per_video, seen = [], {}, set()
+    candidates, per_video, seen, repeats = [], {}, set(), _Repeats(ctx.get("copies"))
     if best_first:
         streams = [_best_first([(RANK_MEANING if x is ar_hits else 1, x[:AR_TOP]) for x in streams],
                                given_terms or (kw_terms.result() if kw_terms else []),
@@ -5504,9 +5506,10 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
             while idx[j] < len(st):
                 c = st[idx[j]]
                 idx[j] += 1
-                if c["chunk_id"] in seen or per_video.get(c["video_id"], 0) >= per_vid:
+                if c["chunk_id"] in seen or per_video.get(c["video_id"], 0) >= per_vid or repeats.has(c):
                     continue
                 seen.add(c["chunk_id"])
+                repeats.add(c)
                 per_video[c["video_id"]] = per_video.get(c["video_id"], 0) + 1
                 candidates.append(c)
                 break
@@ -5514,8 +5517,9 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 break
     best_of = _deal(q, fav_hits)[:max(5, min(PREFER_MAX, cand_max // 4))]
     for c in best_of:  # extra places for the preferred scholars' best moments, where the search missed them
-        if c["chunk_id"] not in seen and per_video.get(c["video_id"], 0) < per_vid:
+        if c["chunk_id"] not in seen and per_video.get(c["video_id"], 0) < per_vid and not repeats.has(c):
             seen.add(c["chunk_id"])
+            repeats.add(c)
             per_video[c["video_id"]] = per_video.get(c["video_id"], 0) + 1
             candidates.append(c)
     return merge_adjacent(candidates), queries
@@ -8008,6 +8012,219 @@ def duplicates_menu(settings):
         say(f"{D}Left as is - nothing changed. The full list is in output\\duplicates_report.md.{X}")
 
 
+# ---------------------------------------------------------------- the same talk uploaded twice
+# Re-uploads are captioned apart, so their wording differs too much for the check above. They are told by
+# time instead: the same words, at the same distance in time, for minutes on end. Two people reading out the
+# same hadith share words too, but their pace differs, so the distance drifts. Nothing is hidden from the
+# indexes: a search only leaves out a moment that another copy has already given (_Repeats).
+
+COPIES_PATH = OUTPUT / "library" / "copies.json"
+COPIES_VERSION = 1
+COPY_K = 5            # a "run" is 5 consecutive words, short enough to survive separate captions; 1 in 4 is kept
+COPY_VIDEOS_MAX = 8   # a run said in more videos than this is a stock phrase, a verse or a hadith
+COPY_RUNS_MIN = 4     # this many shared runs at one distance make a minute the same in both videos
+COPY_DRIFT = 8        # seconds the distance may be off: words are timed only to within a few
+COPY_MINUTES_MIN = 5  # minutes in a row that must be the same (3 when they are nearly all of a short video)
+COPY_GAP = 3          # minutes in between whose captions differ too much to tell
+
+
+def _copy_prints(ch):
+    """Every kept run of a channel's transcripts, with when it is said: (video ids, minutes per video, runs per
+    video, hashes, times). Saved beside the channel's data and reused while its chunks are unchanged. Runs in
+    a worker process."""
+    import numpy as np
+    from zlib import crc32
+    src, base = cpaths(ch)["data"] / "chunks.jsonl", cpaths(ch)["base"]
+    if not src.exists():
+        return ch["slug"]
+    st = src.stat()
+    stamp = f"{COPIES_VERSION}:{st.st_mtime_ns}:{st.st_size}"
+    if read_obj(base / "copyfp.json").get("src") == stamp and (base / "copyfp.npz").exists():
+        return ch["slug"]
+    videos = {}
+    with open(src, encoding="utf-8") as f:
+        for line in f:
+            if line.strip():
+                c = json.loads(line)
+                words = np.fromiter((crc32(w.encode("utf-8")) for w in norm_text(c["text"]).split()), dtype=np.uint64)
+                videos.setdefault(c["video_id"], []).append((_chunk_pos(c) or 0, _ts_seconds(c["timestamp"]) or 0, words))
+    vids, mins, counts, hashes, times = [], [], [], [], []
+    for vid, parts in videos.items():
+        parts.sort(key=lambda x: x[0])
+        starts = [t for _, t, _ in parts]
+        ends = [b if b > a else a + 60 for a, b in zip(starts, starts[1:] + [0])]
+        words = np.concatenate([w for _, _, w in parts])
+        when = np.concatenate([a + (b - a) * np.arange(len(w)) / max(1, len(w)) for a, b, (_, _, w) in zip(starts, ends, parts)])
+        n = max(0, len(words) - COPY_K + 1)
+        run = np.zeros(n, dtype=np.uint64)
+        for j in range(COPY_K if n else 0):
+            run = run * np.uint64(1099511628211) + words[j:j + n]  # wraps mod 2**64, as intended
+        run *= np.uint64(0x9E3779B97F4A7C15)
+        keep = np.flatnonzero((run >> np.uint64(62)) == 0)
+        keep = keep[np.argsort(run[keep], kind="stable")]
+        run, when = run[keep], when[:n][keep]
+        once = np.ones(len(run), dtype=bool)  # a run said twice in one video has no one time: leave it out
+        once[1:] &= run[1:] != run[:-1]
+        once[:-1] &= run[1:] != run[:-1]
+        vids.append(vid)
+        mins.append(int(ends[-1] // 60) + 1)
+        counts.append(int(once.sum()))
+        hashes.append(run[once])
+        times.append(when[once].astype(np.float32))
+    with open(base / "copyfp.tmp", "wb") as f:
+        np.savez(f, vids=np.array(vids), mins=np.array(mins), counts=np.array(counts, dtype=np.int64),
+                 hashes=np.concatenate(hashes) if hashes else np.zeros(0, np.uint64),
+                 times=np.concatenate(times) if times else np.zeros(0, np.float32))
+    replace_file(base / "copyfp.tmp", base / "copyfp.npz")
+    write_json(base / "copyfp.json", {"src": stamp})
+    return ch["slug"]
+
+
+def _same_stretches(ta, tb, shorter):
+    """Where two videos say the same thing: [(start, end, distance)] in seconds of the first, the second being
+    `distance` later. `ta`, `tb`: when each says the runs they share, in the first's order. An edited copy gives
+    several stretches. `shorter`: the shorter video's length in minutes."""
+    import numpy as np
+    far, minute = tb - ta, (ta // 60).astype(int)
+    cuts = np.flatnonzero(np.r_[True, minute[1:] != minute[:-1], True])
+    mins, dist = [], []
+    for i, j in zip(cuts[:-1], cuts[1:]):  # each minute's own distance: the one most of its runs agree on
+        if j - i >= COPY_RUNS_MIN:
+            x = np.sort(far[i:j])
+            lo, hi = np.searchsorted(x, x - COPY_DRIFT), np.searchsorted(x, x + COPY_DRIFT, "right")
+            k = int((hi - lo).argmax())
+            if hi[k] - lo[k] >= COPY_RUNS_MIN:
+                mins.append(int(minute[i]))
+                dist.append(float(np.median(x[lo[k]:hi[k]])))
+    mins, dist, out = np.array(mins, dtype=int), np.array(dist), []
+    need = COPY_MINUTES_MIN if shorter > COPY_MINUTES_MIN else 3
+    while len(mins) >= need:
+        near = np.abs(dist[:, None] - dist[None, :]) <= COPY_DRIFT
+        same = near[int(near.sum(axis=1).argmax())]
+        if same.sum() < need:
+            break
+        m, d = mins[same], dist[same]
+        for run in np.split(np.arange(len(m)), np.flatnonzero(np.diff(m) > COPY_GAP) + 1):
+            if len(run) >= COPY_MINUTES_MIN or (len(run) >= need and len(run) >= 0.8 * (shorter - 1)):
+                out.append((int(m[run[0]]) * 60, int(m[run[-1]] + 1) * 60, round(float(np.median(d[run])))))
+        mins, dist = mins[~same], dist[~same]
+    return out
+
+
+def find_copies(channels):
+    """Which minutes of which videos are the same talk: [[video, other video, start, end, distance]], in
+    seconds of the first. Transcripts are read once, on all cores; after that only changed channels are."""
+    import numpy as np
+    from concurrent.futures import ProcessPoolExecutor
+    big = lambda ch: -((cpaths(ch)["data"] / "chunks.jsonl").stat().st_size if (cpaths(ch)["data"] / "chunks.jsonl").exists() else 0)
+    with ProcessPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1))) as pool:
+        list(pool.map(_copy_prints, sorted(channels, key=big)))
+    vids, mins, prints, clips = [], [], [], nested_clip_ids()  # those are out of every index already
+    for ch in channels:
+        path = cpaths(ch)["base"] / "copyfp.npz"
+        if path.exists() and (cpaths(ch)["data"] / "chunks.jsonl").exists():
+            z = np.load(path)
+            who = np.repeat(np.arange(len(vids), len(vids) + len(z["vids"]), dtype=np.int32), z["counts"])
+            keep = np.repeat(np.array([v not in clips for v in z["vids"].tolist()], dtype=bool), z["counts"])
+            vids += z["vids"].tolist()
+            mins += z["mins"].tolist()
+            prints.append((z["hashes"][keep], who[keep], z["times"][keep]))
+    n, found = len(vids), []
+    for part in range(8):  # an eighth of the hashes at a time, to stay small in memory
+        some = [((h >> np.uint64(59)) == part, h, w, t) for h, w, t in prints]
+        if not some:
+            break
+        h, w, t = (np.concatenate([x[i][x[0]] for x in some]) for i in (1, 2, 3))
+        order = np.lexsort((w, h))
+        h, w, t = h[order], w[order], t[order]
+        first = np.flatnonzero(np.r_[True, h[1:] != h[:-1]]) if len(h) else np.zeros(0, int)
+        count = np.diff(np.r_[first, len(h)])
+        for c in range(2, COPY_VIDEOS_MAX + 1):
+            at = first[count == c]
+            for i in range(c):
+                for j in range(i + 1, c):
+                    found.append((w[at + i].astype(np.int64) * n + w[at + j], t[at + i], t[at + j]))
+    if not found:
+        return []
+    pair, ta, tb = (np.concatenate([x[i] for x in found]) for i in range(3))
+    order = np.lexsort((ta, pair))
+    pair, ta, tb = pair[order], ta[order], tb[order]
+    first = np.flatnonzero(np.r_[True, pair[1:] != pair[:-1]]) if len(pair) else np.zeros(0, int)
+    out = []
+    for i, j in zip(first.tolist(), np.r_[first[1:], len(pair)].tolist()):
+        if j - i >= 3 * COPY_RUNS_MIN:
+            a, b = divmod(int(pair[i]), n)
+            if vids[a] != vids[b]:
+                out += [[vids[a], vids[b], *x] for x in _same_stretches(ta[i:j], tb[i:j], min(mins[a], mins[b]))]
+    return out
+
+
+def copies_step(settings):
+    """Update step, after the search index: note which videos are the same talk, for the website's search.
+    Free and local. It must never stop an Update: without the file, a search shows every copy, as before."""
+    try:
+        t0 = time.time()
+        status("    looking for talks uploaded twice ...")
+        pairs = find_copies(settings["channels"])
+        COPIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+        write_json(COPIES_PATH, {"version": COPIES_VERSION, "pairs": pairs})
+        status_done()
+        ok(f"  Talks uploaded twice: {len({v for p in pairs for v in p[:2]}):,} videos share a talk with another "
+           f"({fmt_duration(time.time() - t0)}). Search leaves out the repeats.")
+    except Exception as e:
+        status_done()
+        warn(f"  (couldn't look for talks uploaded twice: {str(e)[:150]})")
+
+
+def _load_copies(speakers, by_video):
+    """{video id: [(start, end, distance, other video)]}, both ways round. Two videos known to be by different
+    people are never the same talk, only the same text read out. Empty when the file is missing or unreadable:
+    a search then shows every copy."""
+    out, who = {}, {}
+    for (_, vid), ids in by_video.items():
+        who[vid] = {i for i in ids if speakers[i]["person"]}
+    try:
+        data = read_obj(COPIES_PATH)
+        for a, b, start, end, far in data["pairs"] if data.get("version") == COPIES_VERSION else ():
+            if who.get(a) and who.get(b) and who[a].isdisjoint(who[b]):
+                continue
+            out.setdefault(a, []).append((start, end, far, b))
+            out.setdefault(b, []).append((start + far, end + far, -far, a))
+    except Exception as e:
+        warn(f"The list of talks uploaded twice couldn't be read ({type(e).__name__}); showing every copy.")
+        return {}
+    return out
+
+
+class _Repeats:
+    """The moments one search has taken, to leave out those another copy of the talk has already given. The copy
+    that comes first stays, so the one whose words fit the search best, on a channel the search covers."""
+    MOMENT = 60   # seconds in a moment
+    SAID = 50     # seconds of it another copy must have given: the rest could hold the ruling
+
+    def __init__(self, copies):
+        self.copies, self.given = copies or {}, {}
+
+    def has(self, c):
+        spans = self.given.get(c["video_id"])
+        at = _ts_seconds(c.get("timestamp")) if spans else None
+        if at is None:
+            return False
+        said, upto = 0, at
+        for a, b in sorted(spans):
+            a, b = max(a, upto), min(b, at + self.MOMENT)
+            if b > a:
+                said, upto = said + b - a, b
+        return said >= self.SAID
+
+    def add(self, c):
+        at = _ts_seconds(c.get("timestamp")) if c["video_id"] in self.copies else None
+        for start, end, far, other in self.copies[c["video_id"]] if at is not None else ():
+            a, b = max(start, at), min(end, at + self.MOMENT)
+            if b > a:
+                self.given.setdefault(other, []).append((a + far, b + far))
+
+
 # ---------------------------------------------------------------- menu screens
 
 _LIVE_IDS = {}  # slug -> (listing file stat, live video ids): the menu redraws often, the listing rarely changes
@@ -8710,6 +8927,8 @@ def publish_data(settings):
             say(f"  + {channel_label(ch)}")
         if QUOTE_DB.exists():  # which moments recite a verse / hadith, and those texts
             tar.add(QUOTE_DB, arcname="library/quotes.db")
+        if COPIES_PATH.exists():  # which videos are the same talk, so a search shows it once
+            tar.add(COPIES_PATH, arcname="library/copies.json")
         tar.close()  # writes the tar end-of-archive blocks into the gzip stream
         data_bytes = sum(m.size for m in tar.members if m.isfile())  # what the server unpacks
     finally:
