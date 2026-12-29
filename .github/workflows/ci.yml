@@ -83,4 +83,4 @@ jobs:
       # syntax errors and undefined or unused names
       - run: ruff check --select E9,F .
       # boots the files the Dockerfile copies, with its entrypoint, and searches a tiny made-up channel
-      - run: python -m unittest -v tests.test_server
+      - run: python -m unittest -v tests.test_server tests.test_answers
