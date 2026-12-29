@@ -3,8 +3,9 @@ import { siteOrigin, verifyAccess, metadataUrl, MCP_SCOPE, type Grant } from "..
 import { trialStyle } from "../../lib/trial-style";
 import { consumeMcp, consumeDaily, favouritesOrNone, getMcpGen, isAdminEmail, refundUse } from "../../lib/firebase-admin";
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
-import { research, historyList, historyOpen, toolText, updating, type ToolResult } from "../../lib/mcp-research";
+import { research, historyList, historyOpen, toolText, updating, remind, type ToolResult } from "../../lib/mcp-research";
 import { askBrain, isUpdating } from "../../lib/brain";
+import { INSTRUCTIONS, SKILL, SKILL_FILE } from "../../lib/mcp-guide";
 
 // The Claude connector: an MCP server (Streamable HTTP, stateless, JSON replies) that lets an account's
 // own Claude do what the account can do on the website: search the archive, find videos, read
@@ -13,33 +14,13 @@ import { askBrain, isUpdating } from "../../lib/brain";
 // and starts the sign-in. Searches count against the account's daily connector allowance, Research
 // against its daily answers; everything stays within the channels it may see. The brain does the work.
 
+// Two generations of MCP side by side. The older one opens with initialize; the 2026-07-28 one sends its
+// version with every request instead, asks server/discover, and is the only one that can carry a skill.
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
-
-// Finding and answering below follow the site's "By scholar" answer (AGENT_PROMPT in the brain's app.py),
-// reworded for an assistant in a chat: when that changes, change this too. Some assistants don't read
-// these instructions, so search_lectures' own description carries the heart of them.
-const INSTRUCTIONS = `La Tafti (لا تفتي, "don't issue fatwas") is a searchable archive of Islamic scholars' lectures, lessons and Q&A sessions, transcribed from tens of thousands of videos in Arabic and English. Use it whenever the user asks what the scholars say about a ruling, a topic, a hadith or a book. Every ruling comes from the archive, never from your own knowledge. In short: search two or three times in different words, read around what you find, and answer in the scholars' own words, each checked and linked to the moment he said it.
-
-What it is for: getting an obscure question answered by a scholar the user trusts, in his own words, one click from the minute he said it. The answer is often in a video about something else: a question about blood on a bandage, answered 23 minutes into a lesson on Hajj because a student asked. So judge a passage by what is said in it, never by the video's title, and when that is where the answer was, name the lesson.
-
-Finding the answer yourself (most questions; doesn't use the account's daily answers):
-1. Two or three search_lectures calls: the user's exact situation, the same in other words, and the general rule behind it. Give each 5 to 8 arabic_terms, mostly one or two words: the fiqh term, the wording of a hadith on it, and the plain words a caller would use, with the everyday verb (ينسى, يشك) and not only the noun. A singular doesn't find a plural built differently (قبر, قبور), nor the reverse: give both. Many channels match only exact Arabic words, and long phrases rarely match, so few results mean the words were too narrow, not that nothing was said.
-2. read_transcript around every passage that could bear on the answer, and around any of the further matches listed in a line each after them that could: the direct answer is sometimes there. A passage is about a minute; most come with the minute before and after it, but the ruling or its condition can lie further on, and the words can be a caller's or a view the scholar goes on to reject.
-3. Search again for what is still open, in the scholars' own wording. Look for each part of the question (is it allowed, is the prayer valid, what to do now). Before leaving a part open, search for it by itself at least twice, in different words.
-4. check_quotes, once, with every quote you are about to give. It says whether the words are really in the transcript and gives the link that opens on them.
-
-Writing it, unless the user wants another layout:
-- First, one to three sentences with the verdict and who says so, naming any scholar who differs.
-- Then a section per scholar, most direct answer first (a scholar the user starred on La Tafti, which the search results name, comes before the others when he answers it): his position in one sentence; his exact words, copied from one passage in their original language, with a translation if needed and the link to the moment he says them, not the start of the discussion; then any condition or evidence he gives, each with its link.
-- Practical questions: keep it short, three or four scholars in full, then every other scholar you already read who answers it, each in one line with a few of his words and the link (don't search only to fill this part). Disagreements: every position.
-- Last, only when it matters, one line on a part of the question you didn't find an answer to. Never open with that, and never say or hint that no scholar rules on something or that the archive has nothing on it: another search might find it. If you applied a scholar's general rule to the case, say he gave it as a general rule.
-- Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.
-
-Other tools:
-- sheikhs, on every search and on research: use it when the user wants only certain sheikhs. It covers each one's own channel and the shared ones he speaks on, without the others there. Otherwise leave it out.
-- research when the user wants La Tafti's own full answer, or asks for "research", "deep" or "verbatim". It takes a minute or more and uses one of the account's daily answers, so not for a quick lookup. Depth: quick for a narrow point, standard by default, deep for broad or disputed topics. If it's still writing, call check_research with its job_id.
-- find_videos when the user names a book, a lesson series or a lecture.
-- my_history and open_saved when the user refers to something they asked La Tafti before.`;
+const MODERN = "2026-07-28";
+const SERVER = { name: "latafti", title: "La Tafti", version: "1.1.0", websiteUrl: "https://latafti.com" };
+const FRESH = { ttlMs: 600_000, cacheScope: "public" }; // the same for every account; checked again after ten minutes
+const VERSION_KEY = "io.modelcontextprotocol/protocolVersion";
 
 const CHANNELS_ARG = {
   type: "array",
@@ -54,12 +35,14 @@ const SHEIKHS_ARG = {
 };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
+const SPEECH = new Set(["search_lectures", "read_transcript", "check_quotes"]); // what an answer is written from
+
 const TOOLS = [
   {
     name: "search_lectures",
     title: "Search the scholars' lectures",
     description:
-      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the minute before and after it (as far as they fit), the channel, video title, date, a YouTube link that opens at that moment, and a video_id; then about 50 further matches in a line each, to open with read_transcript when one could hold the answer. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. The answer is often in a video about something else, so go by the words, not the title. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
+      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English), by meaning and by exact words. Returns passages of speech, best first, each with the minute before and after it (as far as they fit), the channel, video title, date, a YouTube link that opens at that moment, and a video_id; then about 50 further matches in a line each. For questions about what scholars say on a ruling, a topic, a hadith or a book. Quick, and doesn't use the account's daily answers. A passage is about a minute long, so the ruling or its condition can lie in the minutes after it, which read_transcript returns. The exact situation, other wordings and the general rule behind it each bring up different passages, so several searches find more than one. The answer is often in a video about something else, which the title won't show.",
     inputSchema: {
       type: "object",
       properties: {
@@ -69,7 +52,7 @@ const TOOLS = [
           items: { type: "string" },
           maxItems: 12,
           description:
-            'Arabic words a scholar or caller would say about this, mostly one or two words each, e.g. ["السبلان", "إعفاء اللحية"]. Many channels are matched only by their exact Arabic words, so always include some, with both the singular and a plural built differently (قبر, قبور); rare technical terms are found first.',
+            'Arabic words a scholar or caller would say about this, mostly one or two words each, e.g. ["السبلان", "إعفاء اللحية"]. Many channels are matched only by their exact Arabic words, so a search without any misses most of them. A singular does not match a plural built differently (قبر, قبور). Rare technical terms are found first.',
         },
         other_phrasings: {
           type: "array",
@@ -127,7 +110,7 @@ const TOOLS = [
     name: "check_quotes",
     title: "Check quotes against the transcript",
     description:
-      "Check that quotes are word for word what a video's transcript says, before giving them to the user. For each one: whether it is exact, differs (with the transcript's own words) or isn't in that video, and a YouTube link that opens on the words. Spelling variants and harakat don't matter; the (t=SECONDS) marks are ignored. It checks the words, not who says them.",
+      "Check whether quotes are word for word what a video's transcript says. For each one: whether it is exact, differs (with the transcript's own words) or isn't in that video, and a YouTube link that opens on the words. Spelling variants and harakat don't matter; the (t=SECONDS) marks are ignored. It checks the words, not who says them.",
     inputSchema: {
       type: "object",
       properties: {
@@ -154,7 +137,7 @@ const TOOLS = [
     name: "research",
     title: "Write a La Tafti Research answer",
     description:
-      "Have La Tafti write its full Research answer, exactly as on latafti.com: it reads up to hundreds of moments across the channels and writes a long briefing of what the scholars say, every point cited with its numbered source. Use it when the user wants a thorough survey or La Tafti's own answer, not for quick lookups (search_lectures is for those). Takes from about 30 seconds (quick) to a few minutes (deep), and uses one of the account's daily answers. If it isn't finished within about a minute you get a job_id: call check_research with it.",
+      "La Tafti writes its full Research answer, as on latafti.com: it reads up to hundreds of moments across the channels and writes a long briefing of what the scholars say, every point cited with its numbered source. For a thorough survey or La Tafti's own answer; search_lectures suits quick lookups. Takes from about 30 seconds (quick) to a few minutes (deep), and uses one of the account's daily answers. If it isn't finished within about a minute, it returns a job_id for check_research.",
     inputSchema: {
       type: "object",
       properties: {
@@ -182,7 +165,7 @@ const TOOLS = [
     name: "check_research",
     title: "Wait for a Research answer",
     description:
-      "Keep waiting for a Research answer that was still being written: pass the job_id that research or the last check_research gave you. Each call waits up to about a minute; call again while it says it's still writing. Doesn't use another daily answer.",
+      "Wait for a Research answer that was still being written, by the job_id that research returned. Each call waits up to about a minute and returns the answer, or says it's still being written. Doesn't use another daily answer.",
     inputSchema: {
       type: "object",
       properties: { job_id: { type: "string", description: "The job_id from research." } },
@@ -194,7 +177,7 @@ const TOOLS = [
     name: "my_history",
     title: "List my saved questions",
     description:
-      "List the questions this La Tafti account has asked (on the website or through you), newest first: each one's id, date, and whether it was a Research answer or a Chat conversation.",
+      "List the questions this La Tafti account has asked (on the website or through the connector), newest first: each one's id, date, and whether it was a Research answer or a Chat conversation.",
     inputSchema: { type: "object", properties: {} },
     annotations: { title: "List my saved questions", ...READ_ONLY },
   },
@@ -264,7 +247,8 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
         channel_names: Object.keys(names).length ? names : undefined,
       }),
     });
-    return toolText(String(d.text || ""), !!d.is_error);
+    const said = toolText(String(d.text || ""), !!d.is_error);
+    return SPEECH.has(name) ? remind(said) : said;
   } catch (e) {
     await refundUse(g.sub, "mcp"); // the user got nothing for it, so it isn't counted
     if (await isUpdating(e)) return updating();
@@ -316,7 +300,9 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
   }
 }
 
-async function handle(m: Rpc, g: Grant) {
+const badParams = (id: unknown, message: string) => ({ jsonrpc: "2.0", id, error: { code: -32602, message } });
+
+async function handle(m: Rpc, g: Grant, modern = false) {
   if (!m || typeof m !== "object" || typeof m.method !== "string") {
     // a response or something unreadable: nothing to answer unless it carries an id
     return m && typeof m === "object" && "id" in m && !("result" in m || "error" in m)
@@ -324,7 +310,10 @@ async function handle(m: Rpc, g: Grant) {
       : null;
   }
   const notification = m.id === undefined || m.id === null;
-  const ok = (result: unknown) => (notification ? null : { jsonrpc: "2.0", id: m.id, result });
+  const ok = (result: object) =>
+    notification
+      ? null
+      : { jsonrpc: "2.0", id: m.id, result: modern ? { resultType: "complete", ...result, _meta: { "io.modelcontextprotocol/serverInfo": SERVER } } : result };
   const p = m.params && typeof m.params === "object" ? m.params : {};
   switch (m.method) {
     case "initialize": {
@@ -332,14 +321,31 @@ async function handle(m: Rpc, g: Grant) {
       return ok({
         protocolVersion: PROTOCOLS.includes(asked) ? asked : PROTOCOLS[0],
         capabilities: { tools: { listChanged: false } },
-        serverInfo: { name: "latafti", title: "La Tafti", version: "1.0.0", websiteUrl: "https://latafti.com" },
+        serverInfo: SERVER,
         instructions: INSTRUCTIONS,
       });
     }
+    case "server/discover":
+      return ok({
+        supportedVersions: [MODERN],
+        capabilities: { tools: {}, resources: {}, extensions: { "io.modelcontextprotocol/skills": {} } },
+        instructions: INSTRUCTIONS,
+        ...FRESH,
+      });
     case "ping":
       return ok({});
     case "tools/list":
-      return ok({ tools: TOOLS });
+      return ok(modern ? { tools: TOOLS, ...FRESH } : { tools: TOOLS });
+    case "skills/list":
+      return ok({ resultType: "complete", skills: [SKILL], ...FRESH });
+    case "skills/get":
+      return p.uri === SKILL.uri ? ok({ resultType: "complete", skill: SKILL, ...FRESH }) : badParams(m.id, `Unknown skill: ${String(p.uri)}`);
+    case "resources/list": // the skill is found through skills/list
+      return ok({ resources: [], ...FRESH });
+    case "resources/templates/list":
+      return ok({ resourceTemplates: [], ...FRESH });
+    case "resources/read":
+      return p.uri === SKILL_FILE.uri ? ok({ contents: [SKILL_FILE], ...FRESH }) : badParams(m.id, `Unknown resource: ${String(p.uri)}`);
     case "tools/call": {
       if (!TOOLS.some((t) => t.name === p.name)) {
         return notification ? null : { jsonrpc: "2.0", id: m.id, error: { code: -32602, message: `Unknown tool: ${String(p.name)}` } };
@@ -351,6 +357,26 @@ async function handle(m: Rpc, g: Grant) {
       if (notification || m.method.startsWith("notifications/")) return null;
       return { jsonrpc: "2.0", id: m.id, error: { code: -32601, message: `Method not found: ${m.method}` } };
   }
+}
+
+// A request of the newer generation repeats its version, method and target in headers, and is refused when
+// they differ. Null: nothing wrong.
+function refuseModern(req: NextRequest, m: Rpc, version: unknown) {
+  const fail = (code: number, message: string, data?: object) =>
+    NextResponse.json({ jsonrpc: "2.0", id: m.id ?? null, error: { code, message, ...(data ? { data } : {}) } }, { status: 400 });
+  const header = req.headers.get("mcp-protocol-version");
+  if (header !== version) return fail(-32020, `Header mismatch: MCP-Protocol-Version is ${header ?? "missing"}, the request says ${version ?? "nothing"}`);
+  if (version !== MODERN) return fail(-32022, "Unsupported protocol version", { supported: [MODERN], requested: version });
+  if (req.headers.get("mcp-method") !== m.method) return fail(-32020, "Header mismatch: Mcp-Method does not match the request's method");
+  const target = m.method === "tools/call" ? m.params?.name : m.method === "resources/read" ? m.params?.uri : undefined;
+  if (target !== undefined) {
+    const raw = req.headers.get("mcp-name") ?? "";
+    const coded = raw.match(/^=\?base64\?(.*)\?=$/)?.[1];
+    if ((coded === undefined ? raw : Buffer.from(coded, "base64").toString("utf8")) !== target) {
+      return fail(-32020, "Header mismatch: Mcp-Name does not match the request");
+    }
+  }
+  return null;
 }
 
 function unauthorized(site: string, invalid: boolean) {
@@ -379,11 +405,16 @@ export async function POST(req: NextRequest) {
   if (msgs.length === 0 || msgs.length > 20) {
     return NextResponse.json({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid request" } }, { status: 400 });
   }
-  const out = await Promise.all(msgs.map((m) => handle(m, grant)));
+  const version = many ? undefined : (msgs[0]?.params?._meta as Record<string, unknown> | undefined)?.[VERSION_KEY];
+  const modern = !many && (version !== undefined || req.headers.get("mcp-protocol-version") === MODERN);
+  const refused = modern ? refuseModern(req, msgs[0], version) : null;
+  if (refused) return refused;
+  const out = await Promise.all(msgs.map((m) => handle(m, grant, modern)));
   if (out.includes(REVOKED)) return unauthorized(site, true); // disconnected: Claude must sign in again
   const replies = out.filter((x) => x !== null);
   if (replies.length === 0) return new Response(null, { status: 202 }); // notifications only
-  return NextResponse.json(many ? replies : replies[0], { headers: { "Cache-Control": "no-store" } });
+  const unknown = modern && (replies[0] as { error?: { code?: number } }).error?.code === -32601;
+  return NextResponse.json(many ? replies : replies[0], { status: unknown ? 404 : 200, headers: { "Cache-Control": "no-store" } });
 }
 
 // No server-to-client stream and no sessions: this server only answers POSTs.
