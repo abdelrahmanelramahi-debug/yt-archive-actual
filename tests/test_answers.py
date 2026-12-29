@@ -167,6 +167,47 @@ class ByScholar(unittest.TestCase):
                      "I couldn't bring up an answer this time. Asking in other words may help."):
             self.assertEqual(self.stream(text).strip(), text.strip())
 
+    def checked(self, text, reply, pieces=None):
+        """`text` after a second reader who answers `reply`, and what he was asked."""
+        asked = []
+
+        def ask(_ctx, prompt, *_a):
+            asked.append(prompt)
+            if isinstance(reply, Exception):
+                raise reply
+            return (reply if "Sheikh One says valid" in prompt or not pieces else "RIGHT"), 0.01
+        desk = mock.Mock(shown=[LINES[2], OTHER])
+        with mock.patch.object(app, "_panel_ask", ask):
+            c = app._SourceCheck(CTX, "q", desk)
+            out = "".join(c.feed(text[:i]) for i in range(0, len(text), 9)) if pieces else ""
+            return out + c.feed(text, last=True), asked, c
+
+    PART = "Sheikh One says valid, as do most scholars [1]. Dr. Two agrees [2].\n\n"
+
+    def test_a_sentence_is_put_right_against_the_minutes_around(self):
+        out, asked, c = self.checked(self.PART, "1: Sheikh One says valid, the stronger view to him [1, 7].")
+        self.assertEqual(out, "Sheikh One says valid, the stronger view to him [1]. Dr. Two agrees [2].\n\n")
+        self.assertIn("scholars differ on this", asked[0])  # the minute before
+        self.assertIn("[1] but the stronger view", asked[0])
+        self.assertIn("2: Dr. Two agrees [2].", asked[0])
+        self.assertEqual((c.changed, round(c.usd, 2)), (1, 0.01))
+
+    def test_quotes_are_never_touched(self):
+        part = "## Sheikh One\nHe forbids it.\n\n> the stronger view [1]\n\n- A reason “stronger view” [1]\n"
+        out, asked, _ = self.checked(part, "1: CUT\n2: He prefers it “stronger view” and “made up” [1]")
+        self.assertEqual(out, "## Sheikh One\n\n> the stronger view [1]\n\n- He prefers it “stronger view” and made up [1]\n")
+        self.assertIn("(this part is about Sheikh One)", asked[0])
+
+    def test_right_or_failed_checks_change_nothing(self):
+        for reply in ("RIGHT", "1: RIGHT", "", "9: x", "1: " + "long " * 200, RuntimeError("busy")):
+            self.assertEqual(self.checked(self.PART, reply)[0], self.PART)
+
+    def test_parts_are_sent_in_order_while_it_is_written(self):
+        text = self.PART + "## Sheikh One\nValid.\n\n> the stronger view [1]\n\n---\n\n## Sheikh Two\nValid.\n\n> صلاته صحيحة [2]"
+        out, asked, _ = self.checked(text, "2: CUT", pieces=True)
+        self.assertEqual(out, text.replace(" Dr. Two agrees [2].", ""))
+        self.assertEqual(len(asked), 3)
+
     def test_no_leave_given_on_another_case_is_only_silence(self):
         text = "Asked about an old vow, he says it must be fulfilled, and he gave no permission to stop."
         self.assertEqual(app._panel_position({"position": text, "fit": 2}), "Asked about an old vow, he says it must be fulfilled.")
