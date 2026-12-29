@@ -5316,8 +5316,29 @@ def moment_count(candidates):
     return sum(len(c.get("_merged") or [1]) for c in candidates)
 
 
+RANK_K = 60          # places near the top of a list count nearly alike; the larger, the more alike
+RANK_MEANING = 1.5   # how much a place in the Arabic meaning search counts, beside 1 in each other list
+RANK_WORDS = 0.8     # a moment that says every search term gains as much as this many first places
+
+
+def _best_first(lists, *wordings):
+    """Every moment of the searches' lists as one list, best first: the more searches found it and the
+    higher, and the more of the search's words it says, the earlier it comes. `lists`: [(weight, hits)].
+    `wordings`: the words in each language, of which a moment is held to the ones it says most of."""
+    score, by_id = {}, {}
+    for weight, hits in lists:
+        for i, h in enumerate(hits):
+            by_id.setdefault(h["chunk_id"], h)
+            score[h["chunk_id"]] = score.get(h["chunk_id"], 0) + weight / (RANK_K + i)
+    wordings = [[" " + ph.strip('"*') for ph in _fts_phrases(w)] for w in wordings if w]
+    for cid, h in by_id.items() if wordings else ():
+        said = " " + norm_text(h.get("text") or "")
+        score[cid] += RANK_WORDS / RANK_K * max(sum(w in said for w in ws) / max(1, len(ws)) for ws in wordings)
+    return [by_id[cid] for cid in sorted(score, key=lambda c: -score[c])]
+
+
 def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angles=True, given_terms=None,
-             speakers=None, prefer=()):
+             speakers=None, prefer=(), best_first=False):
     """Find the candidate moments for a question: decompose it into angles, union the semantic and
     keyword retrieval (keeping each chunk's best score), then diversify (<=per_vid per video, up to
     cand_max). `channels` (a list of slugs) limits the search to those channels; None/empty = all.
@@ -5325,6 +5346,8 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
     channels they appear.
     `prefer` (speaker ids, nobody by default) adds the best moments of those people that the search left
     out, up to PREFER_MAX, after everyone's results; it takes nobody's place.
+    `best_first` puts the moments several of the searches agree on at the top (_best_first), for a caller
+    that shows only the first of them; otherwise the searches take turns.
     `angles=False` skips the decomposition (a Claude call) and searches the question as given; a list
     of phrasings instead searches those alongside the question, also with no Claude call.
     `given_terms` (keyword terms the caller already has) likewise replaces the Claude call that finds
@@ -5471,6 +5494,10 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
         ar_pool.shutdown(wait=False)
     streams = [x for x in (rare_hits[:max(10, cand_max // 5)], ar_hits, sem_hits, kw_hits, route_hits) if x]
     candidates, per_video, seen = [], {}, set()
+    if best_first:
+        streams = [_best_first([(RANK_MEANING if x is ar_hits else 1, x[:AR_TOP]) for x in streams],
+                               given_terms or (kw_terms.result() if kw_terms else []),
+                               [w for w in re.findall(r"\w{4,}", q) if w.lower() not in STOP])]
     idx = [0] * len(streams)
     while len(candidates) < cand_max and any(idx[j] < len(streams[j]) for j in range(len(streams))):
         for j, st in enumerate(streams):
@@ -5898,6 +5925,9 @@ MCP_RESULTS_DEFAULT, MCP_RESULTS_MAX = 20, 40
 MCP_PER_VIDEO = 3      # passages from any one video, so one search spans many lectures
 MCP_TEXT_MAX = 60000   # characters returned by one call, at most
 MCP_AROUND_MAX = 40000  # past this many characters, a search's later passages come without the minutes around them
+MCP_MORE_MAX = 60      # further matches a search lists in a line each, after the ones it gives in full...
+MCP_MORE_CHARS = 14000 # ...within this many characters
+MCP_MORE_WORDS = 26    # words shown of each
 MCP_QUOTES_MAX = 20    # quotes checked by one check_quotes call
 MCP_QUOTE_CLOSE = 0.75 # share of a quote's words that must match for the transcript's own words to be offered
 MCP_QUOTE_LEAD = 4     # seconds a quote's link opens before its words, since their time is an estimate
@@ -6038,6 +6068,18 @@ def _who_text(ctx, ids, channels, names):
     return ", ".join(en.get(i, i) for i in ids)
 
 
+def _mcp_glimpse(text, words):
+    """The stretch of a passage, MCP_MORE_WORDS long, that says most of the search terms."""
+    said, best, at = text.split(), -1, 0
+    for i in range(0, max(1, len(said) - MCP_MORE_WORDS + 1), 4):
+        here = " " + norm_text(" ".join(said[i:i + MCP_MORE_WORDS]))
+        n = sum(w in here for w in words)
+        if n > best:
+            best, at = n, i
+    end = at + MCP_MORE_WORDS
+    return ("…" if at else "") + " ".join(said[at:end]) + ("…" if end < len(said) else "")
+
+
 def _mcp_search(ctx, args, channels, names, prefer=None):
     q = str(args.get("query") or "").strip()[:500]
     if not q:
@@ -6056,8 +6098,9 @@ def _mcp_search(ctx, args, channels, names, prefer=None):
         n = MCP_RESULTS_DEFAULT
     n = max(1, min(MCP_RESULTS_MAX, n))
     prefer = [] if who else favourites(ctx, prefer)
-    found, _ = retrieve(ctx, q, channels=scope, cand_max=n, per_vid=MCP_PER_VIDEO,
-                        angles=phrasings, given_terms=terms or None, speakers=who, prefer=prefer)
+    # look much wider than what is given in full: the rest of the best matches come as a line each
+    found, _ = retrieve(ctx, q, channels=scope, cand_max=n + min(MCP_MORE_MAX, 3 * n), per_vid=MCP_PER_VIDEO,
+                        angles=phrasings, given_terms=terms or None, speakers=who, prefer=prefer, best_first=True)
     found = _apply_channel_names(ctx, q, found, names)
     if not found and who:
         return (f'Nothing by {_who_text(ctx, who, scope, names)} matched "{q}". Try shorter, plainer Arabic terms or other phrasings. '
@@ -6065,6 +6108,14 @@ def _mcp_search(ctx, args, channels, names, prefer=None):
     if not found:
         return (f'Nothing in the archive matched "{q}". Try shorter, plainer Arabic terms or other phrasings; '
                 "if it still finds nothing, say you didn't find it.", False)
+    found, rest = found[:n], found[n:]
+    first = ()  # whose surrounding minutes come before the best matches': the starred scholars' extra ones
+    if prefer:  # the starred scholars' best moments are given in full too, in extra places
+        theirs = [c for c in rest if not set(prefer).isdisjoint(ctx["by_video"].get((c.get("_slug"), c.get("video_id"))) or ())]
+        theirs = theirs[:max(1, n // 4)]
+        first = range(len(found), len(found) + len(theirs))
+        found += theirs
+        rest = [c for c in rest if not any(c is t for t in theirs)]
     heads, bodies, befores, afters = [], [], [], []
     for i, c in enumerate(found, 1):
         head = " | ".join(x for x in (c.get("channel"), c.get("via") and f"on {c['via']}", f'"{c.get("title")}"', c.get("date") or "",
@@ -6075,12 +6126,20 @@ def _mcp_search(ctx, args, channels, names, prefer=None):
         bodies.append(_mcp_timed(parts, after[0] if after else None))
         befores.append("Minute before: " + _mcp_timed([before], parts[0][0]) + "\nPassage: " if before else "")
         afters.append("\nMinute after: " + _mcp_timed([after]) if after else "")
+    more, room = [], min(MCP_MORE_CHARS, MCP_TEXT_MAX - 4000 - sum(len(x) for x in heads + bodies))
+    words = [" " + ph.strip('"*') for ph in _fts_phrases(terms + [w for w in re.findall(r"\w{4,}", q) if w.lower() not in STOP])]
+    for i, c in enumerate(rest[:MCP_MORE_MAX], len(found) + 1):
+        head = " | ".join(x for x in (c.get("channel"), f'"{(c.get("title") or "")[:60]}"', c.get("date") or "", c.get("url")) if x)
+        more.append(f"[{i}] {head}\n{_mcp_glimpse(c.get('text') or '', words)}")
+        if sum(map(len, more)) > room:
+            more.pop()
+            break
     # a passage often stops just before the ruling, or starts after the question: the minute on each side
     # comes too, those after first, best matches first, while the whole reply stays a comfortable size
-    size = sum(len(x) for x in heads + bodies)
+    size = sum(len(x) for x in heads + bodies + more)
     for around in (afters, befores):
-        for i, text in enumerate(around):
-            size += len(text)
+        for i in [*first, *(i for i in range(len(around)) if i not in first)]:
+            size += len(around[i])
             if size > MCP_AROUND_MAX:
                 around[i] = ""
     blocks = [h + b + t + a for h, b, t, a in zip(heads, befores, bodies, afters)]
@@ -6091,12 +6150,17 @@ def _mcp_search(ctx, args, channels, names, prefer=None):
              "The marks are estimates, not his words: leave them out of quotes. \"Minute before\" and \"Minute after\" "
              "are what was said on either side of the passage: often the question and the ruling, sometimes "
              "another question altogether. The ruling or its condition can still lie outside them: read around a passage with read_transcript before you rely on it.")
+    if more:
+        intro += (f" After them come {len(more)} further matches, a line of each: the answer can be there too, so go through them "
+                  "and open any that could bear on the question with read_transcript, giving its link and the minute that link opens on. Never quote or rely on such a line by itself.")
     if prefer:
         intro += (f" The user has starred {_who_text(ctx, prefer, scope, names)} on La Tafti: where they answer the question, "
                   "give their view first, then the others' as fully as you otherwise would.")
     if len(found) < min(n, MCP_RESULTS_DEFAULT) // 2:
         intro += (f" Only {len(found)} matched, so these words were too narrow to show that nothing else was said: "
                   "search again with shorter, plainer ones.")
+    if more:
+        blocks.append("Further matches, a line of each:\n\n" + "\n\n".join(more))
     return _mcp_clip(blocks, intro, "({n} more passages left out to keep this short - search more narrowly.)"), False
 
 
