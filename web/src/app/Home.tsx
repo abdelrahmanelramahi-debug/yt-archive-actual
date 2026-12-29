@@ -2661,6 +2661,8 @@ function Sidebar({
             </button>
           </div>
           <div className="flex items-center gap-2 pt-0.5 text-[11px] text-faint">
+            <a href="/about" className="transition hover:text-ink">{t("footer.about")}</a>
+            <span aria-hidden>·</span>
             <a href="/privacy" className="transition hover:text-ink">{t("footer.privacy")}</a>
             <span aria-hidden>·</span>
             <a href="/terms" className="transition hover:text-ink">{t("footer.terms")}</a>

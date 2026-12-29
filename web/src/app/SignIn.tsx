@@ -117,6 +117,11 @@ export default function SignIn({ title, tagline, noGuest = false, start = "in", 
           <button type="button" onClick={asGuest} disabled={busy} className="w-full rounded-lg bg-accent px-4 py-3 text-[15px] font-medium text-paper transition hover:bg-accent2 disabled:opacity-60 lg:w-auto lg:px-6">
             {t("intro.try")}
           </button>
+          <p className="mt-6 text-[13px] leading-relaxed text-muted">{t("intro.sheikhs")}</p>
+          <p className="mt-2 text-[13px] leading-relaxed text-muted">
+            {t("intro.independent")}{" "}
+            <a href="/about" className="whitespace-nowrap font-medium text-accent hover:underline">{t("intro.about")}</a>
+          </p>
         </div>
       )}
       <div className={`fade-up ${intro ? "lg:w-80" : ""}`}>
