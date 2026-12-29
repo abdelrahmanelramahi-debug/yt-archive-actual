@@ -13,6 +13,7 @@ Command line (optional):
 """
 import csv
 import gzip
+import hashlib
 import html
 import http.client
 import json
@@ -4988,6 +4989,7 @@ AR_MODEL = "gemini-embedding-2"
 AR_DIM = 768
 AR_TOP = 400      # moments kept per question, before the per-video limit
 AR_TIMEOUT = 4    # seconds a question may wait for Google
+PREFER_MAX = 40   # most moments a reader's preferred scholars add to one search
 _AR_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{AR_MODEL}:batchEmbedContents"
 _ar_seen, _ar_lock = {}, Lock()  # question -> its vector
 
@@ -5053,13 +5055,15 @@ def _load_meaning(kw_scope):
     return out
 
 
-def _ar_hits(ctx, queries, kw_scope, partly):
-    """The Arabic moments closest in meaning to any of the questions, closest first."""
+def _ar_hits(ctx, queries, kw_scope, partly, fav=None):
+    """The Arabic moments closest in meaning to any of the questions, closest first: (everyone's, the
+    preferred scholars' own). `fav` is what those cover, in the shape of _speaker_videos. The second list
+    is None when Google can't be reached."""
     import numpy as np
     vecs = _ar_query_vecs(queries)
     if vecs is None:
-        return []
-    found, buf = [], np.empty((16384, AR_DIM), dtype=np.float32)
+        return [], None
+    found, theirs, buf = [], [], np.empty((16384, AR_DIM), dtype=np.float32)
     for ch in kw_scope:
         if ch["slug"] not in ctx["meaning"]:
             continue
@@ -5073,10 +5077,16 @@ def _ar_hits(ctx, queries, kw_scope, partly):
             score[~np.isin(vids, list(partly[ch["slug"]]))] = -1e9
         top = np.argpartition(-score, min(AR_TOP, len(score) - 1))[:AR_TOP]
         found += [(float(score[i]), ch, ids[i]) for i in top if score[i] > -1e8]
+        if ch["slug"] in (fav or {}):  # the same scores, their videos only
+            if fav[ch["slug"]] is not None:
+                score[~np.isin(vids, list(fav[ch["slug"]]))] = -1e9
+            top = np.argpartition(-score, min(PREFER_MAX * 2, len(score) - 1))[:PREFER_MAX * 2]
+            theirs += [(float(score[i]), ch, ids[i]) for i in top if score[i] > -1e8]
     found.sort(key=lambda x: -x[0])
-    found, rows = found[:AR_TOP], {}
+    theirs.sort(key=lambda x: -x[0])
+    found, theirs, rows = found[:AR_TOP], theirs[:PREFER_MAX * 2], {}
     for ch in kw_scope:
-        mine = [cid for _, c, cid in found if c is ch]
+        mine = list(dict.fromkeys(cid for _, c, cid in found + theirs if c is ch))
         if mine:
             con = kw_db(ch)
             try:
@@ -5088,7 +5098,24 @@ def _ar_hits(ctx, queries, kw_scope, partly):
             for h in got:
                 h["channel"], h["_slug"], h["_kw"] = full_name(ch), ch["slug"], True
                 rows[h["chunk_id"]] = h
-    return [rows[cid] for _, _, cid in found if cid in rows]
+    return tuple([rows[cid] for _, _, cid in hits if cid in rows] for hits in (found, theirs))
+
+
+def _deal(q, lists, terms=(), first=0):
+    """One list from the channels' own: every channel's best hit, then every channel's second, and so on,
+    so no channel is favoured (the order of settings.json would favour the same few every time). Within a
+    round the hits that say most of the search terms go first, for about the `first` places that will be
+    filled; ties are drawn from the question, so asking again brings the same results."""
+    lists = sorted((x for x in lists if x),
+                   key=lambda x: hashlib.md5(f"{q}|{x[0].get('_slug')}".encode("utf-8")).digest())
+    words, out = [" " + ph.strip('"*') for ph in _fts_phrases(terms)] if first else [], []
+    for i in range(max(map(len, lists), default=0)):
+        turn = [x[i] for x in lists if i < len(x)]
+        if words and len(out) < first:
+            said = {id(h): " " + norm_text(h["text"]) for h in turn}
+            turn.sort(key=lambda h: -sum(w in said[id(h)] for w in words))
+        out += turn
+    return out
 
 
 def searchable_channels(settings):
@@ -5290,12 +5317,14 @@ def moment_count(candidates):
 
 
 def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angles=True, given_terms=None,
-             speakers=None):
+             speakers=None, prefer=()):
     """Find the candidate moments for a question: decompose it into angles, union the semantic and
     keyword retrieval (keeping each chunk's best score), then diversify (<=per_vid per video, up to
     cand_max). `channels` (a list of slugs) limits the search to those channels; None/empty = all.
     `speakers` (a list of speaker ids) limits it to those people's videos, on whichever of those
     channels they appear.
+    `prefer` (speaker ids, nobody by default) adds the best moments of those people that the search left
+    out, up to PREFER_MAX, after everyone's results; it takes nobody's place.
     `angles=False` skips the decomposition (a Claude call) and searches the question as given; a list
     of phrasings instead searches those alongside the question, also with no Claude call.
     `given_terms` (keyword terms the caller already has) likewise replaces the Claude call that finds
@@ -5314,6 +5343,12 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
         if not sel:  # nobody known, or only on channels this request can't use: an empty `sel` would mean all
             return [], [q]
         partly = {s: v for s, v in theirs.items() if v is not None and s in sel}
+    fav = {}  # the preferred people's part of what is searched, in the same shape
+    for s, v in (_speaker_videos(ctx, prefer) if prefer else {}).items():
+        if not sel or s in sel:
+            both = partly.get(s) if v is None else v if partly.get(s) is None else v & partly[s]
+            if both is None or both:
+                fav[s] = both
     sel_ids = [cid for s, cid in ctx["slug_to_cid"].items() if s in sel] if sel else None
     kw_scope = [ch for ch in ctx["kw_scope"] if not sel or ch["slug"] in sel]
     # the Arabic keyword terms (a Claude call) don't depend on the meaning search: fetch them meanwhile
@@ -5324,8 +5359,8 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
     else:  # the question broken into several search angles
         queries = _decompose(anth, settings["tag_model"], q) if angles else [q]
     ar_pool = ThreadPoolExecutor(max_workers=1) if any(c["slug"] in ctx.get("meaning", {}) for c in kw_scope) else None
-    ar_found = ar_pool.submit(_ar_hits, ctx, queries, kw_scope, partly) if ar_pool else None  # beside the rest
-    sem_hits, qvs = [], []
+    ar_found = ar_pool.submit(_ar_hits, ctx, queries, kw_scope, partly, fav) if ar_pool else None  # beside the rest
+    sem_hits, qvs, fav_hits = [], [], []
     if mat is not None:
         wterms = [w for w in re.findall(r"\w{4,}", q.lower()) if w not in STOP]
         row_mask = np.isin(ctx["row_cid"], sel_ids) if sel_ids is not None else None
@@ -5348,6 +5383,12 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 if sc > best.get(int(i), -2.0):
                     best[int(i)] = sc
         sem_hits = [chunks[i] for i, _ in sorted(best.items(), key=lambda kv: -kv[1])]
+        fav_rows = [i for s in fav.keys() & ctx["slug_to_cid"].keys()
+                    for i in np.flatnonzero(ctx["row_cid"] == ctx["slug_to_cid"][s])
+                    if fav[s] is None or chunks[i]["video_id"] in fav[s]]
+        if fav_rows:
+            near = np.max([mat[fav_rows] @ qv for qv in qvs], axis=0)
+            fav_hits.append([chunks[fav_rows[i]] for i in np.argsort(-near)[:PREFER_MAX * 2]])
     kw_hits, rare_hits = [], []
     if kw_scope:
         # the question's own words always join the search: the keyword step can "correct" a technical
@@ -5360,7 +5401,7 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
         keep = {s: _speaker_rows(ctx, s, v) for s, v in partly.items() if s in ctx["kw_rows"]}
         rare_found, lists = [], []
         # each channel is its own SQLite file: search them side by side (one at a time took up to 30 s
-        # on a cold disk); the results keep the channel order, so the interleave below is unchanged
+        # on a cold disk); _deal then takes from each in turn
         with ThreadPoolExecutor(max_workers=min(8, len(kw_scope))) as ex:
             found = list(ex.map(lambda ch: (kw_rare_search(ch, terms, keep=keep.get(ch["slug"]))
                                               + kw_pair_search(ch, given_terms or [], keep=keep.get(ch["slug"])),
@@ -5373,8 +5414,7 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 h["_kw"] = True
             rare_found.append(rare)
             lists.append(hits)
-        for i in range(max((len(x) for x in lists), default=0)):  # interleave channels
-            kw_hits += [x[i] for x in lists if i < len(x)]
+        kw_hits = _deal(q, lists, terms, cand_max)
         # moments holding a rare search term: the question's own words first (the generated terms can
         # be guesses that happen to be rare), then rarest across the whole archive first (a word in 17
         # moments before one that is merely rare in a few small channels); channels interleave per term
@@ -5386,9 +5426,7 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 by_term.setdefault(ph, []).append(rh)
         # two of the caller's terms together rank like a term of its own
         for ph in sorted(total, key=lambda p: (p not in own and " AND " not in p, total[p])):
-            group = by_term[ph]
-            for i in range(max((len(x) for x in group), default=0)):
-                rare_hits += [x[i] for x in group if i < len(x)]
+            rare_hits += _deal(q, by_term[ph], terms, cand_max // 5)
     # summary-style routing: find the videos whose overall content best matches the question (by
     # centroid), pull their strongest clips, and union those in - so a video that is *about* the
     # question contributes even when no single moment topped the direct search.
@@ -5420,7 +5458,15 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 route_hits.append(chunks[int(rows[int(k)])])
     # cast a wide net: many moments across many videos, then synthesise with a deep map-reduce
     # the rare-term moments lead (capped at a fifth of the set, so they never crowd out the rest)
-    ar_hits = ar_found.result() if ar_found else []
+    ar_hits, fav_ar = ar_found.result() if ar_found else ([], None)
+    fav_hits += [fav_ar] if fav_ar else []
+    for ch in kw_scope:  # a preferred scholar without a meaning index: their moments that hold the words
+        if ch["slug"] in fav and ch["slug"] in ctx["kw_rows"] and (fav_ar is None or ch["slug"] not in ctx["meaning"]):
+            only = fav[ch["slug"]]
+            hits = kw_search(ch, terms, PREFER_MAX * 2, None if only is None else _speaker_rows(ctx, ch["slug"], only))
+            for h in hits:
+                h["channel"], h["_slug"], h["_kw"] = full_name(ch), ch["slug"], True
+            fav_hits.append(hits)
     if ar_pool:
         ar_pool.shutdown(wait=False)
     streams = [x for x in (rare_hits[:max(10, cand_max // 5)], ar_hits, sem_hits, kw_hits, route_hits) if x]
@@ -5439,6 +5485,12 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 break
             if len(candidates) >= cand_max:
                 break
+    best_of = _deal(q, fav_hits)[:max(5, min(PREFER_MAX, cand_max // 4))]
+    for c in best_of:  # extra places for the preferred scholars' best moments, where the search missed them
+        if c["chunk_id"] not in seen and per_video.get(c["video_id"], 0) < per_vid:
+            seen.add(c["chunk_id"])
+            per_video[c["video_id"]] = per_video.get(c["video_id"], 0) + 1
+            candidates.append(c)
     return merge_adjacent(candidates), queries
 
 
