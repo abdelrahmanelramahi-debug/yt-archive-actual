@@ -1,0 +1,12 @@
+# Railway only needs to rebuild (and restart) the search server when one of these files changes.
+# This file does NOT configure Railway by itself: paste the patterns below into Watch Paths, in
+# the service's settings. It lives here so tests/test_config.py can check that it still
+# covers everything the Dockerfile puts in the image, and what Publish pushes. After changing it, paste it again.
+/Dockerfile
+/.dockerignore
+/requirements*.txt
+/app.py
+/server.py
+/settings.json
+/speakers.json
+/deploy/**
