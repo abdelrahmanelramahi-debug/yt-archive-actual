@@ -1,210 +1,242 @@
 [
  {
-  "set": "fresh",
-  "q": "كنت مسافر وصليت ورا إمام مقيم وبعدين تذكرت إني على غير وضوء، إذا أعدت الصلاة لحالي أقصر ولا أتم؟"
+  "set": "random",
+  "q": "Which of the extra prayers around the five daily ones matters most?"
  },
  {
-  "set": "fresh",
-  "q": "هل يجوز للصبي الصغير يصلي بالكبار إمام؟"
+  "set": "random",
+  "q": "واحد قضى حاجته عند كراسي الحديقة العامة، شو حكمه؟"
  },
  {
-  "set": "fresh",
-  "q": "اكتشفت إن زوجي سوى شي غلط مع زوجة أخوه، هل أخبر الأهل؟"
+  "set": "random",
+  "q": "Can we pick our baby's name before he's even born?"
  },
  {
-  "set": "fresh",
-  "q": "غسلت كفوفي في أول الوضوء، لازم أغسلهم مرة ثانية مع اليدين؟"
+  "set": "random",
+  "q": "If a non-Muslim couple married their own way, does Islam count them as married?"
  },
  {
-  "set": "fresh",
-  "q": "هل يجوز أألف قصص أو أكذب عشان أقرب الناس من الدين؟"
+  "set": "random",
+  "q": "I passed the point where you put on ihram and only started ihram afterwards. Does my umrah count and do I owe anything?"
  },
  {
-  "set": "fresh",
-  "q": "أهلي رافضين رجال صالح لأنه ساكن في بلد ثاني، هل لهم حق؟"
+  "set": "random",
+  "q": "كم لازم أكون تعبان عشان أفطر في رمضان؟"
  },
  {
-  "set": "fresh",
-  "q": "المطلقة ثلاث هل لها سكن ونفقة على طليقها وقت العدة؟"
+  "set": "random",
+  "q": "Can companies put up adverts inside the masjid?"
  },
  {
-  "set": "fresh",
-  "q": "عندي حق لناس في بلد ثاني ولازم أرجعه وما أقدر أسافر لهم، شو أسوي؟"
+  "set": "random",
+  "q": "Fishermen slaughter a black goat because they haven't been catching anything. Is that ok?"
  },
  {
-  "set": "fresh",
-  "q": "هل تصح صلاة المرأة بدون جوارب؟"
+  "set": "random",
+  "q": "إذا زرعت أرض محد يملكها، تصير لي ولا لازم إذن من الدولة؟"
  },
  {
-  "set": "fresh",
-  "q": "واحد عجز يسدد أقساط سيارته، هل يجوز أعطيه مبلغ وأكمل الأقساط عنه وتصير السيارة لي؟"
+  "set": "random",
+  "q": "After the Fajr adhan, can I pray as many voluntary prayers as I like before the congregation starts?"
  },
  {
-  "set": "fresh",
-  "q": "أمي تتصدق وتطلب من الفقير يدعي لحفيدها، هل فيها شي؟"
+  "set": "random",
+  "q": "Does going on pilgrimage wipe out everything bad I did before?"
  },
  {
-  "set": "fresh",
-  "q": "هل يلزمني أبلغ عن اللي يسوي سحر ولا أقول ما لي دخل؟"
+  "set": "random",
+  "q": "My husband passed away. What am I allowed to wear at home during the mourning months?"
  },
  {
-  "set": "fresh",
-  "q": "الدكتور قال لي ألبس شورت ضاغط لسبب طبي، هل ألبسه في الإحرام؟"
+  "set": "random",
+  "q": "What happens to someone who dies still owing people money but honestly meant to pay it back?"
  },
  {
-  "set": "fresh",
-  "q": "لما أرقي بنتي وأحط يدي عليها، كيف أغير كلمات الدعاء؟"
+  "set": "random",
+  "q": "A seller lies about how much he originally paid so that I pay him more. What is the ruling?"
  },
  {
-  "set": "fresh",
-  "q": "لقيت طير أليف برع البيت وبعته، هل علي إثم؟"
+  "set": "random",
+  "q": "أسجد شكر كل يوم بعد ما أصلي، يصير؟"
  },
  {
-  "set": "fresh",
-  "q": "لازم أبتعد عن الناس إذا أبغي أتبول بس، مثل قضاء الحاجة الثانية؟"
+  "set": "random",
+  "q": "What do I say after the call to prayer finishes?"
  },
  {
-  "set": "fresh",
-  "q": "هل أقرأ آية الكرسي بعد السنن مثل التراويح ولا بس بعد الفرض؟"
+  "set": "random",
+  "q": "Is eating with the left hand actually haram or just disliked?"
  },
  {
-  "set": "fresh",
-  "q": "أي أنواع الحج أفضل، وليش النبي صلى الله عليه وسلم تمنى لو سواه؟"
+  "set": "random",
+  "q": "If a couple had intercourse but he didn't climax, do they have to shower?"
  },
  {
-  "set": "fresh",
-  "q": "طلقت زوجتي طلقتين وخلصت عدتها، هل أقدر أرجعها؟"
+  "set": "random",
+  "q": "أقدر أعطي الفقير فلوس بدال العيش آخر رمضان؟"
  },
  {
-  "set": "fresh",
-  "q": "لين وين أرفع يدي في تكبيرة الإحرام؟"
+  "set": "random",
+  "q": "Can zakat money go towards building mosques and roads as 'in the path of Allah'?"
  },
  {
-  "set": "fresh",
-  "q": "ذهبي نقص عن النصاب في نص السنة، هل علي زكاة؟"
+  "set": "random",
+  "q": "My father keeps a stone at home and rubs it instead of washing for prayer even though there is water. Is his prayer fine?"
  },
  {
-  "set": "fresh",
-  "q": "إذا طلع للبنت أو الولد شعر معين، هل معناه بلغوا ولازم يصومون؟"
+  "set": "random",
+  "q": "My neighbour lives upstairs from the prayer room and follows the imam from her flat because she hears him. Is that valid?"
  },
  {
-  "set": "held",
-  "q": "هل يأثم اللي يأخر العصر لين تصفر الشمس بدون عذر؟"
+  "set": "random",
+  "q": "وقفت عني الدورة عقب ما أذن العشا، أصلي العشا ولا لا؟"
  },
  {
-  "set": "held",
-  "q": "قمت قبل شروق الشمس بشوي، هل الفجر في وقته وأصلي السنة أول؟"
+  "set": "random",
+  "q": "وأنا في الدورة أقدر أقرا قرآن وأذكار؟"
  },
  {
-  "set": "held",
-  "q": "هل أردد ورا المؤذن في الإقامة؟"
+  "set": "random",
+  "q": "I want to leave university in my last year but my dad insists I finish. Should I obey him?"
  },
  {
-  "set": "held",
-  "q": "دخلت المسجد والخطيب يخطب، هل أصلي تحية المسجد؟"
+  "set": "random",
+  "q": "Is it allowed to buy an apartment that hasn't been built yet?"
  },
  {
-  "set": "held",
-  "q": "هل غسل الكفين في أول الوضوء واجب؟"
+  "set": "random",
+  "q": "Every time my wife visits her parents she comes home turned against me. Can I stop her going?"
  },
  {
-  "set": "held",
-  "q": "هل المضمضة والاستنشاق واجبة في الوضوء والغسل؟"
+  "set": "random",
+  "q": "أرملة في العدة، عادي تكلم الدوام وتطلب من البقالة بالتلفون؟"
  },
  {
-  "set": "held",
-  "q": "كيف أمسح أذني في الوضوء؟"
+  "set": "random",
+  "q": "I run an online shop and sell things I don't have in stock, then buy them once someone orders. Is that halal?"
  },
  {
-  "set": "held",
-  "q": "كيف أغتسل خطوة بخطوة؟"
+  "set": "random",
+  "q": "A stray cat brought me someone's pet pigeon with a phone number on its leg but they never answer. What do I do with it?"
  },
  {
-  "set": "held",
-  "q": "عندي لزقة طبية على جرح، كيف أتوضأ؟"
+  "set": "random",
+  "q": "I drank coffee after making wudu and prayed without rinsing my mouth. Is my prayer ok?"
  },
  {
-  "set": "held",
-  "q": "صليت وبعدين عرفت إني كنت على غير وضوء، هل أعيد؟"
+  "set": "random",
+  "q": "My relative never prayed or fasted, repented and planned to fast this Ramadan but died in an accident first. Does the family owe anything for him?"
  },
  {
-  "set": "held",
-  "q": "هل نزول الدم من الجرح ينقض الوضوء، وهل الدم نجس؟"
+  "set": "random",
+  "q": "نسيت أسمي قبل ما أجامع زوجتي، علي شي؟"
  },
  {
-  "set": "held",
-  "q": "فاتتني كذا صلاة، لازم أقضيها بالترتيب؟"
+  "set": "random",
+  "q": "My husband can't perform in bed. How long do I have to wait before I can ask for divorce?"
  },
  {
-  "set": "held",
-  "q": "أخرت المغرب وأنا مسافر ووصلت البيت قبل ما أصلي، هل أقصر العشاء؟"
+  "set": "random",
+  "q": "My wife is obsessed that everything is najis and it's ruining our family. What should she be told?"
  },
  {
-  "set": "held",
-  "q": "هل يصح سجودي إذا جبهتي على الغترة أو الكم؟"
+  "set": "random",
+  "q": "A man found out he'd forgotten about a gold chain for twenty years. Does he owe zakat for it?"
  },
  {
-  "set": "held",
-  "q": "أنا مريض في المستشفى وما أقدر أستخدم الماي، كيف أتيمم؟"
+  "set": "random",
+  "q": "Why does our imam go silent for a long time after bowing in the morning prayer?"
  },
  {
-  "set": "held",
-  "q": "شو اللي لازم يستره الرجال في الصلاة، وهل لازم يغطي كتوفه؟"
+  "set": "random",
+  "q": "Ibn Baz says one thing and Ibn Uthaymeen says another. Which one do I follow without just picking the easy answer?"
  },
  {
-  "set": "held",
-  "q": "هل من السنة أصلي أربع ركعات بعد العشاء؟"
+  "set": "random",
+  "q": "Can someone harm me with magic from far away, and how do I protect myself?"
  },
  {
-  "set": "held",
-  "q": "هل يجوز أستخدم برنامج يغير وجهي أو أعدل صوري؟"
+  "set": "random",
+  "q": "My teenage daughter keeps thinking her wudu broke and that she can't pronounce the letters in prayer. What should we do?"
  },
  {
-  "set": "held",
-  "q": "هل يجوز ألعب لعبة فيديو فيها سحر؟"
+  "set": "random",
+  "q": "مريض الأطباء قالوا ما منه أمل، ندعي له بالشفاء؟"
  },
  {
-  "set": "held",
-  "q": "هل يجوز أبيع البلايستيشن أو ألعاب الفيديو؟"
+  "set": "random",
+  "q": "My husband upset me and I prayed that he gets cancer and his family dies. Is that allowed?"
  },
  {
-  "set": "held",
-  "q": "هل يجوز أنزل ألعاب أو برامج مكركة بدون ما أدفع؟"
+  "set": "random",
+  "q": "I own a house back home but there's no work there. Can I stay living in Europe?"
  },
  {
-  "set": "held",
-  "q": "هل يجوز حلق اللحية؟"
+  "set": "random",
+  "q": "Is it wrong to stand up out of respect for someone who is sitting?"
  },
  {
-  "set": "held",
-  "q": "هل يجوز أقعد مع قريباتي اللي مو محارم في جمعات العايلة؟"
+  "set": "random",
+  "q": "I'm a woman selling incense and men come in to buy. How should I deal with them?"
  },
  {
-  "set": "held",
-  "q": "هل التدخين حرام ولا بس مكروه؟"
+  "set": "random",
+  "q": "If I did tayammum for Dhuhr, can I pray Asr with it too?"
  },
  {
-  "set": "held",
-  "q": "هل أقول رحمه الله لواحد من أهل البدع؟"
+  "set": "random",
+  "q": "My husband told me to pay for groceries and he'd pay me back, now he refuses. Does he have to?"
  },
  {
-  "set": "held",
-  "q": "هل كان الصوفية الأوائل مستقيمين، وهل التصوف من الإسلام؟"
+  "set": "random",
+  "q": "نزل مني مذي، وش أغسل بالضبط؟"
  },
  {
-  "set": "held",
-  "q": "هل يجوز للحريم يضربون الدف في غير الأعراس، والطبول شو حكمها؟"
+  "set": "random",
+  "q": "What do I say going into the toilet and coming out?"
  },
  {
-  "set": "held",
-  "q": "اللي يصلي أحيان ويترك أحيان هل هو كافر؟"
+  "set": "random",
+  "q": "I like wearing nice clothes and shoes. Does that make me arrogant?"
  },
  {
-  "set": "held",
-  "q": "عندي سلس بول، كيف أتوضأ لكل صلاة؟"
+  "set": "random",
+  "q": "Why are the words 'the prayer is starting' said twice in the second call?"
  },
  {
-  "set": "held",
-  "q": "هل أقدر أصلي العشاء بعد نص الليل؟"
+  "set": "random",
+  "q": "What does a will mean in Islam and what kind of contract is it?"
+ },
+ {
+  "set": "random",
+  "q": "Who gets the worst punishment in the Fire?"
+ },
+ {
+  "set": "random",
+  "q": "في ناس ملتزمين ينصحوني بطريقة قاسية وفيها تكبر، وتضايقت من الدين بسببهم"
+ },
+ {
+  "set": "random",
+  "q": "I was in a car accident while fasting and they took blood for tests. Did that break my fast?"
+ },
+ {
+  "set": "random",
+  "q": "Did the Prophet know when Judgement Day will be?"
+ },
+ {
+  "set": "random",
+  "q": "My girls aren't getting married and their aunt says it's magic, go to a magician. Should I?"
+ },
+ {
+  "set": "random",
+  "q": "Do I have to pay the full year's rent at once or can I split it into cheques?"
+ },
+ {
+  "set": "random",
+  "q": "عندي سيارتين حق استعمال البيت، عليهم زكاة؟"
+ },
+ {
+  "set": "random",
+  "q": "Can a group start its own dawah organisation without the government's permission?"
  }
 ]
