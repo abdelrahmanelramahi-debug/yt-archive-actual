@@ -62,7 +62,8 @@
       "search": "keyword",
       "playlist": null,
       "title_include": [],
-      "title_exclude": []
+      "title_exclude": [],
+      "meaning": true
     },
     {
       "handle": "@webkalelm",
@@ -78,7 +79,8 @@
       "search": "keyword",
       "playlist": null,
       "title_include": [],
-      "title_exclude": []
+      "title_exclude": [],
+      "meaning": true
     },
     {
       "handle": "@azizfrhaan",
@@ -110,7 +112,8 @@
       "search": "keyword",
       "playlist": null,
       "title_include": [],
-      "title_exclude": []
+      "title_exclude": [],
+      "meaning": true
     },
     {
       "handle": "@Alsheikhbinbaz",
@@ -126,7 +129,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@dralfawzann",
@@ -143,7 +147,8 @@
       "title_include": [],
       "title_exclude": [],
       "search": "keyword",
-      "_big": true
+      "_big": true,
+      "meaning": true
     },
     {
       "handle": "@sheikhalbadr",
@@ -175,7 +180,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@alshuwayer9",
@@ -191,7 +197,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@AbutaymiyyahMJ",
@@ -384,7 +391,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@almosleh",
@@ -481,7 +489,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@durr_almukhtar",
@@ -497,7 +506,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@zad_shingiti",
@@ -513,7 +523,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@sheikhalalbany",
@@ -529,7 +540,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@قناةالالباني",
@@ -546,7 +558,8 @@
       "title_include": [],
       "title_exclude": [],
       "search": "keyword",
-      "_big": true
+      "_big": true,
+      "meaning": true
     },
     {
       "handle": "@ibnjebreench",
@@ -562,7 +575,8 @@
       "playlist": null,
       "title_include": [],
       "title_exclude": [],
-      "search": "keyword"
+      "search": "keyword",
+      "meaning": true
     },
     {
       "handle": "@sheikhalabad",
@@ -654,7 +668,7 @@
   "retag_old": false,
   "tag_mode": "auto",
   "auto_nest": true,
-  "live_data_gb": 5.73,
+  "live_data_gb": 6.226,
   "server_storage_gb": 100.0,
   "meaning_speakers": [
     "aziz-farhan"
