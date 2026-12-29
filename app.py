@@ -5442,11 +5442,11 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
     return merge_adjacent(candidates), queries
 
 
-def synthesize(ctx, q, candidates, style=None, answer_max=None):
+def synthesize(ctx, q, candidates, style=None, answer_max=None, note=""):
     """Write the cited answer from the candidate moments (the deep map-reduce). `answer_max` caps the
     written answer's length. Returns {answer, usd, cited, coverage}. Raises on a Claude error
-    (callers handle credit/billing)."""
-    answer, usd, relevant = _deep_answer(ctx["anth"], ctx["settings"], q, candidates, ctx["lang"], _names_in(candidates), style, answer_max)
+    (callers handle credit/billing). `note`: more to tell the writer (_favourites_note)."""
+    answer, usd, relevant = _deep_answer(ctx["anth"], ctx["settings"], q, candidates, ctx["lang"] + note, _names_in(candidates), style, answer_max)
     cited = sorted({int(n) for grp in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer)
                     for n in re.findall(r"\d+", grp) if 0 < int(n) <= len(candidates)}
                    | set(_uncited_quotes(answer, candidates) if style == "moments" else ()))
@@ -5490,30 +5490,58 @@ def _channel_name_map(ctx, channel_names, ar):
     return override
 
 
+FAVOURITES_MAX = 5  # scholars one account can star (the website keeps to the same number)
+
+
+def favourites(ctx, prefer, speakers=None):
+    """The starred people a request came with, in the order they were starred: only people the archive knows,
+    and within `speakers` when the question is limited to some. Nobody is favoured unless the account chose them."""
+    ids = [i for i in dict.fromkeys(prefer or []) if (ctx["speakers"].get(i) or {}).get("person") and (not speakers or i in speakers)]
+    return ids[:FAVOURITES_MAX]
+
+
+def _favourites_note(ctx, q, prefer, names=None):
+    """What the writer is told about the reader's starred scholars: an order to show people in, nothing more."""
+    if not prefer:
+        return ""
+    who = "; ".join(_who_shown(ctx, q, i, names) for i in prefer)
+    return (f" The reader has starred these people: {who}. Those of them who answer the question come first, in that order, and never after a "
+            "line of only ---; everyone else follows in the order asked for above. The star is about order alone: report the others as fully as "
+            "you otherwise would, give nobody's view more weight, and never mention stars or favourites, or that one of them has no answer.")
+
+
+def _who_shown(ctx, q, i, names=None):
+    """A person's name in the question's language, the admin's own wording of it first."""
+    s = next((s for s in ctx["speakers_meta"] if s["id"] == i), ctx["speakers"][i])
+    o = (names or {}).get(s.get("main") or "") or {}
+    return (o.get("ar") or s["ar"]) if re.search(r"[؀-ۿ]", q) else (o.get("en") or s["en"])
+
+
 def answer_question(ctx, q, channels=None, mode=None, style=None, channel_names=None,
-                    cand_max=None, answer_max=None, speakers=None):
+                    cand_max=None, answer_max=None, speakers=None, prefer=None):
     """Retrieve + synthesize in one call: the whole deluxe answer as plain data (empty=True if nothing
     matched). `channels` (slugs) and `speakers` (ids) limit the search; `mode` (quick/standard/deep) sets the depth;
     `style` (topical/verbatim/moments) sets how the answer is written; `channel_names` (slug -> {en, ar}) is the
-    admin name override. `cand_max`/`answer_max` override the mode's moment and answer-length budgets
+    admin name override; `prefer` (ids) are the scholars this reader starred, searched for as well and shown first. `cand_max`/`answer_max` override the mode's moment and answer-length budgets
     (the admin 'custom' depth), clamped. No printing or file I/O - callers format and persist it.
     'agent' only streams: here it gives the 'moments' answer it falls back to."""
     style = "moments" if style == "agent" else style
     m = MODES.get(mode or DEFAULT_MODE, MODES[DEFAULT_MODE])
     cmax = max(1, min(int(cand_max), CUSTOM_MOMENTS_MAX)) if cand_max else m["cand_max"]
     amax = max(1000, min(int(answer_max), CUSTOM_ANSWER_MAX)) if answer_max else m.get("answer_max")
+    prefer = favourites(ctx, prefer, speakers)
     candidates, queries = retrieve(ctx, q, channels=channels, cand_max=cmax,
-                                   per_vid=m["per_video"], route=m.get("route", False), speakers=speakers)
+                                   per_vid=m["per_video"], route=m.get("route", False), speakers=speakers, prefer=prefer)
     if not candidates:
         return {"q": q, "empty": True, "answer": None, "candidates": [], "cited": [], "queries": queries,
                 "coverage": {"moments": 0, "videos": 0, "channels": 0}, "usd": 0.0}
     candidates = _apply_channel_names(ctx, q, candidates, channel_names)
-    res = synthesize(ctx, q, candidates, style, amax)
+    res = synthesize(ctx, q, candidates, style, amax, _favourites_note(ctx, q, prefer, channel_names))
     return {"q": q, "empty": False, "candidates": candidates, "queries": queries, **res}
 
 
 def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel_names=None,
-                           cand_max=None, answer_max=None, speakers=None):
+                           cand_max=None, answer_max=None, speakers=None, prefer=None):
     """Streaming deluxe answer: a generator of (kind, payload) events for the website's live answer.
     Yields ('status', stage) as it searches then reads, many ('delta', text) as the answer writes,
     then one ('done', {...}) with the final answer, candidates and cited numbers - or ('empty', None)
@@ -5524,14 +5552,15 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
     citation as soon as it is ready, so the page can link the moment while the answer is still writing.
     'agent' (on trial) writes the 'moments' answer by searching and reading in turns: _agent_answer_stream."""
     if style == "agent":
-        yield from _agent_answer_stream(ctx, q, channels, mode, channel_names, speakers)
+        yield from _agent_answer_stream(ctx, q, channels, mode, channel_names, speakers, prefer)
         return
     m = MODES.get(mode or DEFAULT_MODE, MODES[DEFAULT_MODE])
     cmax = max(1, min(int(cand_max), CUSTOM_MOMENTS_MAX)) if cand_max else m["cand_max"]
     amax = max(1000, min(int(answer_max), CUSTOM_ANSWER_MAX)) if answer_max else m.get("answer_max")
     yield ("status", "searching")
+    prefer = favourites(ctx, prefer, speakers)
     candidates, _ = retrieve(ctx, q, channels=channels, cand_max=cmax,
-                             per_vid=m["per_video"], route=m.get("route", False), speakers=speakers)
+                             per_vid=m["per_video"], route=m.get("route", False), speakers=speakers, prefer=prefer)
     if not candidates:
         yield ("empty", None)
         return
@@ -5539,7 +5568,8 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
     yield ("status", "reading")
     findings, map_cost, relevant = _map_findings(ctx["anth"], ctx["settings"], q, candidates)
     yield ("status", "writing")
-    prompt = _reduce_prompt(q, candidates, findings, style, _names_in(candidates), ctx["lang"])
+    prompt = _reduce_prompt(q, candidates, findings, style, _names_in(candidates),
+                            ctx["lang"] + _favourites_note(ctx, q, prefer, channel_names))
     answer, reduce_cost, emitted = "", 0.0, set()
     cite_re = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]")
 
@@ -5740,7 +5770,7 @@ def _catalog_block(found):
     return "\n".join(lines)
 
 
-def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_names=None, speakers=None):
+def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_names=None, speakers=None, prefer=None):
     """Chat mode, streamed: the same (kind, payload) events as answer_question_stream - 'status',
     'delta's, the cited 'source's, then 'done' - for one message in a conversation. `history` is the
     conversation so far ([{role, content}], oldest first)."""
@@ -5750,10 +5780,10 @@ def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_n
     hist = _chat_history(history)
     yield ("status", "searching")
     search_q, title_terms, usd = _chat_search_query(anth, settings["tag_model"], q, hist)
-    candidates = []
+    candidates, prefer = [], favourites(ctx, prefer, speakers)
     if search_q:
         candidates, _ = retrieve(ctx, search_q, channels=channels, cand_max=cmax, per_vid=per_vid, route=route,
-                                 speakers=speakers)
+                                 speakers=speakers, prefer=prefer)
         candidates = _apply_channel_names(ctx, q, candidates, channel_names)
     relevant, material = None, ""
     if candidates:
@@ -5789,7 +5819,7 @@ def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_n
     yield ("status", "writing")
     answer = ""
     for kind, payload in call_claude_stream(anth, settings["answer_model"], None, writer_max_tokens(reply_max),
-                                            system=CHAT_SYSTEM.format(language=ctx["lang"]),
+                                            system=CHAT_SYSTEM.format(language=ctx["lang"] + _favourites_note(ctx, q, prefer, channel_names)),
                                             messages=hist + [{"role": "user", "content": newest}]):
         if kind == "delta":
             yield ("delta", payload)
@@ -5956,7 +5986,7 @@ def _who_text(ctx, ids, channels, names):
     return ", ".join(en.get(i, i) for i in ids)
 
 
-def _mcp_search(ctx, args, channels, names):
+def _mcp_search(ctx, args, channels, names, prefer=None):
     q = str(args.get("query") or "").strip()[:500]
     if not q:
         return "Give a query: the question or topic to search for.", True
@@ -5973,8 +6003,9 @@ def _mcp_search(ctx, args, channels, names):
     except (TypeError, ValueError):
         n = MCP_RESULTS_DEFAULT
     n = max(1, min(MCP_RESULTS_MAX, n))
+    prefer = [] if who else favourites(ctx, prefer)
     found, _ = retrieve(ctx, q, channels=scope, cand_max=n, per_vid=MCP_PER_VIDEO,
-                        angles=phrasings, given_terms=terms or None, speakers=who)
+                        angles=phrasings, given_terms=terms or None, speakers=who, prefer=prefer)
     found = _apply_channel_names(ctx, q, found, names)
     if not found and who:
         return (f'Nothing by {_who_text(ctx, who, scope, names)} matched "{q}". Try shorter, plainer Arabic terms or other phrasings. '
@@ -6008,6 +6039,9 @@ def _mcp_search(ctx, args, channels, names):
              "The marks are estimates, not his words: leave them out of quotes. \"Minute before\" and \"Minute after\" "
              "are what was said on either side of the passage: often the question and the ruling, sometimes "
              "another question altogether. The ruling or its condition can still lie outside them: read around a passage with read_transcript before you rely on it.")
+    if prefer:
+        intro += (f" The user has starred {_who_text(ctx, prefer, scope, names)} on La Tafti: where they answer the question, "
+                  "give their view first, then the others' as fully as you otherwise would.")
     if len(found) < min(n, MCP_RESULTS_DEFAULT) // 2:
         intro += (f" Only {len(found)} matched, so these words were too narrow to show that nothing else was said: "
                   "search again with shorter, plainer ones.")
@@ -6218,12 +6252,14 @@ MCP_TOOLS = {"search_lectures": _mcp_search, "find_videos": _mcp_find_videos,
              "read_transcript": _mcp_read, "check_quotes": _mcp_quotes, "list_channels": _mcp_channels}
 
 
-def mcp_tool(ctx, name, args, channels=None, channel_names=None):
+def mcp_tool(ctx, name, args, channels=None, channel_names=None, prefer=None):
     """Run one connector tool. `channels` is what the account may see (None = everything, for admins;
-    never an empty list - the website stops before calling with nothing left)."""
+    never an empty list - the website stops before calling with nothing left). `prefer`: the scholars it starred."""
     fn = MCP_TOOLS.get(name)
     if fn is None:
         return f"There is no tool called {name}.", True
+    if fn is _mcp_search:
+        return fn(ctx, args if isinstance(args, dict) else {}, channels, channel_names or {}, prefer)
     return fn(ctx, args if isinstance(args, dict) else {}, channels, channel_names or {})
 
 
@@ -6267,7 +6303,7 @@ HEAD_OTHERS = 36         # further passages handed over as they are, the quick m
 HEAD_CLIPS = 4           # shown on the page
 HEAD_EACH = 40           # with readers for each scholar: his passages that mention most of the question
 HEAD_EACH_MORE = 15      # and his best from the ordinary searches
-HEAD_OWN = 20            # results of each first search run on PANEL_ALWAYS's talks alone
+HEAD_OWN = 20            # results of each first search run on a starred scholar's talks alone
 HEAD_OWN_MORE = 100      # and how many of his passages are read beyond HEAD_EACH
 HEAD_READERS = 40        # scholars read this way at most, all at once
 HEAD_READER_MAX = 30     # passages for one reader; a scholar with more gets two, side by side
@@ -6368,7 +6404,8 @@ def _head_find(ctx, q, desk, timing, each=False):
     t = time.monotonic()
     with ThreadPoolExecutor(max_workers=HEAD_SEARCHES + 1) as ex:
         meets = ex.submit(desk.meet, words) if each else None
-        own = [ex.submit(desk.run, "search_lectures", {**s, "scholars": [PANEL_ALWAYS]}, HEAD_OWN) for s in searches] if each and PANEL_ALWAYS in desk.people else []
+        own = [[ex.submit(desk.run, "search_lectures", {**s, "scholars": [i]}, HEAD_OWN) for s in searches[:max(2, HEAD_SEARCHES // len(desk.prefer))]]
+               for i in desk.prefer] if each else []  # the more are starred, the fewer searches each gets: they share one wait
         lists = [found for _, found in ex.map(lambda s: desk.run("search_lectures", s, HEAD_RESULTS), searches)]
     pool, seen = [], set()
     for i in range(max(map(len, lists))):  # best of each search first
@@ -6405,34 +6442,38 @@ def _head_find(ctx, q, desk, timing, each=False):
     if len(things) > 1:
         hits = {c["chunk_id"]: parts_in(c)[0] for c in pool}
         pool = sorted(pool, key=lambda c: hits[c["chunk_id"]], reverse=True)[:None if each else HEAD_POOL]
-    theirs, always = {}, None  # always: the key in `theirs` of the scholar who is always given a place
+    theirs, first = {}, []  # first: the keys in `theirs` of the starred scholars, who are always given a place
     if each:
         for c in pool:
             theirs.setdefault(_head_who(ctx, c), ([], []))[1].append(c)
         for c in meets.result():
             if c["chunk_id"] not in seen:
                 theirs.setdefault(_head_who(ctx, c), ([], []))[0].append(c)
-        # The scholar who is always given a place also has the searches run on his talks alone: among everyone's,
-        # his direct answers can stay below the cut, while passages that share a stray word with the question don't.
-        mine, had = [], set()
-        for i in range(HEAD_OWN):
-            for f in own:
-                c = f.result()[1][i] if i < len(f.result()[1]) else None
-                if c and c["chunk_id"] not in had:
-                    had.add(c["chunk_id"])
-                    mine.append(c)
-        if mine:
+        # A starred scholar also has the searches run on his talks alone: among everyone's, his direct
+        # answers can stay below the cut, while passages that share a stray word with the question don't.
+        for searched in own:
+            mine, had, results = [], set(), [f.result()[1] for f in searched]
+            for i in range(HEAD_OWN):
+                for c in (x[i] for x in results if i < len(x)):
+                    if c["chunk_id"] not in had:
+                        had.add(c["chunk_id"])
+                        mine.append(c)
+            if not mine:
+                continue
             whose = [_head_who(ctx, c) for c in mine]
-            always = max(whose, key=whose.count)  # a video he shares may carry both names
-            mine = [c for c, k in zip(mine, whose) if k == always]
-            met, ranked = theirs.get(always, ([], []))
+            key = max(whose, key=whose.count)  # a video he shares may carry both names
+            if key in first:
+                continue
+            first.append(key)
+            mine = [c for c, k in zip(mine, whose) if k == key]
+            met, ranked = theirs.get(key, ([], []))
             had = {c["chunk_id"] for c in mine}
-            theirs[always] = ([c for c in met if c["chunk_id"] not in had], mine + [c for c in ranked if c["chunk_id"] not in had])
+            theirs[key] = ([c for c in met if c["chunk_id"] not in had], mine + [c for c in ranked if c["chunk_id"] not in had])
         score = {c["chunk_id"]: parts_in(c) for pair in theirs.values() for cs in pair for c in cs}
         for k, (met, ranked) in theirs.items():
             best = sorted((c for c in met + ranked if score[c["chunk_id"]][0] > 1), key=lambda c: score[c["chunk_id"]], reverse=True)[:HEAD_EACH]
-            theirs[k] = best + [c for c in ranked if c not in best][:HEAD_OWN_MORE if k == always else HEAD_EACH_MORE]
-        keep = sorted((k for k in theirs if theirs[k]), key=lambda k: (k == always, score[theirs[k][0]["chunk_id"]]), reverse=True)[:HEAD_READERS]
+            theirs[k] = best + [c for c in ranked if c not in best][:HEAD_OWN_MORE if k in first else HEAD_EACH_MORE]
+        keep = sorted((k for k in theirs if theirs[k]), key=lambda k: (k in first, score[theirs[k][0]["chunk_id"]]), reverse=True)[:HEAD_READERS]
         pool = sorted((c for k in keep for c in theirs[k]), key=lambda c: score[c["chunk_id"]], reverse=True)
         place = {c["chunk_id"]: n for n, c in enumerate(pool, 1)}
         theirs = {k: [place[c["chunk_id"]] for c in theirs[k]] for k in keep}
@@ -6475,7 +6516,7 @@ def _head_find(ctx, q, desk, timing, each=False):
         picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
     timing.append((f"{batches} readers, {batches - len(chosen)} lost" if readers else
                    "pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
-    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who), "theirs": theirs, "always": always}, usd
+    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who), "theirs": theirs, "first": [k for k in first if k in theirs]}, usd
 
 
 def _head_clips(ctx, found):
@@ -6514,7 +6555,6 @@ def _head_text(desk, found):
 # only his own scholar's words, so it can't put one man's view under another's name, and every quote is
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
 PANEL_SCHOLARS = 16      # writers at most
-PANEL_ALWAYS = "aziz-farhan"  # speakers.json id: the scholar this archive is built around is never left out for lack of room
 PANEL_READS = 3          # stretches of transcript each gets
 PANEL_MORE = 12          # further passages of his that mention most of the question, as they are
 PANEL_MAIN = 4           # scholars shown before the page's fold
@@ -6668,9 +6708,8 @@ def _panel_answer(ctx, q, desk, found, timing):
         groups.setdefault(_head_who(ctx, found["pool"][n - 1]), []).append(n)
     if len(groups) < PANEL_MIN:
         return "", 0.0
-    always = found["always"]
-    if always:  # his writer sees his best passages even where his readers chose none
-        groups = {always: groups.get(always) or found["theirs"][always][:PANEL_READS], **{k: v for k, v in groups.items() if k != always}}
+    first = found["first"]  # the starred: each has a writer, who sees his best passages even where his readers chose none
+    groups = {**{k: groups.get(k) or found["theirs"][k][:PANEL_READS] for k in first}, **{k: v for k, v in groups.items() if k not in first}}
     jobs, given = [], list(groups.values())[:PANEL_SCHOLARS]
     cut = [k if isinstance(k, str) else k[0] for k in list(groups)[PANEL_SCHOLARS:]]
 
@@ -6695,17 +6734,24 @@ def _panel_answer(ctx, q, desk, found, timing):
                      ", ".join(dict.fromkeys(flagged)) or "these lines", bool(ctx["by_video"].get((cs[0]["_slug"], cs[0]["video_id"])))))
     language = _agent_reminder(ctx, q)
 
-    def write(job, again=True):
+    why = {}  # scholar: why his writer gave nothing, for the timing note
+
+    def write(job, effort="medium"):
         name, windows, texts, flagged, known = job
+        again = effort == "medium"
         try:
             text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
                 q=q, name=name, flagged=flagged, language=language,
                 # the bare date reads as the day he said it, whatever the prompt says
-                lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows))), "medium")
+                lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows))), effort)
         except Exception as e:
             if is_credit_error(e):
                 raise
             print(f"agent panel: no part for {name}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            why[name] = type(e).__name__
+            if again and "Timeout" not in type(e).__name__:  # sixteen at once can be turned away for a moment; one that timed out has waited long enough
+                time.sleep(2)
+                return write(job, "low")
             return None, 0.0
         part = {"fit": None, "points": []}
         for field, n, rest in _panel_fields(text):
@@ -6727,8 +6773,9 @@ def _panel_answer(ctx, q, desk, found, timing):
         if part["fit"] and part.get("position") and part.get("quote"):
             return {**part, "position": _panel_position(part), "whole": part["position"], "name": name if known else part.get("name") or name}, cost
         print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
-        if again:  # he may have ruled on it, so an unusable part gets a second try
-            part, more = write(job, again=False)
+        why[name] = "cut short" if not text else "nothing usable"
+        if again:  # he may have ruled on it, so an unusable part gets a second try, with less thinking to run out of room on
+            part, more = write(job, "low")
             return part, cost + more
         return None, cost
 
@@ -6741,7 +6788,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         parts += [p for p, _ in written if p and p["fit"] == 1]
     found["off"] = {n for ns, (p, _) in zip(given, written) if p and p["fit"] == 0 for n in ns}
     timing.append((f"panel of {len(jobs)}, {lost} lost (" + ", ".join(
-        f"{job[0]} {p['fit'] if p else '-'}" for job, (p, _) in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
+        f"{job[0]} {p['fit'] if p else why.get(job[0], '-')}" for job, (p, _) in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
     if sum(p["fit"] > 1 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
         return "", usd
     t = time.monotonic()
@@ -6765,8 +6812,8 @@ def _panel_answer(ctx, q, desk, found, timing):
         return "", usd
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
     main = main or list(range(1, len(parts) + 1))
-    if always and given[0] is groups[always] and written[0][0] in parts and written[0][0]["fit"] > 1:  # he rules on it: his part opens the page
-        main = [parts.index(written[0][0]) + 1] + [i for i in main if parts[i - 1] is not written[0][0]]
+    lead = [i for p, _ in written[:len(first)] if p and p["fit"] and p["fit"] > 1 for i, x in enumerate(parts, 1) if x is p]
+    main = lead + [i for i in main if i not in lead]  # a starred scholar who rules on it opens the page
     main = main[:PANEL_MAIN]
     if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
         main += [i for i in range(1, len(parts) + 1) if i not in main]
@@ -6783,7 +6830,13 @@ def _panel_answer(ctx, q, desk, found, timing):
         return "\n".join(out)
 
     rest = [i for i in range(1, len(parts) + 1) if i not in main]
-    blocks = [verdict, *(section(parts[i - 1], True) for i in main),
+    missing = []  # a starred scholar whose writer failed is never left out without a word
+    for (p, _), ns, job in list(zip(written, given, jobs))[:len(first)]:
+        at = re.search(r"\[\d+\]", job[3])
+        if p is None and at and found["picks"].keys() & set(ns):
+            missing.append(f"تكلم {job[0]} في هذا أيضًا، ولم يتيسر تلخيص كلامه هذه المرة؛ فاستمع إليه هنا {at[0]}." if _agent_language(ctx, q) == "Arabic" else
+                           f"{job[0]} speaks about this too, but his words couldn't be summed up this time: listen to him here {at[0]}.")
+    blocks = [verdict, *missing, *(section(parts[i - 1], True) for i in main),
               *(["---", *(section(parts[i - 1], False) for i in rest)] if rest else [])]
     return "\n\n".join(blocks), usd
 
@@ -6923,7 +6976,7 @@ class _ArchiveDesk:
     (`shown[n - 1]` is passage n). `channels` and `speakers` are the limits the question came with: every
     tool stays inside them, whatever the model asks for."""
 
-    def __init__(self, ctx, q, channels, speakers, names):
+    def __init__(self, ctx, q, channels, speakers, names, prefer=None):
         self.ctx, self.q, self.channels, self.names = ctx, q, channels or None, names
         self.shown, self.number = [], {}  # number: chunk id -> n
         self.speakers = None
@@ -6938,6 +6991,7 @@ class _ArchiveDesk:
             o = (names or {}).get(s["main"] or "") or {}
             both = [o.get("en") or s["en"], o.get("ar") or s["ar"]]
             self.people[s["id"]] = " / ".join(dict.fromkeys(both[::-1] if ar else both))
+        self.prefer = [i for i in favourites(ctx, prefer, self.speakers) if i in self.people]  # whom the reader starred
 
     def _who(self, args):
         """The people one call covers: those it names, within the question's own limit. None = everyone."""
@@ -6964,7 +7018,7 @@ class _ArchiveDesk:
                 raise ValueError("Give a query and arabic_terms.")
             found, _ = retrieve(self.ctx, q, channels=self.channels, cand_max=results, per_vid=MCP_PER_VIDEO,
                                 angles=_mcp_strs(args.get("other_phrasings"), 3, 300), given_terms=terms,
-                                speakers=self._who(args))
+                                speakers=self._who(args), prefer=[] if args.get("scholars") else self.prefer)
             return "search", _apply_channel_names(self.ctx, self.q, found, self.names)
         if name == "read_transcript":
             return "read", self._read(args)
@@ -7077,16 +7131,16 @@ def _agent_turn(anth, model, system, messages):
         yield ("done", stream.get_final_message())
 
 
-def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, speakers=None):
+def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, speakers=None, prefer=None):
     """The 'agent' style of answer_question_stream: the same events. If the loop can't finish (an API
     error, a refusal, no answer written), the question goes to the ordinary 'moments' answer instead,
     as long as nothing has been sent yet."""
     rounds, budget = AGENT_BUDGET.get(mode or DEFAULT_MODE, AGENT_BUDGET[DEFAULT_MODE])
-    model, desk = ctx["settings"]["answer_model"], _ArchiveDesk(ctx, q, channels, speakers, channel_names)
+    model, desk = ctx["settings"]["answer_model"], _ArchiveDesk(ctx, q, channels, speakers, channel_names, prefer)
     if not desk.people:
         yield ("empty", None)
         return
-    system = AGENT_PROMPT.format(mark=AGENT_MARK, language=ctx["lang"],
+    system = AGENT_PROMPT.format(mark=AGENT_MARK, language=ctx["lang"] + _favourites_note(ctx, q, desk.prefer, channel_names),
                                  people="\n".join(f"{i} | {name}" for i, name in desk.people.items()))
     messages, reminder = [{"role": "user", "content": q}], _agent_reminder(ctx, q)
     usd, taken, answer, cited, failed = 0.0, 0, "", set(), None
@@ -7220,7 +7274,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     if failed:
         print(f"agent answer fell back to moments: {failed}", flush=True)
         for kind, payload in answer_question_stream(ctx, q, channels=channels, mode=mode, style="moments",
-                                                    channel_names=channel_names, speakers=speakers):
+                                                    channel_names=channel_names, speakers=speakers, prefer=prefer):
             if kind == "done":
                 payload = {**payload, "usd": payload["usd"] + usd, "fell_back": True}
             yield (kind, payload)
