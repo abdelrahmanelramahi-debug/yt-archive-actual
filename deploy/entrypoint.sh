@@ -9,8 +9,6 @@ set -e
 
 mkdir -p output
 STAMP="output/.data-stamp"
-MEANING_STAMP="output/.meaning-stamp"
-MEANING_URL="${MEANING_URL:-https://github.com/abdelrahmanelramahi-debug/yt-archive-actual/releases/download/meaning-v1/meaning-ar.tar.gz}"
 
 # A big archive is published in parts (GitHub caps one release file at 2 GiB): the archive URL itself,
 # then URL.part2, URL.part3 ... - consecutive pieces of one .tar.gz, joined back together on download.
@@ -64,7 +62,7 @@ if [ -n "$DATA_ARCHIVE_URL" ] && [ "$want" != "$have" ]; then
     # overflowed it. Top-level files such as the spend ledger are kept; every directory here came
     # from a previous archive. The stamp goes too, so a failed extract is retried on the next start.
     find output -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +
-    rm -f "$STAMP" "$MEANING_STAMP"
+    rm -f "$STAMP"
     tar -xzf /tmp/archive.tar.gz -C output
     rm -f /tmp/archive.tar.gz
     printf '%s' "$want" > "$STAMP"
@@ -77,23 +75,6 @@ elif [ -n "$DATA_ARCHIVE_URL" ]; then
   echo "[entrypoint] data archive unchanged - reusing existing data."
 else
   echo "[entrypoint] WARNING: no DATA_ARCHIVE_URL set - search will be empty until data is loaded."
-fi
-
-# The Arabic meaning index is a small archive of its own, unpacked into the same channel directories (which
-# the refresh above empties). It's only an extra: whatever goes wrong here, the server still starts.
-if [ -n "$GEMINI_API_KEY" ]; then
-  mwant="$(heads "$MEANING_URL")"
-  mhave="$(cat "$MEANING_STAMP" 2>/dev/null || true)"
-  if [ -n "$mwant" ] && [ "$mwant" != "$mhave" ]; then
-    if curl -fsSL --retry 3 "$MEANING_URL" -o /tmp/meaning.tar.gz && gzip -t /tmp/meaning.tar.gz \
-       && tar -xzf /tmp/meaning.tar.gz -C output; then
-      printf '%s' "$mwant" > "$MEANING_STAMP"
-      echo "[entrypoint] Arabic meaning index refreshed."
-    else
-      echo "[entrypoint] WARNING: the Arabic meaning index could not be refreshed."
-    fi
-    rm -f /tmp/meaning.tar.gz
-  fi
 fi
 
 exec uvicorn server:app --host 0.0.0.0 --port "${PORT:-8000}"
