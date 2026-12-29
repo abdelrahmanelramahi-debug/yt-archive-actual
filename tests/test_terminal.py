@@ -114,6 +114,147 @@ class Listing(Quiet):
         self.assertEqual(got[-1]["videoId"], "old0")
 
 
+class Meaning(Quiet):
+    """Search by meaning, with a Google that remembers every text it was asked (and paid) for."""
+
+    def setUp(self):
+        super().setUp()
+        self.paid, self.jobs, self.answers, self.stop_after = [], {}, [], None
+        self.settings = {**app.DEFAULT_SETTINGS, "channels": [{**app.new_channel("@a", "ar"), "slug": "a", "name": "A"},
+                                      {**app.new_channel("@b", "ar"), "slug": "b", "name": "B"},
+                                      {**app.new_channel("@en"), "slug": "en", "name": "EN"}]}
+        self.add("a", 30)
+        self.add("b", 20)
+        self.prompts = []
+
+        def answer(prompt=""):
+            self.prompts.append(prompt)
+            return self.answers.pop(0)
+        for where, name, new in ((app, "need_key", lambda n: "k"), (app, "MEANING_BIG", 40), (app, "MEANING_BULK_SIZE", 10),
+                                 (app, "MEANING_BULK", self.dir / "bulk"), (app, "MEANING_LOG", self.dir / "log"),
+                                 (app, "SPEND_PATH", self.dir / "spend.json"), (app, "_gemini_embed", self.embed),
+                                 (app, "_google_job", self.job), (app.time, "sleep", lambda s: None),
+                                 ("builtins", "input", answer)):
+            p = mock.patch(f"{where}.{name}", new) if where == "builtins" else mock.patch.object(where, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def add(self, slug, n, start=0):
+        con = app.kw_db({"slug": slug})
+        con.executemany("INSERT INTO info(chunk_id, video_id, title, text) VALUES(?,?,?,?)",
+                        [(f"{slug}v_{i}", f"{slug}v", "t", f"{slug}{i}") for i in range(start, start + n)])
+        con.commit()
+        con.close()
+
+    def embed(self, texts, usage=None):
+        self.paid += texts
+        usage.append(210 * len(texts))
+        return [[1.0] * app.AR_DIM for _ in texts]
+
+    def job(self, path, body=None):
+        if body:
+            if self.stop_after is not None and len(self.jobs) >= self.stop_after:
+                raise KeyboardInterrupt
+            texts = [x["request"]["content"]["parts"][0]["text"] for x in body["batch"]["inputConfig"]["requests"]["requests"]]
+            self.paid += texts
+            self.jobs[f"batches/{len(self.jobs)}"] = texts
+            return {"name": f"batches/{len(self.jobs) - 1}"}
+        if self.jobs[path] is None:
+            raise app.urllib.error.HTTPError(path, 404, "gone", {}, None)
+        return {"response": {"inlinedResponses": [{"response": {"embedding": {"values": [1.0] * app.AR_DIM}}} for _ in self.jobs[path]]}}
+
+    def left(self):
+        return {k: len(v) for k, (_, v) in app.meaning_state(self.settings).items()}
+
+    def test_every_arabic_channel_counts(self):
+        self.assertEqual(self.left(), {"a": 30, "b": 20})
+
+    def test_a_few_go_along_without_a_question(self):
+        how, usd, cap = app.meaning_ask(39)
+        self.assertEqual((how, self.prompts), ("now", []))
+        app.meaning_step(self.settings, cap)
+        self.assertGreaterEqual(cap, usd)
+
+    def test_many_are_asked_about(self):
+        self.answers = ["1", ""]
+        how, usd, cap = app.meaning_ask(100_000)
+        self.assertEqual((how, round(usd, 2), cap), ("bulk", 2.1, 2.21))
+        self.answers = ["2", "1"]
+        self.assertEqual(app.meaning_ask(100_000), ("now", 1.0, 1.0))
+        self.answers = ["3"]
+        self.assertEqual(app.meaning_ask(100_000), ("later", 0.0, None))
+        self.answers = ["1", "0"]
+        self.assertEqual(app.meaning_ask(100_000)[0], "later")
+
+    def test_full_price_stops_at_the_limit_and_carries_on(self):
+        app.meaning_step(self.settings, app.meaning_usd(12.5))
+        self.assertEqual(self.left(), {"a": 18, "b": 20})
+        app.meaning_step(self.settings, 1.0)
+        self.assertEqual((sum(self.left().values()), len(self.paid), len(set(self.paid))), (0, 50, 50))
+
+    def test_half_price_stopped_halfway(self):
+        self.stop_after = 2
+        with self.assertRaises(KeyboardInterrupt):
+            app.meaning_bulk_step(self.settings, 1.0)
+        self.assertEqual(self.left(), {"a": 10, "b": 20}, "what is at Google isn't offered again")
+        app.meaning_step(self.settings, 1.0)  # an Update in between, at the full price
+        self.stop_after = None
+        app.meaning_bulk_step(self.settings, None)  # collects the two jobs, sends nothing
+        self.assertEqual((sum(self.left().values()), len(self.paid), len(set(self.paid))), (0, 50, 50))
+        for slug, n in (("a", 30), ("b", 20)):
+            s = app.cpaths({"slug": slug})["search"]
+            self.assertEqual(len(app.read_list(s / "meaning_ids.json")), n)
+            import numpy as np
+            self.assertEqual(np.load(s / "meaning.npy").shape, (n, app.AR_DIM))
+
+    def test_half_price_stops_at_the_limit(self):
+        app.meaning_bulk_step(self.settings, app.meaning_usd(25) / 2)
+        self.assertEqual((len(self.paid), sum(self.left().values())), (20, 30))
+        self.assertAlmostEqual(app.spent_since("2000", "google"), app.meaning_usd(20) / 2, places=6)
+
+    def test_a_result_google_no_longer_has(self):
+        self.stop_after = 1
+        with self.assertRaises(KeyboardInterrupt):
+            app.meaning_bulk_step(self.settings, 1.0)
+        self.jobs["batches/0"] = None
+        jobs = app.read_obj(app.MEANING_BULK / "jobs.json")
+        jobs["batches/0"]["done"] = False  # stopped before it was fetched
+        app.write_json(app.MEANING_BULK / "jobs.json", jobs)
+        app.meaning_bulk_step(self.settings, None)
+        self.assertEqual((len(self.paid), sum(self.left().values())), (10, 50), "offered again, not sent unasked")
+
+    def run_update(self, unattended=False):
+        """A whole Update in which only the search by meaning has something to do."""
+        anthropic = mock.patch.object(app, "anthropic_client", lambda *a: None)
+        quiet = [mock.patch.object(app, n, lambda *a, **k: None) for n in ("apify_client", "list_channels", "match_quotes", "run_summary")]
+        ready = [mock.patch.object(app, "balance_line", lambda: ("", "", None)), mock.patch.object(app, "recover_batches", lambda *a: 0),
+                 mock.patch.object(app, "build_all", lambda *a: []), mock.patch.object(app, "kw_index_channel", lambda *a: 0),
+                 mock.patch.object(app, "index_channel", lambda *a: 0), mock.patch.object(app, "save_settings", lambda s: None),
+                 mock.patch.dict("sys.modules", {"webapp": mock.Mock()})]
+        for p in (anthropic, *quiet, *ready):
+            p.start()
+            self.addCleanup(p.stop)
+        app.update(self.settings, unattended=unattended)
+
+    def test_a_whole_update_at_half_price(self):
+        self.answers = ["1", "1", "y"]
+        self.run_update()
+        self.assertEqual((sum(self.left().values()), len(self.paid), len(self.jobs)), (0, 50, 5))
+
+    def test_a_refused_update_spends_nothing(self):
+        for self.answers in (["1", "1", "n"], ["2", "1", "n"], ["3"]):
+            self.run_update()
+        self.assertEqual(self.paid, [])
+
+    def test_overnight_keeps_to_its_google_limit(self):
+        with mock.patch.object(app, "BUDGET", {"apify": 0, "claude": 0, "google": 0.0, "start": app.datetime.now().isoformat()}):
+            self.run_update(True)
+            self.assertEqual(self.paid, [])
+            app.BUDGET["google"] = 1.0
+            self.run_update(True)
+        self.assertEqual((sum(self.left().values()), len(self.jobs)), (0, 5))
+
+
 class Latest(Quiet):
     """`here` is the laptop, `other` pushes to the same GitHub."""
 

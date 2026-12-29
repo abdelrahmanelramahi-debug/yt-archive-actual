@@ -20,6 +20,8 @@ START.bat gets the latest version from GitHub each time it opens, and keeps the 
 
 Update shows the estimated cost and asks before spending. Overnight mode asks only for spending limits at the start, keeps the PC awake, and stops at the limits. If anything stops halfway, run Update again: finished work is never redone or re-paid.
 
+With a `GEMINI_API_KEY` in .env, every Arabic channel is also searched by meaning, new and old alike. There is nothing to switch on: Update finds what is missing and includes the price. When a lot is missing it asks whether to do it at Google's half price (slower, it can take hours) or at full price, and where to stop. Overnight uses the half price for big jobs, within its Google limit.
+
 ## Output
 
 | Where | What |
