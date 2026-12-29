@@ -1,0 +1,86 @@
+name: CI
+
+# Catches what would take the site or the search server down. Every push to master goes live, so this runs
+# there too; a data publish (settings.json + deploy/data.version) only gets the first, seconds-long job.
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  config:
+    name: Settings and deploy files
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      web: ${{ steps.changed.outputs.web }}
+      server: ${{ steps.changed.outputs.server }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 2 # a pull request is checked out merged into master, so its first parent is master
+      - run: python3 -m unittest -v tests.test_config
+      - name: What changed
+        id: changed
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then base=HEAD^1
+          else base=$BEFORE; git fetch -q --depth=1 origin "$base" || true; fi
+          # if the old commit can't be found (a force push), check everything
+          files=$(git diff --name-only "$base" HEAD) || files=.github/workflows/ci.yml
+          echo "$files"
+          has() { if grep -qE "$1" <<<"$files"; then echo true; else echo false; fi; }
+          {
+            echo "web=$(has '^(web/|\.github/workflows/)')"
+            echo "server=$(has '^([^/]+\.py|requirements.*\.txt|speakers\.json|Dockerfile|\.dockerignore|deploy/entrypoint\.sh|tests/|\.github/workflows/)')"
+          } | tee -a "$GITHUB_OUTPUT"
+
+  web:
+    name: Website
+    needs: config
+    if: needs.config.outputs.web == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    env:
+      NEXT_TELEMETRY_DISABLED: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      # eslint-suppressions.json holds the errors that were there when this began; any new one fails
+      - run: npm run lint -- --pass-on-unpruned-suppressions
+      - run: npm run build # checks the types too
+
+  server:
+    name: Search server
+    needs: config
+    if: needs.config.outputs.server == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12" # as in the Dockerfile
+          cache: pip
+          cache-dependency-path: requirements*.txt
+      - run: pip install -r requirements-server.txt ruff==0.16.9
+      # syntax errors and undefined or unused names
+      - run: ruff check --select E9,F .
+      # boots the files the Dockerfile copies, with its entrypoint, and searches a tiny made-up channel
+      - run: python -m unittest -v tests.test_server
