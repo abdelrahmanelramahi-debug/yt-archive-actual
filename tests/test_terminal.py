@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -373,6 +374,25 @@ class Latest(Quiet):
         self.git(self.here, "remote", "set-url", "--push", "origin", str(self.dir / "gone"))
         self.assertEqual(self.publish(), 0)
         self.assertIn("Nothing was uploaded", self.said[-1])
+
+    def test_publish_to_a_private_repository(self):
+        asked = []
+
+        def github(private):
+            def api(method, url, token, **k):
+                asked.append((method, url))
+                if "/releases/tags/" in url:
+                    raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+                return {"private": private, "id": 7}
+            return api
+        with mock.patch.dict(os.environ, {"DATA_REPO": "me/data"}):
+            with mock.patch.object(app, "_gh_api", github(False)):
+                self.assertEqual(self.publish(), 0)  # open to anyone: nothing goes there
+            self.assertIn("Nothing was uploaded", self.said[-1])
+            with mock.patch.object(app, "_gh_api", github(True)):
+                self.assertEqual(self.publish(), 1)
+        self.assertEqual(asked[-1], ("POST", "https://api.github.com/repos/me/data/releases"))
+        self.assertFalse([u for _, u in asked if app.GH_REPO in u])
 
 
 if __name__ == "__main__":

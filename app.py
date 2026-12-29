@@ -201,7 +201,7 @@ def fmt_eta(sec):
 
 
 _SECRET_ENV = ("APIFY_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_TAG_API_KEY", "YOUTUBE_API_KEY", "GITHUB_TOKEN",
-               "BRAIN_KEY")
+               "DATA_ARCHIVE_TOKEN", "BRAIN_KEY")
 
 
 def _redact(text):
@@ -9047,7 +9047,30 @@ def first_run_checks(settings):
 GH_REPO = "abdelrahmanelramahi-debug/yt-archive-actual"
 GH_DATA_TAG = "data-v1"
 GH_ASSET = "archive-data.tar.gz"
-GH_RELEASE_URL = f"https://github.com/{GH_REPO}/releases/tag/{GH_DATA_TAG}"
+
+
+def data_repo():
+    """The GitHub repository whose release holds the archive. DATA_REPO in .env names a private one."""
+    return (os.environ.get("DATA_REPO") or GH_REPO).strip()
+
+
+def release_url():
+    return f"https://github.com/{data_repo()}/releases/tag/{GH_DATA_TAG}"
+
+
+def _data_release(token):
+    """The release the archive goes to, made if it isn't there. Raises when DATA_REPO isn't private: the
+    transcripts would be open to anyone."""
+    base = f"https://api.github.com/repos/{data_repo()}"
+    if data_repo() != GH_REPO and not _gh_api("GET", base, token).get("private"):
+        raise RuntimeError(f"{data_repo()} isn't private")
+    try:
+        return _gh_api("GET", f"{base}/releases/tags/{GH_DATA_TAG}", token)
+    except urllib.error.HTTPError as e:
+        if e.code != 404 or data_repo() == GH_REPO:
+            raise
+    return _gh_api("POST", f"{base}/releases", token, content_type="application/json",
+                   data=json.dumps({"tag_name": GH_DATA_TAG, "name": "La Tafti's search data"}).encode())
 
 
 def _gh_api(method, url, token, data=None, content_type=None, length=None):
@@ -9107,16 +9130,16 @@ def _upload_release_asset(path, token):
     size = os.path.getsize(path)
     nparts = max(1, -(-size // GH_PART_MAX))
     names = [GH_ASSET] + [f"{GH_ASSET}.part{i}" for i in range(2, nparts + 1)]
-    rel = _gh_api("GET", f"https://api.github.com/repos/{GH_REPO}/releases/tags/{GH_DATA_TAG}", token)
+    rel = _data_release(token)
     rel_id = rel["id"]
     for a in rel.get("assets", []):  # the old archive and any old parts (a stale part would corrupt the join)
         if a.get("name") == GH_ASSET or str(a.get("name", "")).startswith(GH_ASSET + ".part"):
-            _gh_api("DELETE", f"https://api.github.com/repos/{GH_REPO}/releases/assets/{a['id']}", token)
+            _gh_api("DELETE", f"https://api.github.com/repos/{data_repo()}/releases/assets/{a['id']}", token)
     for i, name in enumerate(names):
         up = _ProgressReader(path, i * GH_PART_MAX, GH_PART_MAX,
                              label=f"uploading part {i + 1}/{nparts}" if nparts > 1 else "uploading")
         try:
-            url = f"https://uploads.github.com/repos/{GH_REPO}/releases/{rel_id}/assets?name={name}"
+            url = f"https://uploads.github.com/repos/{data_repo()}/releases/{rel_id}/assets?name={name}"
             _gh_api("POST", url, token, data=up, content_type="application/gzip", length=up.total)
         finally:
             up.close()
@@ -9231,6 +9254,8 @@ def _ready_to_publish(settings):
     try:
         changed = _sync_for_push(settings)
         _git("push", "--dry-run")
+        if data_repo() != GH_REPO:
+            _data_release(os.environ["GITHUB_TOKEN"])  # is it there, private, and open to this token?
     except Exception as e:
         err(f"Not publishing: the last step, telling the website, wouldn't work ({_why_git(e)}).")
         say("  Nothing was uploaded, so the website is as it was. Send Claude a screenshot of this.")
@@ -9423,7 +9448,7 @@ def publish_data(settings):
         say("")
         say("To put this live (add GITHUB_TOKEN to .env and I do this for you next time):")
         say("  1. Open the release, delete the old archive-data.tar.gz, upload this one (same name):")
-        say(f"     {GH_RELEASE_URL}")
+        say(f"     {release_url()}")
         say("  2. If you ADDED a channel, push settings.json too (GitHub Desktop: commit + push).")
         say("  3. On Railway, open the brain service and click Redeploy.")
         return
@@ -9437,7 +9462,7 @@ def publish_data(settings):
     except Exception as e:
         err(f"Upload failed: {str(e)[:200]}")
         warn(f"The archive is built at {out} - you can still upload it by hand:")
-        warn(f"  {GH_RELEASE_URL}")
+        warn(f"  {release_url()}")
         return
     settings["live_data_gb"] = -(-data_bytes // 1_000_000) / 1000  # this size is live now (rounded up)
     save_settings(settings)  # the push below commits it with settings.json
