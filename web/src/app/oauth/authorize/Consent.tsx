@@ -109,6 +109,11 @@ export default function Consent() {
         <p dir="auto" className="mt-3 border-t border-line pt-3 text-[12px] leading-relaxed text-faint">{t("connect.cannot")}</p>
       </div>
 
+      <div className="mt-4 rounded-xl border border-gold/40 bg-gold/10 p-4 text-[13px] leading-relaxed text-ink">
+        <p dir="auto" className="font-medium">{t("ai.title")}</p>
+        <p dir="auto" className="mt-1.5">{t("connect.warn", { client })}</p>
+      </div>
+
       <p className="mt-4 text-[12px] text-faint">
         <span dir="auto">{t("connect.as")} </span>
         <span dir="ltr" className="text-ink">{user.email}</span>
