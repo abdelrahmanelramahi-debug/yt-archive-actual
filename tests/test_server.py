@@ -16,6 +16,8 @@ import unittest
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError
 
 from tests.test_config import ROOT, dockerfile_sources
 
@@ -121,11 +123,41 @@ class Server(unittest.TestCase):
         log.seek(0)
         self.fail("the server didn't start:\n" + log.read()[-4000:])
 
-    def get(self, path, body=None):
-        req = urllib.request.Request(self.url + path, headers={"X-Brain-Key": "test-key", "Content-Type": "application/json"},
+    def get(self, path, body=None, **headers):
+        req = urllib.request.Request(self.url + path, headers={"X-Brain-Key": "test-key", "Content-Type": "application/json",
+                                                                   **{k.replace("_", "-"): v for k, v in headers.items()}},
                                      data=json.dumps(body).encode() if body is not None else None)
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.load(r)
+
+    def test_hourly_limit_is_not_for_admins(self):
+        subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(CHUNKS)], cwd=self.dir, env=self.env, check=True, capture_output=True)
+        # nothing answers at that address, so no question here reaches Claude
+        self.boot(ANTHROPIC_API_KEY="not-a-real-key", ANTHROPIC_BASE_URL="http://127.0.0.1:1", MAX_PER_IP_HOUR="1", MAX_PER_DAY="5")
+
+        def ask(**headers):  # through the connector: the reply is refused, or it is an answer job
+            return "short time" in self.get("/mcp/research", {"question": "praying in shoes", "wait": 1}, X_User_Id="a", **headers).get("error", "")
+
+        def stream(**headers):
+            req = urllib.request.Request(self.url + "/ask/stream", json.dumps({"question": "praying in shoes"}).encode(),
+                                         {"X-Brain-Key": "test-key", "Content-Type": "application/json", "X-Client-IP": "1.2.3.4", **headers})
+            try:
+                with urllib.request.urlopen(req, timeout=20) as r:
+                    return r.status
+            except HTTPError as e:
+                return e.code
+
+        self.assertEqual([ask(X_Admin="1"), ask(), ask(), ask(X_Admin="1")], [False, False, True, False])
+        self.assertEqual([stream(), stream(), stream(**{"X-Admin": "1"})], [200, 429, 200])
+        self.assertEqual(stream(**{"X-Admin": "1"}), 429)  # the day's total for everyone still holds
+
+    def test_admin_header_needs_the_key(self):
+        import server
+        with mock.patch.object(server, "BRAIN_KEY", None):
+            self.assertFalse(server._is_admin("1"))
+        with mock.patch.object(server, "BRAIN_KEY", "k"):
+            self.assertTrue(server._is_admin("1"))
+            self.assertFalse(server._is_admin(None))
 
     def test_boots_without_data(self):
         health = self.boot()
