@@ -1149,9 +1149,9 @@ def pending_transcripts(ch):
     videos = [v for v in videos if v.get("type", "video") in kinds and length_ok(ch, v) and title_ok(ch, v)]
     if ch.get("max_videos"):
         videos = videos[: int(ch["max_videos"])]
-    failed = load_failed(ch)
+    failed, gone = load_failed(ch), read_obj(GONE_PATH).get("videos") or {}
     return [v for v in videos
-            if not (p["raw"] / f"{v['videoId']}.json").exists()
+            if v["videoId"] not in gone and not (p["raw"] / f"{v['videoId']}.json").exists()
             and (failed.get(v["videoId"], {}).get("attempts", 0) < MAX_FAIL_ATTEMPTS
                  or captions_may_come(v, failed[v["videoId"]]))]
 
@@ -1527,6 +1527,129 @@ def download_many(client, jobs, on_saved=None, status_fn=None, feed=None):
 
 
 # ---------------------------------------------------------------- videos & chunks
+
+# ---------------------------------------------------------------- videos taken off YouTube
+
+# The originals are never deleted: they move to <channel>/gone, and back if the video returns.
+
+GONE_PATH = OUTPUT / "gone.json"  # {"checked": day, "videos": {id: {"slug", "since"}}} of those set aside
+GONE_EVERY_DAYS = 7
+GONE_CODES = {404: "deleted", 403: "private"}  # YouTube's answers; 401 only means that it can't be embedded
+
+
+def _web_code(host, method, path):
+    """The answer's status code, or 0 when there is none. Each thread keeps its connection open, which makes
+    asking about thousands of videos several times faster."""
+    lines = _WEB.__dict__  # this thread's own connections, by host
+    for _ in range(3):
+        try:
+            if host not in lines:
+                lines[host] = http.client.HTTPSConnection(host, timeout=20)
+            lines[host].request(method, path)
+            r = lines[host].getresponse()
+            r.read()
+            return r.status
+        except (OSError, http.client.HTTPException):
+            old = lines.pop(host, None)
+            if old:
+                old.close()
+    return 0
+
+
+_WEB = local()
+
+
+def find_gone(ids, progress=None):
+    """{video id: "deleted" | "private"} for those no longer on YouTube. First each video's thumbnail is asked for:
+    that takes no key and is quick (a minute or two for 42,000). Where it's missing, YouTube's own page must say so
+    too. Raises when many couldn't be asked, so that a bad connection never looks like a deletion or like all is well."""
+    def picture(vid):
+        code = _web_code("i.ytimg.com", "HEAD", f"/vi/{vid}/default.jpg")
+        if progress:
+            progress()
+        return code
+
+    def page(vid):
+        return _web_code("www.youtube.com", "GET", "/oembed?format=json&url=https://www.youtube.com/watch?v=" + vid)
+
+    ids = sorted(ids)
+    with ThreadPoolExecutor(max_workers=24) as ex:
+        codes = dict(zip(ids, ex.map(picture, ids)))
+        unsure = sum(c not in (200, 404) for c in codes.values())
+        if unsure > len(ids) // 100:
+            raise RuntimeError(f"no answer for {unsure:,} of {len(ids):,}")
+        missing = [i for i in ids if codes[i] == 404]
+        said = dict(zip(missing, ex.map(page, missing)))
+    return {i: GONE_CODES[c] for i, c in said.items() if c in GONE_CODES}
+
+
+def _move_gone(ch, vid, back=False):
+    """Set a video's transcript and tags aside, or put them back."""
+    p = cpaths(ch)
+    for kind in ("raw", "tags"):
+        here, there = p[kind] / f"{vid}.json", p["base"] / "gone" / kind / f"{vid}.json"
+        src, dst = (there, here) if back else (here, there)
+        if src.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            replace_file(src, dst)
+
+
+def gone_step(channels):
+    """Update step, once a week: look for videos taken off YouTube and offer to take them out of the
+    archive. The rest of the Update then drops them from the search, and the next Publish from the website."""
+    rec, today = read_obj(GONE_PATH), datetime.now()
+    since = lambda day: (today - datetime.fromisoformat(day)).days  # noqa: E731
+    if os.getenv("AUTO_YES") == "1" or rec.get("checked") and since(rec["checked"]) < GONE_EVERY_DAYS:
+        return
+    out, by_slug = rec.setdefault("videos", {}), {ch["slug"]: ch for ch in channels}
+    have = {ch["slug"]: raw_ids(ch) for ch in channels}
+    ids, n = set(out).union(*have.values()), [0]
+
+    def tick():
+        n[0] += 1
+        if n[0] % 500 == 0:
+            status(f"    checking for videos taken off YouTube {bar(n[0], len(ids), 18)}  {n[0]:,}/{len(ids):,}")
+
+    try:
+        gone = find_gone(ids, tick)
+    except Exception as e:
+        warn(f"  (couldn't check for videos taken off YouTube: {_redact(str(e))[:100]})")
+        return
+    finally:
+        status_done()
+    for vid, r in list(out.items()):
+        ch = by_slug.get(r["slug"])
+        if not ch:
+            continue
+        if vid not in gone:  # it's on YouTube again
+            _move_gone(ch, vid, back=True)
+            del out[vid]
+    day = today.strftime("%Y-%m-%d")
+    write_json(GONE_PATH, {**rec, "checked": day})
+    found = {slug: sorted(ids & gone.keys()) for slug, ids in have.items() if ids & gone.keys()}
+    if not found:
+        return
+    lines = []
+    for slug, ids in found.items():
+        lines += [full_name(by_slug[slug])]
+        for vid in ids:
+            v = read_obj(cpaths(by_slug[slug])["raw"] / f"{vid}.json")
+            lines.append(f"  {v.get('date') or ''}  {gone[vid]}  {link(vid)}  {v.get('title') or ''}")
+    (OUTPUT / "gone_videos.txt").write_text("\n".join(lines), encoding="utf-8")
+    why = Counter(gone[vid] for ids in found.values() for vid in ids)
+    say(f"\n{plural(sum(why.values()), 'video')} no longer on YouTube ({why['deleted']} deleted, {why['private']} made private): "
+        + ", ".join(f"{channel_label(by_slug[s])} {len(i):,}" for s, i in found.items())
+        + ". List: output\\gone_videos.txt")
+    if yes("Take them out of the archive? (the original transcripts are kept)"):
+        for slug, ids in found.items():
+            for vid in ids:
+                out[vid] = {"slug": slug, "since": day}
+        write_json(GONE_PATH, {**rec, "checked": day})  # first, so a stop halfway can't download them again
+        for slug, ids in found.items():
+            for vid in ids:
+                _move_gone(by_slug[slug], vid)
+        ok("Taken out. The website drops them at the next Publish.")
+
 
 def raw_ids(ch):
     """Video ids with a downloaded transcript, from file names alone (no file is opened)."""
@@ -3295,6 +3418,7 @@ def kw_index_channel(ch, status_fn=None):
             if c["chunk_id"] not in have:
                 new.append(c)
     stale = [rid for cid, rid in have.items() if cid not in current]
+    con.execute("PRAGMA secure_delete = ON")  # or the words stay readable in the file that is published
     for rid in stale:
         con.execute("DELETE FROM fts WHERE rowid = ?", (rid,))
         con.execute("DELETE FROM info WHERE rowid = ?", (rid,))
@@ -4114,6 +4238,9 @@ def _update(settings, unattended, only=None):
         n = recover_batches(client, ch)
         if n:
             ok(f"  {channel_label(ch)}: collected {plural(n, 'transcript')} that finished on Apify while this PC was off or offline")
+
+    if not unattended and not only:
+        gone_step(all_ch)
 
     # 2. one cost summary, one confirmation
     head("Plan")
