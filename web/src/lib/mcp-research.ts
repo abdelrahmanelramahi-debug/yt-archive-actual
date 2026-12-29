@@ -4,9 +4,8 @@
 import { moment } from "./said-at";
 import { saveHistory, listHistory, getHistory, refundUse } from "./firebase-admin";
 import { unfolded } from "./scholar-fold";
+import { askBrain, isUpdating } from "./brain";
 
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
-const BRAIN_KEY = process.env.BRAIN_KEY || "";
 const TEXT_MAX = 60000; // characters one tool reply holds, at most
 
 type Line = { ts?: string | null; text?: string };
@@ -45,10 +44,18 @@ type Reply = {
   first?: boolean;
 };
 
-export const UPDATING = "La Tafti is being updated right now, so the archive can't answer for a few minutes - try again shortly.";
-
 export type ToolResult = { content: { type: "text"; text: string }[]; isError: boolean };
 export const toolText = (text: string, isError = false): ToolResult => ({ content: [{ type: "text", text }], isError });
+
+// What a call gets while the archive restarts for an update. Not marked as an error: Claude and ChatGPT
+// tend to keep an error to themselves or call it a fault, and the user should hear what is going on.
+export const updating = (more = "") =>
+  toolText(
+    "La Tafti is being updated right now, so its archive can't be searched or read for a few minutes. Nothing is wrong with the question or the connection." +
+      (more && ` ${more}`) +
+      ' Tell the user this now, in their language: "La Tafti is being updated and will be back in a few minutes. Please ask again then." ' +
+      "Don't answer from your own knowledge instead, don't say nothing was found, and don't keep calling the tools until the user asks again."
+  );
 
 const clip = (s: string) => (s.length > TEXT_MAX ? s.slice(0, TEXT_MAX) + "\n\n(cut short here)" : s);
 
@@ -117,7 +124,7 @@ const STAGES: Record<string, string> = {
 function wordReply(d: Reply, left?: number, admin = false): ToolResult {
   switch (d.state) {
     case "gone":
-      return toolText("That research answer is no longer available (they are kept for 30 minutes). Ask again with research.", true);
+      return toolText("That research answer is no longer available (they are kept for 30 minutes, and an update to La Tafti clears them). Ask again with research.", true);
     case "error":
       return toolText(`The research answer failed: ${d.error || "unknown error"}.`, true);
     case "empty":
@@ -160,17 +167,16 @@ export async function research(
 ): Promise<ToolResult> {
   let d: Reply;
   try {
-    const r = await fetch(`${BRAIN_URL}/mcp/research`, {
+    d = await askBrain<Reply>("/mcp/research", 110_000, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}), "X-User-Id": uid },
+      headers: { "Content-Type": "application/json", "X-User-Id": uid },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(110_000),
     });
-    if (!r.ok) throw new Error(`brain ${r.status}`);
-    d = (await r.json()) as Reply;
-  } catch {
+  } catch (e) {
     if (left !== undefined) await refundUse(uid, "answer");
-    return toolText(UPDATING + (left !== undefined ? " That didn't use a daily answer." : ""), true);
+    const kept = left !== undefined ? "This didn't use a daily answer." : "";
+    if (await isUpdating(e)) return updating(kept || "The update stops an answer that was still being written, so it has to be asked for again with research.");
+    return toolText(`La Tafti couldn't do that just now - try again in a moment. ${kept}`.trim(), true);
   }
   if (d.state === "error" && !d.job_id && left !== undefined) await refundUse(uid, "answer"); // nothing started
   if (d.state === "done" && d.first && d.answer) {
