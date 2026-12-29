@@ -6505,7 +6505,7 @@ PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
 
 Below is what one speaker said, from automatic captions, as numbered lines of about a minute each. A quick first look pointed to {flagged}: start there, and read on to where the answer is finished. Report his answer to that question, from these lines alone. You are not a mufti: add nothing of your own.
 
-- The captions can be garbled. ">>" marks a change of speaker. In Q&A the caller speaks first, and the answer can come minutes later.
+- The captions can be garbled. Where a word makes no sense there, or turns a sentence against the ones around it, it was most likely misheard: report nothing that hangs on it, and never explain what it might mean. ">>" marks a change of speaker. In Q&A the caller speaks first, and the answer can come minutes later.
 - A caller's question tells you what he is ruling on, even when his reply doesn't repeat it: a reply to a caller who asked this very question is a ruling on this very question.
 - A caller's words, a view he only reports, or a view he goes on to reject are not his ruling. Read on to where he settles it.
 - Speakers often finish a thought a line or two later. Before you write that he forbids, limits or excepts something, read the lines after it, and tie the limit to exactly what he was speaking of there.
@@ -6515,14 +6515,14 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
-FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
+FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
-Give no POINT or up to three, only what helps the one asking. If his answer to the same question changed over time, say so in POSITION with the dates, latest first.
+Give no POINT or up to three, only what helps the one asking and is clear in his own words. If his answer to the same question changed over time, say so in POSITION with the dates, latest first.
 {language}
 
 {lines}"""
