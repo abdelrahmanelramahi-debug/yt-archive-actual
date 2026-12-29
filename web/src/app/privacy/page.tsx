@@ -54,15 +54,15 @@ export default function PrivacyPage() {
         your browser loads from YouTube&rsquo;s image server.
       </p>
 
-      <h2>Using La Tafti in Claude</h2>
+      <h2>Using La Tafti in Claude or ChatGPT</h2>
       <p>
-        If you connect La Tafti to Claude as a connector, Claude sends us the searches and Research questions it
-        makes for you (never your Claude conversation), and we send back passages and answers from the archive.
-        Research answers it asks for count toward your daily answers and are saved to your history, and Claude
-        can read your saved questions and answers. We keep a daily count of its searches on your account. Claude
-        only gets access after you sign in and press Allow, and &ldquo;Disconnect Claude&rdquo; in the sidebar
-        ends that access everywhere.
-        What Claude does with the results is covered by Anthropic&rsquo;s own terms and privacy policy.
+        If you connect La Tafti to Claude or ChatGPT, the assistant sends us the searches, quotes to check and
+        Research questions it makes for you (never your whole conversation), and we send back passages and answers
+        from the archive. Research answers it asks for count toward your daily answers and are saved to your
+        history, and it can read your saved questions and answers. We keep a daily count of its searches on your
+        account. It only gets access after you sign in and allow it, and &ldquo;Disconnect Claude and ChatGPT&rdquo; in
+        the sidebar ends that access everywhere. What the assistant does with the results is covered by the terms
+        and privacy policy of its own maker, Anthropic or OpenAI.
       </p>
 
       <h2>Where your data lives</h2>
