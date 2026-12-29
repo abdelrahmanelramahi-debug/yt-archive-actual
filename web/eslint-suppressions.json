@@ -1,0 +1,17 @@
+{
+  "src/app/Home.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 9
+    }
+  },
+  "src/app/UpdatePopup.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "src/lib/i18n.tsx": {
+    "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  }
+}
