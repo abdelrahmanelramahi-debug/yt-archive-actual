@@ -1,5 +1,5 @@
 import { after, NextRequest, NextResponse } from "next/server";
-import { verifyIdToken, consumeDaily, consumeChat, refundUse } from "../../../../lib/firebase-admin";
+import { favouritesOrNone, verifyIdToken, consumeDaily, consumeChat, refundUse } from "../../../../lib/firebase-admin";
 import { keep, watch } from "../../../../lib/keep-answer";
 import { withoutCost } from "../../../../lib/no-cost";
 import { allowedChannels, channelNameOverrides } from "../../../../lib/channels";
@@ -106,7 +106,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: "Could not check channel access — try again." }, { status: 503 });
   }
 
-  const names = await channelNameOverrides();
+  const [names, prefer] = await Promise.all([channelNameOverrides(), favouritesOrNone(uid, auth.admin)]);
   const clientIp = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim();
   try {
     const r = await fetch(`${BRAIN_URL}/ask/stream`, {
@@ -121,6 +121,7 @@ export async function POST(req: NextRequest) {
         question,
         channels: effectiveChannels,
         speakers,
+        prefer: prefer.length ? prefer : undefined, // the scholars this account starred
         mode,
         style,
         channel_names: Object.keys(names).length ? names : undefined,

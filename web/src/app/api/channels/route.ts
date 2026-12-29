@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyIdToken } from "../../../lib/firebase-admin";
+import { favouritesOrNone, verifyIdToken } from "../../../lib/firebase-admin";
 import { effectiveHidden, channelNameOverrides } from "../../../lib/channels";
 import { stripCost } from "../../../lib/no-cost";
 
@@ -75,6 +75,7 @@ export async function GET(req: NextRequest) {
         });
       }
     }
+    if (data && auth) data.favourites = await favouritesOrNone(auth.uid, auth.admin);
     return NextResponse.json(auth?.admin ? data : stripCost(data), { status: r.status }); // prices: admins only
   } catch {
     return NextResponse.json({ channels: [], modes: [] }, { status: 502 });

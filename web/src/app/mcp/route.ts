@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { siteOrigin, verifyAccess, metadataUrl, MCP_SCOPE, type Grant } from "../../lib/mcp-auth";
 import { trialStyle } from "../../lib/trial-style";
-import { consumeMcp, consumeDaily, getMcpGen, isAdminEmail, refundUse } from "../../lib/firebase-admin";
+import { consumeMcp, consumeDaily, favouritesOrNone, getMcpGen, isAdminEmail, refundUse } from "../../lib/firebase-admin";
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
 import { research, historyList, historyOpen, toolText, UPDATING, type ToolResult } from "../../lib/mcp-research";
 
@@ -32,7 +32,7 @@ Finding the answer yourself (most questions; doesn't use the account's daily ans
 
 Writing it, unless the user wants another layout:
 - First, one to three sentences with the verdict and who says so, naming any scholar who differs.
-- Then a section per scholar, most direct answer first: his position in one sentence; his exact words, copied from one passage in their original language, with a translation if needed and the link to the moment he says them, not the start of the discussion; then any condition or evidence he gives, each with its link.
+- Then a section per scholar, most direct answer first (a scholar the user starred on La Tafti, which the search results name, comes before the others when he answers it): his position in one sentence; his exact words, copied from one passage in their original language, with a translation if needed and the link to the moment he says them, not the start of the discussion; then any condition or evidence he gives, each with its link.
 - Practical questions: keep it short, three or four scholars in full, then every other scholar you already read who answers it, each in one line with a few of his words and the link (don't search only to fill this part). Disagreements: every position.
 - Last, only when it matters, one line on a part of the question you didn't find an answer to. Never open with that, and never say or hint that no scholar rules on something or that the archive has nothing on it: another search might find it. If you applied a scholar's general rule to the case, say he gave it as a general rule.
 - Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.
@@ -251,7 +251,7 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
   } catch {
     return toolText("Couldn't check which channels you can search - try again in a moment.", true);
   }
-  const names = await channelNameOverrides();
+  const [names, prefer] = await Promise.all([channelNameOverrides(), favouritesOrNone(g.sub, isAdminEmail(g.em))]);
   try {
     const r = await fetch(`${BRAIN_URL}/mcp/call`, {
       method: "POST",
@@ -264,6 +264,7 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
         tool: name,
         arguments: args,
         channels,
+        prefer: prefer.length ? prefer : undefined, // the scholars this account starred
         channel_names: Object.keys(names).length ? names : undefined,
       }),
       signal: AbortSignal.timeout(55_000),
@@ -305,13 +306,13 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
         true
       );
     }
-    const names = await channelNameOverrides();
+    const [names, prefer] = await Promise.all([channelNameOverrides(), favouritesOrNone(g.sub, isAdminEmail(g.em))]);
     const depth = ["quick", "standard", "deep"].includes(String(args.depth)) ? String(args.depth) : undefined;
     const style = ["topical", "verbatim", "moments"].includes(String(args.style)) ? String(args.style) : undefined;
     const admin = isAdminEmail(g.em);
     return await research(
       g.sub,
-      { question, channels: allow.channels, sheikhs: strList(args.sheikhs), mode: depth, style: trialStyle(style, admin), channel_names: Object.keys(names).length ? names : undefined },
+      { question, channels: allow.channels, sheikhs: strList(args.sheikhs), prefer: prefer.length ? prefer : undefined, mode: depth, style: trialStyle(style, admin), channel_names: Object.keys(names).length ? names : undefined },
       used.remaining,
       admin
     );

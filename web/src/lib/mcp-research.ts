@@ -154,7 +154,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
 // when this call counted a daily answer: if no answer could start, that use is given back.
 export async function research(
   uid: string,
-  body: { question?: string; job_id?: string; channels?: string[]; sheikhs?: string[]; mode?: string; style?: string; channel_names?: unknown },
+  body: { question?: string; job_id?: string; channels?: string[]; sheikhs?: string[]; prefer?: string[]; mode?: string; style?: string; channel_names?: unknown },
   left?: number,
   admin = false
 ): Promise<ToolResult> {

@@ -175,6 +175,7 @@ class AskRequest(BaseModel):
     question: str
     channels: list[str] | None = None  # slugs to limit the search to; None/empty = all
     speakers: list[str] | None = None  # speaker ids to limit it to, within those channels; None/empty = everyone
+    prefer: list[str] | None = None    # speaker ids this account starred: searched for as well, and shown first
     mode: str | None = None            # quick | standard | deep
     style: str | None = None           # topical (default) | verbatim | moments | agent ("moments" by searching, on trial)
     channel_names: dict[str, dict[str, str]] | None = None  # slug -> {en, ar} admin name overrides
@@ -227,7 +228,8 @@ def _norm_question(q):
 def _cache_key(req, q):
     import hashlib
     k = {"q": _norm_question(q), "ch": sorted(req.channels or []), "sp": sorted(req.speakers or []), "mode": req.mode or brain.DEFAULT_MODE,
-         "style": req.style or "topical", "names": req.channel_names or {}, "cm": req.cand_max, "am": req.answer_max}
+         "style": req.style or "topical", "names": req.channel_names or {}, "cm": req.cand_max, "am": req.answer_max,
+         "pf": req.prefer or []}
     return hashlib.sha256(json.dumps(k, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
@@ -293,7 +295,7 @@ def _run_job(job, ctx, q, req):
         if req.chat:  # chat: depends on the conversation, so never cached
             for kind, payload in brain.chat_answer_stream(ctx, q, history=req.history, channels=req.channels,
                                                           mode=req.mode, channel_names=req.channel_names,
-                                                          speakers=req.speakers):
+                                                          speakers=req.speakers, prefer=req.prefer):
                 if kind == "status":
                     put("status", {"stage": payload})
                 elif kind == "delta":
@@ -317,7 +319,7 @@ def _run_job(job, ctx, q, req):
                          "relevant": hit.get("relevant") or []})
             return
         text, sources = [], []
-        for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max, speakers=req.speakers):
+        for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max, speakers=req.speakers, prefer=req.prefer):
             if kind == "status":
                 put("status", {"stage": payload})
             elif kind == "delta":
@@ -437,7 +439,7 @@ def ask(req: AskRequest, request: Request, x_brain_key: str = Header(None),
         return {"q": q, "empty": False, "answer": hit["answer"], "sources": hit["sources"],
                 "coverage": hit["coverage"], "cost_usd": 0.0, "cached": True, "relevant": hit.get("relevant") or []}
     try:
-        res = brain.answer_question(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max, speakers=req.speakers)
+        res = brain.answer_question(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max, speakers=req.speakers, prefer=req.prefer)
     except Exception as e:
         if brain.is_credit_error(e):
             raise HTTPException(status_code=402, detail="Claude credit is used up")
@@ -459,6 +461,7 @@ class McpCall(BaseModel):
     arguments: dict | None = None
     channels: list[str] | None = None  # what this account may see; None = everything (admins)
     channel_names: dict[str, dict[str, str]] | None = None  # slug -> {en, ar} admin name overrides
+    prefer: list[str] | None = None    # speaker ids this account starred
 
 
 @app.post("/mcp/call")
@@ -473,7 +476,7 @@ def mcp_call(req: McpCall, x_brain_key: str = Header(None), x_user_id: str = Hea
     if blocked:
         return {"text": blocked, "is_error": True}
     try:
-        text, is_error = brain.mcp_tool(ctx, req.tool, req.arguments or {}, req.channels, req.channel_names)
+        text, is_error = brain.mcp_tool(ctx, req.tool, req.arguments or {}, req.channels, req.channel_names, req.prefer)
     except Exception as e:
         print(f"mcp {req.tool} failed: {type(e).__name__}: {str(e)[:200]}", flush=True)
         return {"text": "The archive couldn't run that just now - try again.", "is_error": True}
@@ -485,6 +488,7 @@ class McpResearch(BaseModel):
     job_id: str | None = None     # ...or keep waiting for one already started
     channels: list[str] | None = None
     sheikhs: list[str] | None = None  # only these people, as the user named them (or speaker ids)
+    prefer: list[str] | None = None   # speaker ids this account starred
     mode: str | None = None
     style: str | None = None
     channel_names: dict[str, dict[str, str]] | None = None
@@ -545,7 +549,7 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
         mode = req.mode if req.mode in brain.MODES else None
         style = req.style if req.style in ("topical", "verbatim", "moments", "agent") else None
         ask = AskRequest(question=q, channels=req.channels, mode=mode, style=style, channel_names=req.channel_names,
-                         speakers=speakers)
+                         speakers=speakers, prefer=req.prefer)
         job = _start_job(ctx, q, ask, uid)
     deadline = time.time() + max(1.0, min(110.0, req.wait or MCP_RESEARCH_WAIT))
     with job["cond"]:

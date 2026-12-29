@@ -437,6 +437,34 @@ export async function setUserShowChannels(uid: string, slugs: string[]): Promise
   if (!r.ok) throw new Error(`set show channels failed: ${r.status}`);
 }
 
+// The scholars an account starred (speaker ids, in the order they were starred). Nobody is starred until
+// the account chooses, except on an admin account that never has: it starts with Sheikh Aziz bin Farhan.
+export const FAVOURITES_MAX = 5; // the brain keeps to the same number
+const ADMIN_START = ["aziz-farhan"];
+
+export async function getFavourites(uid: string, admin: boolean): Promise<string[]> {
+  const token = await accessToken();
+  const r = await fetch(`${FS_DB}/users/${uid}`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!r.ok && r.status !== 404) throw new Error(`user read failed: ${r.status}`);
+  const j = r.ok ? ((await r.json()) as { fields?: { favourites?: { arrayValue?: { values?: { stringValue?: string }[] } } } }) : {};
+  if (!j.fields?.favourites) return admin ? ADMIN_START : [];
+  return strArray(j.fields.favourites);
+}
+
+export async function setFavourites(uid: string, ids: string[]): Promise<void> {
+  const token = await accessToken();
+  const values = ids.map((s) => ({ stringValue: s }));
+  const r = await fetch(`${FS_DB}/users/${uid}?updateMask.fieldPaths=favourites`, {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ fields: { favourites: { arrayValue: { values } } } }),
+  });
+  if (!r.ok) throw new Error(`set favourites failed: ${r.status}`);
+}
+
+// For a question: an unreadable list only means nobody is put first.
+export const favouritesOrNone = (uid: string, admin: boolean): Promise<string[]> => getFavourites(uid, admin).catch(() => []);
+
 // Set (or clear, with null) a per-account daily cap. Clearing falls back to the global default.
 export async function setUserCap(uid: string, cap: number | null): Promise<void> {
   const token = await accessToken();
