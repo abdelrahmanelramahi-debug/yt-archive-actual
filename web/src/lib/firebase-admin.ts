@@ -363,16 +363,16 @@ const IDTK = `https://identitytoolkit.googleapis.com/v1/projects/${PROJECT_ID}`;
 const FS_DB = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/databases/(default)/documents`;
 
 // Every account (for the admin panel). Paged defensively.
-export async function listUsers(): Promise<{ uid: string; email: string }[]> {
+export async function listUsers(): Promise<{ uid: string; guest: boolean }[]> {
   const token = await accessToken(SCOPE_ADMIN);
-  const out: { uid: string; email: string }[] = [];
+  const out: { uid: string; guest: boolean }[] = [];
   let pageToken = "";
   for (let i = 0; i < 25; i++) {
     const url = `${IDTK}/accounts:batchGet?maxResults=200${pageToken ? `&nextPageToken=${encodeURIComponent(pageToken)}` : ""}`;
     const r = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
     if (!r.ok) throw new Error(`list users failed: ${r.status}`);
-    const j = (await r.json()) as { users?: { localId: string; email?: string }[]; nextPageToken?: string };
-    for (const u of j.users || []) out.push({ uid: u.localId, email: u.email || "" });
+    const j = (await r.json()) as { users?: { localId: string; email?: string; providerUserInfo?: unknown[] }[]; nextPageToken?: string };
+    for (const u of j.users || []) out.push({ uid: u.localId, guest: !u.email && !u.providerUserInfo?.length });
     if (!j.nextPageToken) break;
     pageToken = j.nextPageToken;
   }
