@@ -14,6 +14,7 @@ Command line (optional):
 import csv
 import gzip
 import html
+import http.client
 import json
 import os
 import re
@@ -5042,7 +5043,10 @@ def _load_meaning(kw_scope):
             if meta.get("model") != AR_MODEL or meta.get("dim") != AR_DIM:
                 continue
             ids, mat = read_list(s / "meaning_ids.json"), np.load(s / "meaning.npy")
-            if len(ids) == len(mat):
+            if len(ids) > len(mat):
+                warn(f"{channel_label(ch)}: its meaning index is incomplete; using words only.")
+            else:  # rows past the last id come from a save that was cut short
+                mat = mat[:len(ids)]
                 out[ch["slug"]] = (mat, ids, np.array([i.rsplit("_", 1)[0] for i in ids]))
         except Exception as e:
             warn(f"{channel_label(ch)}: its meaning index couldn't be read ({type(e).__name__}); using words only.")
@@ -5055,14 +5059,15 @@ def _ar_hits(ctx, queries, kw_scope, partly):
     vecs = _ar_query_vecs(queries)
     if vecs is None:
         return []
-    found = []
+    found, buf = [], np.empty((16384, AR_DIM), dtype=np.float32)
     for ch in kw_scope:
         if ch["slug"] not in ctx["meaning"]:
             continue
         mat, ids, vids = ctx["meaning"][ch["slug"]]
         score = np.empty(len(mat), dtype=np.float32)
         for a in range(0, len(mat), 16384):  # as floats a slice at a time, so the matrix stays small in memory
-            part = mat[a:a + 16384].astype(np.float32)
+            part = buf[:len(mat[a:a + 16384])]
+            np.copyto(part, mat[a:a + 16384])
             score[a:a + 16384] = (part @ vecs.T).max(axis=1)
         if ch["slug"] in partly:
             score[~np.isin(vids, list(partly[ch["slug"]]))] = -1e9
@@ -8648,7 +8653,7 @@ def _meaning_add(ch, new_ids, rows):
     if ids:
         rows = np.vstack([np.load(s / "meaning.npy")[:len(ids)], rows])
     np.save(s / "meaning.tmp.npy", rows)
-    os.replace(s / "meaning.tmp.npy", s / "meaning.npy")
+    replace_file(s / "meaning.tmp.npy", s / "meaning.npy")
     write_json(s / "meaning_ids.json", ids + list(new_ids))
     write_json(s / "meaning.json", {"model": AR_MODEL, "dim": AR_DIM})
 
@@ -8771,10 +8776,10 @@ def meaning_bulk(settings, missing, cap):
 MEANING_LOG = OUTPUT / "meaning_log.jsonl"  # one line per piece sent to Google: what, how many, tokens, seconds, retries
 
 
-def _meaning_send(texts):
+def _meaning_send(texts, patient=False):
     """The vectors of up to 100 texts, their tokens and how many tries it took. Waits and tries again when
-    Google is busy or the connection drops."""
-    waits = (5, 15, 30, 60, 60, None)
+    Google is busy or the connection drops: about 3 minutes, or 1.5 hours for a long run nobody watches."""
+    waits = (5, 15, 30, 60, 60) + ((120, 300, 600, 900, 1500, 1800) if patient else ()) + (None,)
     for tries, wait in enumerate(waits, 1):
         try:
             usage = []
@@ -8782,13 +8787,13 @@ def _meaning_send(texts):
             if len(vecs) != len(texts):
                 raise RuntimeError(f"Google returned {len(vecs)} vectors for {len(texts)} texts")
             return vecs, (usage or [0])[0] or MEANING_TOKENS * len(texts), tries
-        except OSError as e:  # an HTTP error is one too
+        except (OSError, http.client.HTTPException) as e:  # an HTTP error is an OSError too
             if wait is None or getattr(e, "code", 0) not in (0, 429, 500, 502, 503, 504):
                 raise
             time.sleep(wait)
 
 
-def meaning_index(settings, missing):
+def meaning_index(settings, missing, patient=False):
     """Give these moments their vectors, channel by channel in the order given. Saved every 2,000, so a stop
     loses little and pays for nothing twice. Stops at the Google budget, where there is one. Returns how many
     were done."""
@@ -8806,7 +8811,7 @@ def meaning_index(settings, missing):
             pieces = [texts[b:b + 100] for b in range(0, len(texts), 100)]
             got, failed = [], None
             with ThreadPoolExecutor(5) as ex:
-                for f in [ex.submit(_meaning_send, p) for p in pieces]:
+                for f in [ex.submit(_meaning_send, p, patient) for p in pieces]:
                     try:
                         got.append(f.result())
                     except Exception as e:  # what Google did is paid for: keep it, whatever stopped the rest
@@ -8913,7 +8918,7 @@ def _meaning_now(settings, missing, cap):
             return
         BUDGET = {"apify": 0, "claude": 0, "google": cap, "start": datetime.now().isoformat(timespec="seconds")} if cap else None
         try:
-            meaning_index(settings, missing)
+            meaning_index(settings, missing, patient=True)
         finally:
             BUDGET = None
 
