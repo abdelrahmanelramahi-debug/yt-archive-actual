@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 
 export default function PrivacyPage() {
   return (
-    <LegalShell title="Privacy Policy" updated="17 November 2026">
+    <LegalShell title="Privacy Policy" updated="29 December 2026">
       <p>
         La Tafti (&ldquo;the service&rdquo;, &ldquo;we&rdquo;) is a free tool for searching and asking
         questions across a library of Islamic lecture transcripts. This policy explains what we collect,
@@ -40,7 +40,10 @@ export default function PrivacyPage() {
       <h2>How your questions are processed</h2>
       <p>
         To produce an answer, your question is sent to our search service and to an AI provider
-        (Anthropic&rsquo;s Claude) which generates the answer from the relevant transcript excerpts. Please
+        (Anthropic&rsquo;s Claude) which generates the answer from the relevant transcript excerpts. To find
+        passages that match its meaning, and not only its words, the text of your search also goes to Google
+        (the Gemini API), without your name or email. Under its terms Google doesn&rsquo;t use it to improve its
+        products, and keeps it for a limited time to detect misuse. Please
         avoid including sensitive personal information in your questions. Answers link to public YouTube
         videos at the cited moments; opening a link takes you to YouTube under its own terms and privacy
         policy. Answers in the &ldquo;By scholar&rdquo; style also show each video&rsquo;s preview picture, which
@@ -63,8 +66,8 @@ export default function PrivacyPage() {
         Accounts, usage counts, and saved history are stored in Google Firebase (Firestore and Firebase
         Authentication). Your saved history is readable only by your own signed-in account, except an answer you
         choose to share: anyone with its link can read that one until you stop sharing it. We do not sell
-        your data or share it with anyone except the providers needed to run the service (Google Firebase,
-        Anthropic, and our hosting providers).
+        your data or share it with anyone except the providers needed to run the service (Google Firebase
+        and the Gemini API, Anthropic, and our hosting providers).
       </p>
 
       <h2>Keeping and deleting your data</h2>

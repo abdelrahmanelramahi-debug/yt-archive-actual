@@ -381,6 +381,7 @@ DEFAULT_SETTINGS = {
     "answer_model": "claude-sonnet-5-5",
     "tag_workers": 4,
     "tag_mode": "auto",
+    "meaning_speakers": ["aziz-farhan"],  # whose Arabic videos are also searched by meaning
 }
 
 
@@ -4086,13 +4087,15 @@ def _update(settings, unattended, only=None):
     # 2. one cost summary, one confirmation
     head("Plan")
     tag_model = settings["tag_model"]
+    m_on, m_usd = bool(need_key("GEMINI_API_KEY")), 0.0  # Arabic search by meaning needs Google's key
     todo_by = {}  # slug -> transcripts still to download (computed once; the listings are big)
     if pipeline:
         # overnight: listing isn't done yet (it runs alongside downloading), so the real totals
         # aren't known here. Spend is capped by the run budget instead of an up-front confirmation.
         say("Overnight: listing each channel and downloading its transcripts at the same time,\n"
             "so the two overlap. Spend is capped by this run's budget.")
-        say(f"Budget for this run: Apify {money(BUDGET['apify'])}, Claude {money(BUDGET['claude'])}" if BUDGET else "")
+        say(f"Budget for this run: Apify {money(BUDGET['apify'])}, Claude {money(BUDGET['claude'])}"
+            + (f", Google {money(BUDGET['google'])}" if BUDGET["google"] else "") if BUDGET else "")
         total_tr, total_untagged, any_work = 0, 0, True
     else:
         total_tr, total_untagged, total_tag_usd, any_work = 0, 0, 0.0, False
@@ -4130,7 +4133,12 @@ def _update(settings, unattended, only=None):
                       total_tr + total_untagged >= BATCH_TAG_THRESHOLD))
         claude_est = total_tag_usd * 0.5 if est_batch else total_tag_usd
         batch_note = " (batch rate, about half price)" if est_batch else ""
-        say(f"\nEstimated cost: Apify {money(est_tr)}, Claude {money(claude_est)}{batch_note}")
+        m_usd = 0.0
+        if m_on:
+            m_missing, m_minutes = meaning_covers(settings, todo_by)
+            m_usd = meaning_usd(sum(map(len, m_missing.values())) + m_minutes)
+        google_note = f", Google {money(m_usd)} (search by meaning)" if m_usd else ""
+        say(f"\nEstimated cost: Apify {money(est_tr)}, Claude {money(claude_est)}{batch_note}{google_note}")
         if any_work:
             say(time_estimate(settings, channels, todo_by))
         if bal and est_tr > bal["left"]:
@@ -4171,9 +4179,9 @@ def _update(settings, unattended, only=None):
                 err(f"  {channel_label(ch)}: search indexing failed ({str(e)[:150]})")
 
     mapping = read_obj(TOPIC_MAP_PATH)
-    if any_work and not confirm("Go ahead?"):
+    if (any_work or m_usd) and not confirm("Go ahead?"):
         say("Nothing downloaded. Rebuilding files from what you already have.")
-        any_work = False
+        any_work = m_on = False
 
     def tag_backlog():
         return [(ch, v) for ch in channels for v in load_videos(ch, only=untagged_ids(ch, retag))]
@@ -4346,6 +4354,8 @@ def _update(settings, unattended, only=None):
     elif not any_work:
         ok("Everything is already downloaded and tagged.")
 
+    if m_on:
+        meaning_step(settings)
     try:
         import webapp
         webapp.build()
@@ -4380,7 +4390,8 @@ def run_summary(channels, before, run_start, run_iso, left, fails):
     tot_a = sum(x.get("seconds", 0) for x in after.values())
     say(f"  {B}{'Total':<26} {sum(x.get('videos', 0) for x in after.values()):>6,} videos  {fmt_hours(tot_a):>8}{X}")
     sa, sc = spent_since(run_iso, "apify"), spent_since(run_iso, "claude")
-    say(f"\n  Spent this run   Apify {money(sa)} · Claude {money(sc)}")
+    sg = spent_since(run_iso, "google")
+    say(f"\n  Spent this run   Apify {money(sa)} · Claude {money(sc)}" + (f" · Google {money(sg)}" if sg else ""))
     say(f"  Time             {fmt_duration(time.time() - run_start)}")
     if fails:
         say(f"  {D}Skipped for good: {plural(fails, 'video')} with no captions on YouTube{X}")
@@ -4480,18 +4491,21 @@ def update_overnight(settings):
         warn("Your Apify credit is used up for this cycle, so no new transcripts. Tagging and rebuilding still run.")
     apify_cap = ask_money("Max Apify spend", default_apify)
     claude_cap = ask_money("Max Claude spend", 2.0)
-    if not yes(f"Start? Limits: Apify {money(apify_cap)}, Claude {money(claude_cap)}."):
+    google_cap = ask_money("Max Google spend (search by meaning)", 1.0) if need_key("GEMINI_API_KEY") else 0.0
+    google = f", Google {money(google_cap)}" if google_cap else ""
+    if not yes(f"Start? Limits: Apify {money(apify_cap)}, Claude {money(claude_cap)}{google}."):
         return
-    BUDGET = {"apify": apify_cap, "claude": claude_cap, "start": datetime.now().isoformat(timespec="seconds")}
+    BUDGET = {"apify": apify_cap, "claude": claude_cap, "google": google_cap, "start": datetime.now().isoformat(timespec="seconds")}
     t0 = time.time()
     try:
         update(settings, unattended=True, only=only)
     finally:
         spent_a = spent_since(BUDGET["start"], "apify")
         spent_c = spent_since(BUDGET["start"], "claude")
+        spent_g = spent_since(BUDGET["start"], "google")
         BUDGET = None
         say(f"\n{B}Overnight run finished{X} in {fmt_duration(time.time() - t0)}. "
-            f"Spent: Apify {money(spent_a)}, Claude {money(spent_c)}.")
+            f"Spent: Apify {money(spent_a)}, Claude {money(spent_c)}" + (f", Google {money(spent_g)}." if spent_g else "."))
 
 
 # ---------------------------------------------------------------- ask
@@ -4966,7 +4980,7 @@ def _speaker_label(ctx, slug, vid, channel_names, ar):
 
 # --- Meaning search for Arabic ---------------------------------------------------------------
 # The Arabic channels are matched on exact words, so a ruling said in other words is missed. A channel
-# with search/meaning.npy (one row of int8 numbers per moment, built by `python app.py meaning`) is also searched by
+# with search/meaning.npy (one row of int8 numbers per moment, built by Update) is also searched by
 # meaning. It needs GEMINI_API_KEY, since the question goes through the same model as the moments.
 # Without the file or the key, or when Google doesn't answer in time, the search works as before.
 AR_MODEL = "gemini-embedding-2"
@@ -5015,7 +5029,7 @@ def meaning_rows(vecs):
 def _load_meaning(kw_scope):
     """{slug: (int8 matrix, chunk ids, video ids as an array)} for the Arabic channels that have one."""
     import numpy as np
-    if not (os.environ.get("GEMINI_API_KEY") or "").strip() or os.environ.get("MEANING_AR") == "off":
+    if not need_key("GEMINI_API_KEY") or os.environ.get("MEANING_AR") == "off":
         return {}
     out = {}
     for ch in kw_scope:
@@ -7957,6 +7971,8 @@ def add_channel(settings):
     save_settings(settings)
     ok(f"Added {name or handle}.")
     if ch["search"] == "keyword":
+        ch["meaning"] = True  # also searched by meaning; Update does it and counts its cost
+        save_settings(settings)
         say(f"{D}Search for this channel uses keyword search with Arabic-aware matching: fast to build even for huge\n"
             f"channels. When you ask a question, Claude turns it into the Arabic terms a scholar would use.{X}")
     # no update here: add as many channels as you like, then Update (1) or Overnight (2) offers to do
@@ -8201,7 +8217,7 @@ def spending(settings):
     a, c, b = balance_line()
     say(a)
     tot, led = spend_totals()
-    for svc in ("apify", "claude"):
+    for svc in ("apify", "claude", "google"):
         t = tot.get(svc, {"all": 0, "month": 0})
         say(f"  {svc.capitalize()} spent by this tool: {money(t['month'])} this month, {money(t['all'])} total")
     say("Claude balance can't be read by the API for personal accounts. Check: console.anthropic.com/settings/billing")
@@ -8571,112 +8587,134 @@ def publish_data(settings):
         warn("Just open GitHub Desktop and push to finish (or the brain won't see new channels).")
 
 
-MEANING_TAG = "meaning-v1"            # its own release, so a normal publish leaves it alone
-MEANING_ASSET = "meaning-ar.tar.gz"
-MEANING_FILES = ("meaning.npy", "meaning_ids.json", "meaning.json")
+MEANING_FILES = ("meaning.npy", "meaning_ids.json", "meaning.json")  # in search/, so a publish carries them
 MEANING_USD = 0.20                    # per million tokens
 MEANING_TOKENS = 210                  # a minute of Arabic, measured on Sheikh Aziz's videos
 
 
-def upload_meaning(settings, token):
-    """Put every channel's meaning index in its own release; the server adds it to the archive at startup."""
-    import tarfile
-    out = ROOT / MEANING_ASSET
-    with tarfile.open(out, "w:gz") as tar:
-        for ch in settings["channels"]:
-            files = [cpaths(ch)["search"] / f for f in MEANING_FILES]
-            if all(f.exists() for f in files):
-                for f in files:
-                    tar.add(f, arcname=f"{ch['slug']}/search/{f.name}")
-    api = f"https://api.github.com/repos/{GH_REPO}/releases"
+def meaning_usd(moments):
+    return moments * MEANING_TOKENS / 1e6 * MEANING_USD
+
+
+def meaning_covers(settings, todo_by=None, everyone=False):
+    """What search by meaning covers and still lacks: ({slug: [chunk ids without a vector]}, minutes of covered
+    video still to download). Covered: the speakers in settings["meaning_speakers"], on their own and the
+    shared channels, and every Arabic channel added from the menu ("meaning": true on the channel)."""
+    who = set(settings.get("meaning_speakers") or [])
+    chans = [c for c in settings["channels"] if c.get("search") == "keyword"]
+    rows, catalog = {}, []
+    for ch in chans:
+        rows[ch["slug"]] = []
+        if (cpaths(ch)["search"] / "keyword.db").exists():
+            con = kw_db(ch)
+            rows[ch["slug"]] = con.execute("SELECT chunk_id, video_id FROM info ORDER BY rowid").fetchall()
+            catalog += [("", t, ch["slug"], "", "", v)
+                        for v, t in con.execute("SELECT video_id, max(title) FROM info GROUP BY video_id")]
+            con.close()
+    waiting = [(ch, v) for ch in chans for v in (todo_by or {}).get(ch["slug"], [])]
+    catalog += [("", v.get("title") or "", ch["slug"], "", "", v["videoId"]) for ch, v in waiting]
+    _, by_video, _ = assign_speakers(settings["channels"], catalog)
+
+    def covered(ch, vid):
+        return everyone or ch.get("meaning") or not who.isdisjoint(by_video.get((ch["slug"], vid), ()))
+    missing = {}
+    for ch in chans:
+        have = set(read_list(cpaths(ch)["search"] / "meaning_ids.json"))
+        new = [c for c, v in rows[ch["slug"]] if c not in have and covered(ch, v)]
+        if new:
+            missing[ch["slug"]] = new
+    return missing, sum((v.get("durationSeconds") or 1200) / 60 for ch, v in waiting if covered(ch, v["videoId"]))
+
+
+def meaning_index(settings, missing):
+    """Give these moments their vectors. Saved every 2,000, so a stop loses little and pays for nothing twice.
+    Stops at the Google budget of an overnight run. Returns how many were done."""
+    import numpy as np
+    done = 0
+    for ch in settings["channels"]:
+        new, s = missing.get(ch["slug"], []), cpaths(ch)["search"]
+        for a in range(0, len(new), 2000):
+            part, left = new[a:a + 2000], budget_left("google")
+            if left is not None:
+                part = part[:int(left / meaning_usd(1))]
+            if not part:
+                break
+            con = kw_db(ch)
+            found = {}
+            for b in range(0, len(part), 500):
+                ask_ids = part[b:b + 500]
+                found.update((r[0], r) for r in con.execute(
+                    f"SELECT chunk_id, title, text FROM info WHERE chunk_id IN ({','.join('?' * len(ask_ids))})", ask_ids))
+            con.close()
+            vecs = []
+            try:
+                for b in range(0, len(part), 100):
+                    texts = [f"title: {found[c][1] or 'none'} | text: {found[c][2]}" for c in part[b:b + 100]]
+                    for wait in (10, 30, 60, None):
+                        try:
+                            vecs.append(_gemini_embed(texts))
+                            break
+                        except urllib.error.HTTPError as e:
+                            if wait is None or e.code not in (429, 500, 502, 503):
+                                raise
+                            time.sleep(wait)
+            finally:  # what Google already did is paid for: keep it, whatever stopped the rest
+                if vecs:
+                    n = sum(map(len, vecs))
+                    ids, mat = read_list(s / "meaning_ids.json"), meaning_rows(np.vstack(vecs))
+                    if ids:
+                        mat = np.vstack([np.load(s / "meaning.npy")[:len(ids)], mat])
+                    np.save(s / "meaning.tmp.npy", mat)
+                    os.replace(s / "meaning.tmp.npy", s / "meaning.npy")
+                    write_json(s / "meaning_ids.json", ids + part[:n])
+                    write_json(s / "meaning.json", {"model": AR_MODEL, "dim": AR_DIM})
+                    add_spend("google", meaning_usd(n), "search by meaning", ch["slug"])
+                    done += n
+            status(f"    {channel_label(ch)[:20]:<20} {bar(a + len(part), len(new), 18)}  {a + len(part):,}/{len(new):,} by meaning")
+        if new:
+            status_done()
+    return done
+
+
+def meaning_step(settings):
+    """The last step of an Update: new Arabic moments become findable by meaning. Never stops the Update."""
     try:
-        rel = _gh_api("GET", f"{api}/tags/{MEANING_TAG}", token)
-    except urllib.error.HTTPError as e:
-        if e.code != 404:
-            raise
-        rel = _gh_api("POST", api, token, json.dumps({
-            "tag_name": MEANING_TAG, "name": "Arabic meaning index", "make_latest": "false"}).encode())
-    for a in rel.get("assets", []):
-        if a.get("name") == MEANING_ASSET:
-            _gh_api("DELETE", f"https://api.github.com/repos/{GH_REPO}/releases/assets/{a['id']}", token)
-    up = _ProgressReader(out)
-    try:
-        _gh_api("POST", f"https://uploads.github.com/repos/{GH_REPO}/releases/{rel['id']}/assets?name={MEANING_ASSET}",
-                token, data=up, content_type="application/gzip", length=up.total)
-    finally:
-        up.close()
-    print()
+        missing, _ = meaning_covers(settings)
+        if not missing:
+            return
+        head("Search by meaning")
+        n, total = meaning_index(settings, missing), sum(map(len, missing.values()))
+        ok(f"  {plural(n, 'moment')} added.")
+        if n < total:
+            warn(f"  {total - n:,} left for the next Update (budget).")
+    except Exception as e:
+        why = f"Google answered {e.code}" if isinstance(e, urllib.error.HTTPError) else type(e).__name__
+        warn(f"  Search by meaning isn't up to date ({why}). Searching by words still works; the next Update tries again.")
 
 
 def meaning_cli(settings, args):
-    """`python app.py meaning [speaker id]` - index the Arabic moments that have no meaning vector yet, for one
-    speaker (default: Sheikh Aziz) or `all`, then upload the result. Says what it costs and asks first."""
-    import numpy as np
-    who = args[0] if args else "aziz-farhan"
-    if not (os.environ.get("GEMINI_API_KEY") or "").strip():
+    """`python app.py meaning <speaker id>|all` - also cover another speaker (or everyone) with search by meaning,
+    from now on. Says what it costs and asks first. Update keeps it going, Publish puts it live."""
+    if not need_key("GEMINI_API_KEY"):
         err("Add GEMINI_API_KEY to .env first.")
         return
-    todo, chans = {}, [c for c in settings["channels"] if c.get("search") == "keyword" and (cpaths(c)["search"] / "keyword.db").exists()]
-    if not any((cpaths(c)["search"] / "meaning.json").exists() for c in chans):
-        url = f"https://github.com/{GH_REPO}/releases/download/{MEANING_TAG}/{MEANING_ASSET}"
-        try:  # carry on from the live index instead of paying for it again
-            import tarfile
-            with urllib.request.urlopen(url, timeout=300) as r, tarfile.open(fileobj=r, mode="r|gz") as tar:
-                tar.extractall(OUTPUT, filter="data")
-        except urllib.error.HTTPError as e:
-            if e.code != 404:
-                raise
-    rows = {}
-    for ch in chans:
-        con = kw_db(ch)
-        rows[ch["slug"]] = con.execute("SELECT chunk_id, video_id, title, text FROM info ORDER BY rowid").fetchall()
-        con.close()
-    if who != "all":
-        catalog = [("", title, slug, "", "", vid) for slug, rs in rows.items() for vid, title in {r[1]: r[2] for r in rs}.items()]
-        _, by_video, _ = assign_speakers(settings["channels"], catalog)
-        rows = {slug: [r for r in rs if who in by_video.get((slug, r[1]), ())] for slug, rs in rows.items()}
-    for ch in chans:
-        have = set(read_list(cpaths(ch)["search"] / "meaning_ids.json"))
-        new = [r for r in rows[ch["slug"]] if r[0] not in have]
-        if new:
-            todo[ch["slug"]] = new
-    n = sum(map(len, todo.values()))
-    if not n:
-        ok("Every moment already has its vector.")
-    else:
-        say(f"{n:,} moments to index, about ${n * MEANING_TOKENS / 1e6 * MEANING_USD:.2f} on your Google account.")
-        if input("  Go ahead? (y/n) ").strip().lower() != "y":
+    cover = list(settings.get("meaning_speakers") or [])
+    if args and args[0] != "all" and args[0] not in cover:
+        cover.append(args[0])
+    missing, _ = meaning_covers({**settings, "meaning_speakers": cover}, everyone=args[:1] == ["all"])
+    n = sum(map(len, missing.values()))
+    if n:
+        say(f"{n:,} moments to add, about {money(meaning_usd(n))} on your Google account.")
+        if not yes("Go ahead?"):
             return
-    for ch in chans:
-        new, s = todo.get(ch["slug"], []), cpaths(ch)["search"]
-        for a in range(0, len(new), 2000):  # saved every 2,000, so a stop loses little
-            part, vecs = new[a:a + 2000], []
-            for b in range(0, len(part), 100):
-                texts = [f"title: {r[2] or 'none'} | text: {r[3]}" for r in part[b:b + 100]]
-                for wait in (10, 30, 60, None):
-                    try:
-                        vecs.append(_gemini_embed(texts))
-                        break
-                    except urllib.error.HTTPError as e:
-                        if wait is None or e.code not in (429, 500, 502, 503):
-                            raise
-                        time.sleep(wait)
-            ids, mat = read_list(s / "meaning_ids.json"), meaning_rows(np.vstack(vecs))
-            if ids:
-                mat = np.vstack([np.load(s / "meaning.npy"), mat])
-            np.save(s / "meaning.tmp.npy", mat)
-            os.replace(s / "meaning.tmp.npy", s / "meaning.npy")
-            write_json(s / "meaning_ids.json", ids + [r[0] for r in part])
-            write_json(s / "meaning.json", {"model": AR_MODEL, "dim": AR_DIM})
-            status(f"    {channel_label(ch)[:20]:<20} {bar(a + len(part), len(new), 18)}  {a + len(part):,}/{len(new):,}")
-        if new:
-            status_done()
-    token = os.environ.get("GITHUB_TOKEN")
-    if token:
-        upload_meaning(settings, token)
-        ok("Uploaded. The website uses it from the server's next restart.")
-    else:
-        warn("Add GITHUB_TOKEN to .env to upload it to the website.")
+    if args[:1] == ["all"]:
+        for ch in settings["channels"]:
+            if ch.get("search") == "keyword":
+                ch["meaning"] = True
+    settings["meaning_speakers"] = cover
+    save_settings(settings)
+    meaning_index(settings, missing)
+    ok("Up to date. Publish (p) puts it on the website.")
 
 
 def find_channel(settings, key):
