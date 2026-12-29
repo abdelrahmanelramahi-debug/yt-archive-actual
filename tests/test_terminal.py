@@ -226,7 +226,7 @@ class Meaning(Quiet):
     def run_update(self, unattended=False):
         """A whole Update in which only the search by meaning has something to do."""
         anthropic = mock.patch.object(app, "anthropic_client", lambda *a: None)
-        quiet = [mock.patch.object(app, n, lambda *a, **k: None) for n in ("apify_client", "list_channels", "match_quotes", "run_summary")]
+        quiet = [mock.patch.object(app, n, lambda *a, **k: None) for n in ("apify_client", "list_channels", "match_quotes", "run_summary", "gone_step")]
         ready = [mock.patch.object(app, "balance_line", lambda: ("", "", None)), mock.patch.object(app, "recover_batches", lambda *a: 0),
                  mock.patch.object(app, "build_all", lambda *a: []), mock.patch.object(app, "kw_index_channel", lambda *a: 0),
                  mock.patch.object(app, "index_channel", lambda *a: 0), mock.patch.object(app, "save_settings", lambda s: None),
@@ -253,6 +253,95 @@ class Meaning(Quiet):
             app.BUDGET["google"] = 1.0
             self.run_update(True)
         self.assertEqual((sum(self.left().values()), len(self.jobs)), (0, 5))
+
+
+class Gone(Quiet):
+    """Videos taken off YouTube. `up` is what Google's API lists, `page` what YouTube's own page answers."""
+
+    def setUp(self):
+        super().setUp()
+        self.ch = {**app.new_channel("@a", "ar"), "slug": "a", "name": "A"}
+        self.up, self.page, self.asked, self.answer, self.api_down = {"v1", "v2", "v3"}, {}, [], True, False
+        app.save_listing(self.ch, {"fetched": {"video": True}}, [{"videoId": v, "type": "video"} for v in sorted(self.up)])
+        for v in self.up:
+            app.write_json(app.cpaths(self.ch)["raw"] / f"{v}.json", {"videoId": v, "title": f"title {v}", "date": "2026-01-01",
+                           "segments": [{"start": 0, "dur": 5, "text": f"words {v}"}]})
+            app.write_json(app.cpaths(self.ch)["tags"] / f"{v}.json", {})
+
+        def api(path, params, key):
+            if self.api_down:
+                raise OSError("offline")
+            return {"items": [{"id": i} for i in params["id"].split(",") if i in self.up]}
+
+        def page(url, timeout=0):
+            code = self.page.get(url.rsplit("=", 1)[1], 200)
+            if code != 200:
+                raise app.urllib.error.HTTPError(url, code, "", {}, None)
+            return mock.MagicMock()
+
+        def yes(q):
+            self.asked.append(q)
+            return self.answer
+        for where, name, new in ((app, "GONE_PATH", self.dir / "output" / "gone.json"), (app, "_yt_api", api), (app, "yes", yes),
+                                 (app, "need_key", lambda n: "k"), (app.urllib.request, "urlopen", page)):
+            p = mock.patch.object(where, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def check(self, days_later=0):
+        """The step as it runs `days_later` days after the last one."""
+        rec = app.read_obj(app.GONE_PATH)
+        if days_later:
+            app.write_json(app.GONE_PATH, {**rec, "checked": ago(days_later)})
+        app.gone_step([self.ch])
+        return app.raw_ids(self.ch)
+
+    def test_set_aside_and_back(self):
+        self.up, self.page = {"v1", "v3"}, {"v2": 404}
+        self.assertEqual(self.check(), {"v1", "v3"})
+        base = app.cpaths(self.ch)["base"]
+        self.assertEqual(app.read_obj(base / "gone" / "raw" / "v2.json")["segments"][0]["text"], "words v2", "the original is kept")
+        self.assertTrue((base / "gone" / "tags" / "v2.json").exists())
+        self.assertEqual(app.pending_transcripts(self.ch), [], "it isn't downloaded again")
+        self.assertIn("title v2", (app.OUTPUT / "gone_videos.txt").read_text(encoding="utf-8"))
+        self.assertEqual(self.check(400), {"v1", "v3"})
+        self.assertTrue((base / "gone" / "raw" / "v2.json").exists(), "for good")
+        self.assertEqual(len(self.asked), 1, "asked once")
+        self.up, self.page = {"v1", "v2", "v3"}, {}
+        self.assertEqual(self.check(8), {"v1", "v2", "v3"})
+        self.assertTrue((app.cpaths(self.ch)["tags"] / "v2.json").exists())
+
+    def test_doubt_is_not_a_deletion(self):
+        self.up = {"v1"}
+        self.page = {"v2": 429, "v3": 503}  # Google's API leaves them out, YouTube doesn't say that they're gone
+        self.check()
+        self.api_down, self.page = True, {"v2": 404, "v3": 404}
+        self.assertEqual(self.check(8), {"v1", "v2", "v3"})
+        self.assertEqual(self.asked, [])
+        self.assertEqual(app.read_obj(app.GONE_PATH)["checked"], ago(8), "tried again at the next Update")
+
+    def test_no_and_once_a_week(self):
+        self.up, self.page, self.answer = {"v1", "v3"}, {"v2": 404}, False
+        for days, asked in ((0, 1), (6, 1), (7, 2)):
+            self.assertEqual(self.check(days), {"v1", "v2", "v3"})
+            self.assertEqual(len(self.asked), asked)
+
+    def test_it_leaves_the_search(self):
+        def said():
+            app.build_begin()
+            app.build_channel(self.ch, {})
+            app.kw_index_channel(self.ch)
+            con = app.kw_db(self.ch)
+            got = {r[0] for r in con.execute("SELECT video_id FROM info")}
+            con.close()
+            return got
+        self.assertEqual(said(), {"v1", "v2", "v3"})
+        db = app.cpaths(self.ch)["search"] / "keyword.db"
+        self.assertIn(b"words v2", db.read_bytes())
+        self.up, self.page = {"v1", "v3"}, {"v2": 404}
+        self.check()
+        self.assertEqual(said(), {"v1", "v3"})
+        self.assertNotIn(b"words v2", db.read_bytes(), "nor is it left inside the published file")
 
 
 class Latest(Quiet):

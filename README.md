@@ -22,6 +22,8 @@ Update shows the estimated cost and asks before spending. Overnight mode asks on
 
 With a `GEMINI_API_KEY` in .env, every Arabic channel is also searched by meaning, new and old alike. There is nothing to switch on: Update finds what is missing and includes the price. When a lot is missing it asks whether to do it at Google's half price (slower, it can take hours) or at full price, and where to stop. Overnight uses the half price for big jobs, within its Google limit.
 
+Once a week, Update also looks for videos that were deleted or made private on YouTube (free, needs `YOUTUBE_API_KEY`). If it finds any, it asks whether to take them out of the archive. The original transcripts are kept in `output\<channel>\gone`, and go back in if the video returns. Overnight doesn't check, since it asks no questions.
+
 ## Output
 
 | Where | What |

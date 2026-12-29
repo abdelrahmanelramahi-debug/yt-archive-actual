@@ -22,6 +22,7 @@ import re
 import subprocess
 import sys
 import time
+import urllib.error
 import urllib.request
 import warnings
 from urllib.parse import quote, unquote
@@ -1149,9 +1150,9 @@ def pending_transcripts(ch):
     videos = [v for v in videos if v.get("type", "video") in kinds and length_ok(ch, v) and title_ok(ch, v)]
     if ch.get("max_videos"):
         videos = videos[: int(ch["max_videos"])]
-    failed = load_failed(ch)
+    failed, gone = load_failed(ch), read_obj(GONE_PATH).get("videos") or {}
     return [v for v in videos
-            if not (p["raw"] / f"{v['videoId']}.json").exists()
+            if v["videoId"] not in gone and not (p["raw"] / f"{v['videoId']}.json").exists()
             and (failed.get(v["videoId"], {}).get("attempts", 0) < MAX_FAIL_ATTEMPTS
                  or captions_may_come(v, failed[v["videoId"]]))]
 
@@ -1527,6 +1528,104 @@ def download_many(client, jobs, on_saved=None, status_fn=None, feed=None):
 
 
 # ---------------------------------------------------------------- videos & chunks
+
+# ---------------------------------------------------------------- videos taken off YouTube
+
+# The originals are never deleted: they move to <channel>/gone, and back if the video returns.
+
+GONE_PATH = OUTPUT / "gone.json"  # {"checked": day, "videos": {id: {"slug", "since"}}} of those set aside
+GONE_EVERY_DAYS = 7
+GONE_CODES = (401, 403, 404)  # what YouTube answers for a deleted or a private video
+
+
+def _is_down(vid):
+    """YouTube itself says the video isn't there. Any other answer, or none, is not a yes."""
+    url = "https://www.youtube.com/oembed?format=json&url=https://www.youtube.com/watch?v=" + vid
+    try:
+        with urllib.request.urlopen(url, timeout=30):
+            return False
+    except urllib.error.HTTPError as e:
+        return e.code in GONE_CODES
+    except (OSError, http.client.HTTPException):
+        return False
+
+
+def find_gone(ids, key):
+    """Which of these videos are no longer on YouTube: Google's API leaves them out and YouTube's own page
+    says so too. Raises when the API can't be asked, so that a bad connection never looks like a deletion."""
+    ids = sorted(ids)
+    parts = [ids[i:i + 50] for i in range(0, len(ids), 50)]
+
+    def up(part):
+        d = _yt_api("videos", {"part": "id", "id": ",".join(part), "maxResults": 50}, key)
+        return {it["id"] for it in d["items"]}
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        there = set().union(*ex.map(up, parts))
+        missing = [i for i in ids if i not in there]
+        return {i for i, down in zip(missing, ex.map(_is_down, missing)) if down}
+
+
+def _move_gone(ch, vid, back=False):
+    """Set a video's transcript and tags aside, or put them back."""
+    p = cpaths(ch)
+    for kind in ("raw", "tags"):
+        here, there = p[kind] / f"{vid}.json", p["base"] / "gone" / kind / f"{vid}.json"
+        src, dst = (there, here) if back else (here, there)
+        if src.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            replace_file(src, dst)
+
+
+def gone_step(channels):
+    """Update step, once a week: look for videos taken off YouTube and offer to take them out of the
+    archive. The rest of the Update then drops them from the search, and the next Publish from the website."""
+    key, rec, today = need_key("YOUTUBE_API_KEY"), read_obj(GONE_PATH), datetime.now()
+    since = lambda day: (today - datetime.fromisoformat(day)).days  # noqa: E731
+    if not key or os.getenv("AUTO_YES") == "1" or rec.get("checked") and since(rec["checked"]) < GONE_EVERY_DAYS:
+        return
+    out, by_slug = rec.setdefault("videos", {}), {ch["slug"]: ch for ch in channels}
+    have = {ch["slug"]: raw_ids(ch) for ch in channels}
+    try:
+        status("    checking which videos are still on YouTube ...")
+        gone = find_gone(set(out).union(*have.values()), key)
+    except Exception as e:
+        warn(f"  (couldn't check for videos taken off YouTube: {_redact(str(e))[:100]})")
+        return
+    finally:
+        status_done()
+    for vid, r in list(out.items()):
+        ch = by_slug.get(r["slug"])
+        if not ch:
+            continue
+        if vid not in gone:  # it's on YouTube again
+            _move_gone(ch, vid, back=True)
+            del out[vid]
+    day = today.strftime("%Y-%m-%d")
+    write_json(GONE_PATH, {**rec, "checked": day})
+    found = {slug: sorted(ids & gone) for slug, ids in have.items() if ids & gone}
+    if not found:
+        return
+    lines = []
+    for slug, ids in found.items():
+        lines += [full_name(by_slug[slug])]
+        for vid in ids:
+            v = read_obj(cpaths(by_slug[slug])["raw"] / f"{vid}.json")
+            lines.append(f"  {v.get('date') or ''}  {link(vid)}  {v.get('title') or ''}")
+    (OUTPUT / "gone_videos.txt").write_text("\n".join(lines), encoding="utf-8")
+    say(f"\n{plural(sum(map(len, found.values())), 'video')} no longer on YouTube ("
+        + ", ".join(f"{channel_label(by_slug[s])} {len(i):,}" for s, i in found.items())
+        + "). List: output\\gone_videos.txt")
+    if yes("Take them out of the archive? (the original transcripts are kept)"):
+        for slug, ids in found.items():
+            for vid in ids:
+                out[vid] = {"slug": slug, "since": day}
+        write_json(GONE_PATH, {**rec, "checked": day})  # first, so a stop halfway can't download them again
+        for slug, ids in found.items():
+            for vid in ids:
+                _move_gone(by_slug[slug], vid)
+        ok("Taken out. The website drops them at the next Publish.")
+
 
 def raw_ids(ch):
     """Video ids with a downloaded transcript, from file names alone (no file is opened)."""
@@ -3295,6 +3394,7 @@ def kw_index_channel(ch, status_fn=None):
             if c["chunk_id"] not in have:
                 new.append(c)
     stale = [rid for cid, rid in have.items() if cid not in current]
+    con.execute("PRAGMA secure_delete = ON")  # or the words stay readable in the file that is published
     for rid in stale:
         con.execute("DELETE FROM fts WHERE rowid = ?", (rid,))
         con.execute("DELETE FROM info WHERE rowid = ?", (rid,))
@@ -4114,6 +4214,9 @@ def _update(settings, unattended, only=None):
         n = recover_batches(client, ch)
         if n:
             ok(f"  {channel_label(ch)}: collected {plural(n, 'transcript')} that finished on Apify while this PC was off or offline")
+
+    if not unattended and not only:
+        gone_step(all_ch)
 
     # 2. one cost summary, one confirmation
     head("Plan")
