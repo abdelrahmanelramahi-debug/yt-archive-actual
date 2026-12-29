@@ -4991,15 +4991,18 @@ _AR_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{AR_MODEL}:b
 _ar_seen, _ar_lock = {}, Lock()  # question -> its vector
 
 
-def _gemini_embed(texts, timeout=60):
-    """One unit vector per text. The key goes in a header, never in the address, so no log can hold it."""
+def _gemini_embed(texts, timeout=60, usage=None):
+    """One unit vector per text; the tokens Google counted are appended to `usage`. The key goes in a header, never in the address, so no log can hold it."""
     import numpy as np
     body = json.dumps({"requests": [{"model": f"models/{AR_MODEL}", "content": {"parts": [{"text": t}]},
                                      "embedContentConfig": {"outputDimensionality": AR_DIM}} for t in texts]})
     req = urllib.request.Request(_AR_URL, body.encode("utf-8"), {
         "Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"].strip()})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        v = np.array([e["values"] for e in json.load(r)["embeddings"]], dtype=np.float32)
+        d = json.load(r)
+    if usage is not None:
+        usage.append(int((d.get("usageMetadata") or {}).get("promptTokenCount") or 0))
+    v = np.array([e["values"] for e in d["embeddings"]], dtype=np.float32)
     return v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-9)
 
 
@@ -8765,40 +8768,66 @@ def meaning_bulk(settings, missing, cap):
     return added, total - added
 
 
+MEANING_LOG = OUTPUT / "meaning_log.jsonl"  # one line per piece sent to Google: what, how many, tokens, seconds, retries
+
+
+def _meaning_send(texts):
+    """The vectors of up to 100 texts, their tokens and how many tries it took. Waits and tries again when
+    Google is busy or the connection drops."""
+    waits = (5, 15, 30, 60, 60, None)
+    for tries, wait in enumerate(waits, 1):
+        try:
+            usage = []
+            vecs = _gemini_embed(texts, usage=usage)
+            if len(vecs) != len(texts):
+                raise RuntimeError(f"Google returned {len(vecs)} vectors for {len(texts)} texts")
+            return vecs, (usage or [0])[0] or MEANING_TOKENS * len(texts), tries
+        except OSError as e:  # an HTTP error is one too
+            if wait is None or getattr(e, "code", 0) not in (0, 429, 500, 502, 503, 504):
+                raise
+            time.sleep(wait)
+
+
 def meaning_index(settings, missing):
-    """Give these moments their vectors. Saved every 2,000, so a stop loses little and pays for nothing twice.
-    Stops at the Google budget of an overnight run. Returns how many were done."""
+    """Give these moments their vectors, channel by channel in the order given. Saved every 2,000, so a stop
+    loses little and pays for nothing twice. Stops at the Google budget, where there is one. Returns how many
+    were done."""
     import numpy as np
-    done = 0
-    for ch in settings["channels"]:
-        new = missing.get(ch["slug"], [])
+    done, by_slug = 0, {c["slug"]: c for c in settings["channels"]}
+    for slug, new in missing.items():
+        ch = by_slug[slug]
         for a in range(0, len(new), 2000):
             part, left = new[a:a + 2000], budget_left("google")
             if left is not None:
                 part = part[:int(left / meaning_usd(1))]
             if not part:
                 break
-            texts_of, vecs = _meaning_texts(ch, part), []
-            try:
-                for b in range(0, len(part), 100):
-                    texts = texts_of[b:b + 100]
-                    for wait in (10, 30, 60, None):
-                        try:
-                            vecs.append(_gemini_embed(texts))
-                            break
-                        except urllib.error.HTTPError as e:
-                            if wait is None or e.code not in (429, 500, 502, 503):
-                                raise
-                            time.sleep(wait)
-            finally:  # what Google already did is paid for: keep it, whatever stopped the rest
-                if vecs:
-                    n = sum(map(len, vecs))
-                    _meaning_add(ch, part[:n], meaning_rows(np.vstack(vecs)))
-                    add_spend("google", meaning_usd(n), "search by meaning", ch["slug"])
-                    done += n
+            texts, t0 = _meaning_texts(ch, part), time.time()
+            pieces = [texts[b:b + 100] for b in range(0, len(texts), 100)]
+            got, failed = [], None
+            with ThreadPoolExecutor(5) as ex:
+                for f in [ex.submit(_meaning_send, p) for p in pieces]:
+                    try:
+                        got.append(f.result())
+                    except Exception as e:  # what Google did is paid for: keep it, whatever stopped the rest
+                        got.append(None)
+                        failed = failed or e
+            ok_ids = [i for b, r in enumerate(got) if r for i in part[b * 100:(b + 1) * 100]]
+            if ok_ids:
+                vecs, tokens = np.vstack([r[0] for r in got if r]), sum(r[1] for r in got if r)
+                _meaning_add(ch, ok_ids, meaning_rows(vecs))
+                add_spend("google", tokens / 1e6 * MEANING_USD, "search by meaning", slug)
+                done += len(ok_ids)
+                with open(MEANING_LOG, "a", encoding="utf-8") as f:
+                    f.write(json.dumps({"when": datetime.now().isoformat(timespec="seconds"), "channel": slug,
+                                        "sent": len(part), "kept": len(ok_ids), "tokens": tokens,
+                                        "chars": sum(map(len, texts)), "seconds": round(time.time() - t0, 1),
+                                        "retries": sum(r[2] - 1 for r in got if r), "first": ok_ids[0], "last": ok_ids[-1],
+                                        "error": type(failed).__name__ + str(getattr(failed, "code", "")) if failed else None}) + "\n")
+            if failed:
+                raise failed
             status(f"    {channel_label(ch)[:20]:<20} {bar(a + len(part), len(new), 18)}  {a + len(part):,}/{len(new):,} by meaning")
-        if new:
-            status_done()
+        status_done()
     return done
 
 
@@ -8819,43 +8848,74 @@ def meaning_step(settings):
 
 
 def meaning_cli(settings, args):
-    """`python app.py meaning <speaker id>|all` - also cover another speaker (or everyone) with search by meaning,
-    from now on. Says what it costs and asks first. Update keeps it going, Publish puts it live."""
+    """`python app.py meaning [fast] <speaker id | channel>... | all` - also cover these with search by meaning,
+    from now on, in the order given. Says what it costs and asks first. A big job goes at Google's half price,
+    which takes hours to a day; `fast` pays the normal price instead. Update keeps it going, Publish puts it live."""
     if not need_key("GEMINI_API_KEY"):
         err("Add GEMINI_API_KEY to .env first.")
         return
-    cover = list(settings.get("meaning_speakers") or [])
-    if args and args[0] != "all" and args[0] not in cover:
-        cover.append(args[0])
-    missing, _ = meaning_covers({**settings, "meaning_speakers": cover}, everyone=args[:1] == ["all"])
+    fast, args = "fast" in args, [a for a in args if a != "fast"]
+    kw = [c["slug"] for c in settings["channels"] if c.get("search") == "keyword"]
+    slugs = kw if "all" in args else [a for a in args if a in kw]
+    speakers = {p["id"] for p in read_obj(SPEAKERS_PATH).get("speakers") or []}
+    wrong = [a for a in args if a != "all" and a not in kw and a not in speakers]
+    if wrong:
+        err(f"Not an Arabic channel or a speaker: {', '.join(wrong)}")
+        return
+    cover = list(dict.fromkeys(list(settings.get("meaning_speakers") or []) + [a for a in args if a in speakers and a not in kw]))
+    want = {**settings, "meaning_speakers": cover,
+            "channels": [{**c, "meaning": True} if c["slug"] in slugs else c for c in settings["channels"]]}
+    found, _ = meaning_covers(want)
+    missing = {s: found[s] for s in dict.fromkeys(slugs + list(found)) if s in found}
     n = sum(map(len, missing.values()))
-    bulk = n >= 20_000  # half price, but hours instead of minutes
+    big = n >= 20_000
+    bulk = big and not fast
+    cap = None
     if n:
-        say(f"{n:,} moments to add, about {money(meaning_usd(n) / (2 if bulk else 1))} on your Google account.")
+        usd = meaning_usd(n) / (2 if bulk else 1)
+        say(f"{n:,} moments to add, about {money(usd)} on your Google account.")
         if bulk:
             say(f"At Google's half price it takes about {n / 45_000:.0f} hours. Keep this window open and the laptop on. If it stops,\n"
                 "run the same command again: it carries on, and nothing is paid for twice. You can still use Update meanwhile.")
-            cap = ask_money("Stop at", round(meaning_usd(n) / 2 * 1.05, 2))
+        if big:
+            cap = ask_money("Stop at", round(usd * 1.05, 2))
         if not yes("Go ahead?"):
             return
-    if bulk:
         keep_awake(True)
         try:
-            _, left = meaning_bulk(settings, missing, cap)
+            if bulk:
+                meaning_bulk(settings, missing, cap)
+            else:
+                _meaning_now(settings, missing, cap)
         finally:
             keep_awake(False)
-        if left:
-            warn(f"{left:,} moments are left. Run the same command again to carry on.")
-            return
-        missing, settings = {}, load_settings()  # hours later: keep what changed in the settings meanwhile
-    if args[:1] == ["all"]:
-        for ch in settings["channels"]:
-            if ch.get("search") == "keyword":
-                ch["meaning"] = True
-    settings["meaning_speakers"] = cover
+    # hours may have passed: read the settings again, and only promise Update what is finished
+    settings = load_settings()
+    left, _ = meaning_covers({**want, "channels": [c for c in want["channels"] if c["slug"] in kw]})
+    for ch in settings["channels"]:
+        if ch["slug"] in slugs and not left.get(ch["slug"]):
+            ch["meaning"] = True
+    if not left:
+        settings["meaning_speakers"] = cover
     save_settings(settings)
-    meaning_index(settings, missing)
-    ok("Up to date. Publish (p) puts it on the website.")
+    if left:
+        warn(f"{sum(map(len, left.values())):,} moments are left ({', '.join(left)}). Run the same command again to carry on.")
+    else:
+        ok("Up to date. Publish (p) puts it on the website.")
+
+
+def _meaning_now(settings, missing, cap):
+    """meaning_index under the Update lock (both add to the same files), with its own spending limit."""
+    global BUDGET
+    with UpdateLock() as free:
+        if not free:
+            err("An update is running in another window. Let it finish first.")
+            return
+        BUDGET = {"apify": 0, "claude": 0, "google": cap, "start": datetime.now().isoformat(timespec="seconds")} if cap else None
+        try:
+            meaning_index(settings, missing)
+        finally:
+            BUDGET = None
 
 
 def find_channel(settings, key):
