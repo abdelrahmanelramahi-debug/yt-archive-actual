@@ -6522,7 +6522,7 @@ POSITION: one plain sentence with his position on exactly what was asked, with i
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
-Give no POINT or up to three, only what helps the one asking and is clear in his own words. If his answer to the SAME question changed over time, say so in POSITION with the dates, latest first. A year in a title, Hijri ones included, is when it was said; the date after the title is only when the video went up, which can be years later: with nothing but upload dates, or when the two answers are about different cases, give both and don't call either the later one.
+Give no POINT or up to three, only what helps the one asking and is clear in his own words. If his answer to the SAME question changed over time, say so in POSITION with the dates, latest first. A year in a title, Hijri ones included, is when it was said; the date after the title is only when the video went up, which can be years later: with nothing but upload dates, give both answers without a year and call neither the later one, and likewise when the two are about different cases.
 {language}
 
 {lines}"""
@@ -6610,15 +6610,16 @@ _PANEL_TURN = re.compile(r"\b(?:but|only|rather|instead|though|while|whereas)\b|
 
 # "None of them rules on someone who already ate it": what was read is never all there is.
 _PANEL_NOBODY = re.compile(
-    r"^(?:(?:but|however|also),? )?(?:none of (?:them|these|the (?:scholars|speakers))|no (?:scholar|speaker|one)(?: here)?|nobody|neither(?: of them)?) (?:\w+ )?"
+    r"^(?:(?:but|however|also),? )?(?:none of (?:them|these|the (?:scholars|speakers))|no (?:scholar|speaker|one)(?: here)?|nobody(?: here)?|neither(?: of them)?) (?:\w+ )?"
     r"(?:(?:rules?|ruled)(?! (?:out|that|it))|address(?:es|ed)?|speaks?|spoke|mentions?|mentioned|discuss(?:es|ed)?|answers?|answered|(?:says?|said|states?|stated) (?:whether|anything)|(?:gives?|gave) (?:a|any) (?:\w+ )?(?:ruling|answer|view))\b"
     r"|^و?(?:لم|لا) (?:يتكلم|يتحدث|يذكر|يتطرق|يتعرض|يفت|يفتي|يحكم|يجب|ينص|يصرح) (?:أحد|احد|أي)", re.I)
 
 
 def _panel_verdict(text):
-    """The verdict without a sentence saying that nobody rules on something, unless it is all there is."""
+    """The verdict without a sentence saying that nobody rules on something, unless it goes on
+    to someone's ruling, with its number, or is all there is."""
     sentences = re.split(r"(?<!\bDr\.)(?<=[.!?؟])\s+", text)
-    return " ".join(x for x in sentences if not _PANEL_NOBODY.search(x) or _PANEL_TURN.search(x)) or text
+    return " ".join(x for x in sentences if not _PANEL_NOBODY.search(x) or re.search(r"\[\d", x)) or text
 
 
 def _panel_position(part):
@@ -6676,7 +6677,9 @@ def _panel_answer(ctx, q, desk, found, timing):
         name, windows, texts, flagged, known = job
         try:
             text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
-                q=q, name=name, flagged=flagged, language=language, lines="\n\n".join(windows)), "medium")
+                q=q, name=name, flagged=flagged, language=language,
+                # the bare date reads as the day he said it, whatever the prompt says
+                lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows))), "medium")
         except Exception as e:
             if is_credit_error(e):
                 raise
