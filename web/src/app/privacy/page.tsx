@@ -28,6 +28,10 @@ export default function PrivacyPage() {
           time.
         </li>
         <li>
+          <strong>Your starred scholars.</strong> If you star scholars, the list is kept with your account so
+          their answers come first. Remove a star and it is gone from the list.
+        </li>
+        <li>
           <strong>Usage count.</strong> We keep a simple daily count of how many answers you&rsquo;ve
           requested, to enforce the free daily limit. It resets each day.
         </li>

@@ -482,6 +482,8 @@ function ModePicker({ modes, mode, onChange, showCost = false }: { modes: Mode[]
   );
 }
 
+const FAVOURITES_MAX = 5; // as in lib/firebase-admin.ts, which this page can't import
+
 // Who to search. Everyone by default; picking a sheikh covers all their videos, on their own channel and on
 // the shared ones they appear on. What isn't one person's (a dawah channel, the few videos on a shared
 // channel that name nobody we list) is picked as a channel, in its own group underneath.
@@ -490,6 +492,8 @@ function SpeakerPicker({
   channels,
   selected,
   onChange,
+  favourites,
+  onStar,
   compact,
   dropUp = true,
 }: {
@@ -497,6 +501,8 @@ function SpeakerPicker({
   channels: Channel[];
   selected: Set<string>;
   onChange: (next: Set<string>) => void;
+  favourites: string[]; // the scholars this account starred: first in its answers, and at the top here
+  onStar: (id: string) => void;
   compact?: boolean;
   dropUp?: boolean;
 }) {
@@ -563,8 +569,11 @@ function SpeakerPicker({
   const shown = speakers
     .filter((s) => !want || [s.name, s.en, s.ar].some((n) => foldName(n || "").includes(want)))
     .sort((a, b) => b.videos - a.videos);
+  const starred = favourites.filter((id) => speakers.some((s) => s.id === id));
+  const full = starred.length >= FAVOURITES_MAX;
   const groups = [
-    { key: "speakers.people", list: shown.filter((s) => s.person) },
+    { key: "speakers.starred", list: starred.flatMap((id) => shown.filter((s) => s.id === id)) },
+    { key: "speakers.people", list: shown.filter((s) => s.person && !starred.includes(s.id)) },
     { key: "speakers.channels", list: shown.filter((s) => !s.person) },
   ].filter((g) => g.list.length);
 
@@ -636,6 +645,9 @@ function SpeakerPicker({
               </>
             )}
           </div>
+          <p className="px-2 pb-1 pt-0.5 text-[11px] leading-snug text-muted">
+            {full ? t("speakers.starFull", { n: FAVOURITES_MAX }) : t("speakers.starHint")}
+          </p>
           {groups.length === 0 && <p className="px-2 py-3 text-sm text-faint">{t("speakers.noMatch")}</p>}
           {groups.map((g) => (
             <div key={g.key}>
@@ -662,6 +674,22 @@ function SpeakerPicker({
                         )}
                       </span>
                     </label>
+                    {s.person && (
+                      <button
+                        type="button"
+                        onClick={() => onStar(s.id)}
+                        disabled={full && !starred.includes(s.id)}
+                        aria-pressed={starred.includes(s.id)}
+                        aria-label={`${t("speakers.star")}: ${channelName(s, lang)}`}
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg transition disabled:opacity-30 ${
+                          starred.includes(s.id) ? "text-accent" : "text-faint hover:text-accent"
+                        }`}
+                      >
+                        <svg width="17" height="17" viewBox="0 0 24 24" fill={starred.includes(s.id) ? "currentColor" : "none"} aria-hidden>
+                          <path d="m12 3.5 2.6 5.3 5.9.9-4.25 4.1 1 5.8L12 16.9l-5.25 2.7 1-5.8L3.5 9.7l5.9-.9L12 3.5Z" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+                        </svg>
+                      </button>
+                    )}
                     {/* everyone starts ticked, so this is the one-tap way to a single sheikh */}
                     <button
                       type="button"
@@ -927,6 +955,8 @@ export default function Home() {
   const [modes, setModes] = useState<Mode[]>([]);
   const [speakers, setSpeakers] = useState<Speaker[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set()); // speaker ids
+  const [favourites, setFavourites] = useState<string[]>([]); // speaker ids this account starred, first starred first
+  const starring = useRef<Promise<void>>(Promise.resolve()); // stars are saved one after another, so the last tap wins
   const [answerSearched, setAnswerSearched] = useState<string | null>(null); // the displayed answer's "searched only"
   const [reconnecting, setReconnecting] = useState(false); // the answer being written lost its connection
   const [limitHit, setLimitHit] = useState(false); // the error shown is the daily limit: asking again won't help
@@ -993,6 +1023,26 @@ export default function Home() {
   function pickSpeakers(next: Set<string>) {
     setSelected(next);
     remember("speakers", next.size && next.size < speakers.length ? JSON.stringify([...next]) : null);
+  }
+
+  // kept with the account, so they hold on every device and in the connector
+  function star(id: string) {
+    const before = favourites;
+    const next = before.includes(id) ? before.filter((x) => x !== id) : [...before, id].slice(0, FAVOURITES_MAX);
+    setFavourites(next);
+    starring.current = starring.current.then(async () => {
+      try {
+        const token = await idToken();
+        const r = await fetch("/api/favourites", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+          body: JSON.stringify({ favourites: next }),
+        });
+        if (!r.ok) throw new Error();
+      } catch {
+        setFavourites((now) => (now === next ? before : now)); // not saved: don't show a star that isn't there
+      }
+    });
   }
 
   // start collapsed on phones (where it's a full-screen overlay) and on tablets, where it would squeeze the page
@@ -1575,6 +1625,7 @@ export default function Home() {
         setChannels(chs);
         const sps: Speaker[] = Array.isArray(d.speakers) ? d.speakers : [];
         setSpeakers(sps);
+        setFavourites(Array.isArray(d.favourites) ? d.favourites.filter((x: unknown): x is string => typeof x === "string") : []);
         // the sheikhs chosen last time, or everyone
         let kept: string[] = [];
         try {
@@ -2165,7 +2216,7 @@ export default function Home() {
                   )}
                   {!chatView && <StyleToggle value={style} onChange={setStyle} />}
                   {speakers.length > 0 && (
-                    <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={pickSpeakers} compact dropUp={landing || chatActive} />
+                    <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={pickSpeakers} favourites={favourites} onStar={star} compact dropUp={landing || chatActive} />
                   )}
                   <ModeDropup
                     modes={displayModes}
@@ -2188,7 +2239,7 @@ export default function Home() {
                       {t("controls.speakerCount", { n: selected.size, s: selected.size === 1 ? "" : "s" })}
                     </p>
                   )}
-                  {speakers.length > 0 && <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={pickSpeakers} />}
+                  {speakers.length > 0 && <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={pickSpeakers} favourites={favourites} onStar={star} />}
                 </div>
                 <div className="flex flex-col items-end gap-2">
                   {!chatView && <ModeExplainer modes={displayModes} showCost={isAdmin} />}
