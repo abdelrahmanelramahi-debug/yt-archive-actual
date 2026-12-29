@@ -85,6 +85,7 @@ PARALLEL_BATCHES = 8          # live download parallelism: seeded then auto-tune
 PARALLEL_CEILING = 24         # hard ceiling for the auto-tuner (YouTube blocks before Apify's run limit)
 MINUTES_PER_BATCH = 4         # observed: one batch of 50 takes ~4 min on Apify
 MAX_FAIL_ATTEMPTS = 3
+CAPTION_WAIT_DAYS = 30        # YouTube can add captions days after an upload: a "no captions" newer than this is tried again
 DEEP_THRESHOLD = 19500        # the YouTube Data API only exposes ~20k uploads; above this, list the full history with yt-dlp
 
 SEED_TOPICS = [
@@ -815,8 +816,9 @@ def _ensure_ytdlp():
         FREE_LIST["ok"] = False
 
 
-def free_list_tab(ch, tab, limit, label):
+def free_list_tab(ch, tab, limit, label, known=()):
     """List one channel tab (videos / shorts / streams) with yt-dlp. No Apify cost.
+    limit: stop after this many, once a video in `known` (ids already in the list) has come by.
     Returns (records, channel name, complete). If YouTube stops it partway, what was found is kept
     and complete is False. Raises only if nothing could be listed."""
     import yt_dlp
@@ -832,7 +834,7 @@ def free_list_tab(ch, tab, limit, label):
     opts = {"extract_flat": "in_playlist", "quiet": True, "no_warnings": True, "skip_download": True,
             "logger": Quiet(), "socket_timeout": 30, "retries": 10, "extractor_retries": 5,
             "extractor_args": {"youtubetab": {"approximate_date": [""]}}}
-    t0, out, name, seen, complete = time.time(), [], None, 0, True
+    t0, out, name, seen, complete, reached = time.time(), [], None, 0, True, False
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False, process=False) or {}
@@ -854,7 +856,8 @@ def free_list_tab(ch, tab, limit, label):
                                 "views": e.get("view_count"), "likes": None, "comments": None,
                                 "durationSeconds": e.get("duration"),
                                 "description": (e.get("description") or "")[:3000]})
-                if limit and seen >= limit:
+                reached = reached or bool(e and e.get("id") in known)
+                if limit and seen >= limit and reached:
                     break
     except Exception as e:
         if "does not have a" in str(e) and "tab" in str(e):
@@ -945,16 +948,19 @@ def _playlist_meta(pid, key):
         return None
 
 
-def data_api_list(ch, key, mode):
+def data_api_list(ch, key, mode, known=frozenset()):
     """List a channel (or a specific playlist) with the YouTube Data API: fast and free within Google's
-    daily quota, with exact upload dates. Returns (records, name, complete); videos, shorts, ended lives."""
+    daily quota, with exact upload dates. Returns (records, name, complete); videos, shorts, ended lives.
+    "recent" reads at least the newest 120 and goes on until it meets a video in `known` (ids already in the
+    list), so nothing is missed on a channel that posts a lot of Shorts or after weeks without an Update."""
     if ch.get("playlist"):
         up, name = ch["playlist"], ch.get("name") or ch.get("handle")
     else:
         up, name = _uploads_playlist(ch, key)
     if not up:
         raise RuntimeError("channel not found via Data API")
-    limit = None if mode == "full" else 120
+    # a playlist is in its owner's order, often with the new videos last, so it is always read whole
+    limit = None if mode == "full" or ch.get("playlist") else 120
     ids, token, t0 = [], None, time.time()
     while True:
         params = {"part": "contentDetails", "playlistId": up, "maxResults": 50}
@@ -968,10 +974,8 @@ def data_api_list(ch, key, mode):
         el = int(time.time() - t0)
         status(f"    {channel_label(ch)}: listing via Data API: {len(ids):,} found · {el // 60}m {el % 60:02d}s")
         token = d.get("nextPageToken")
-        if not token or (limit and len(ids) >= limit):
+        if not token or (limit and len(ids) >= limit and not known.isdisjoint(ids)):
             break
-    if limit:
-        ids = ids[:limit]
     status(f"    {channel_label(ch)}: fetching details for {len(ids):,} videos...")
     recs, lock = [], Lock()
 
@@ -1012,6 +1016,7 @@ def fetch_listing(client, ch, plan, confirm=None):
     Lists free with the YouTube Data API (if YOUTUBE_API_KEY is set) or yt-dlp; Apify is the paid backup."""
     meta, videos = load_listing(ch)
     by_id = {v["videoId"]: v for v in videos}
+    known = frozenset(by_id)  # a check for new uploads reads back until it meets one of these
     added = 0
     steps = []
     vs = {k: m for k, m in plan.items() if k in ("video", "short")}
@@ -1027,7 +1032,7 @@ def fetch_listing(client, ch, plan, confirm=None):
     use_api = api_key and (chan_mode == "recent" or not ch.get("_big"))
     if use_api:
         try:
-            api_recs, api_name, _ = data_api_list(ch, api_key, chan_mode)
+            api_recs, api_name, _ = data_api_list(ch, api_key, chan_mode, known)
         except Exception as e:
             warn(f"    YouTube Data API listing didn't work ({str(e).splitlines()[0][:120]}); using yt-dlp.")
             api_recs = None
@@ -1049,7 +1054,7 @@ def fetch_listing(client, ch, plan, confirm=None):
                 recs = []
                 for tab in tabs:
                     limit = None if mode == "full" else (20 if tab != "videos" else 60)
-                    got, nm, done = free_list_tab(ch, tab, limit, label)
+                    got, nm, done = free_list_tab(ch, tab, limit, label, known)
                     recs += got
                     name = name or nm
                     complete = complete and done
@@ -1066,6 +1071,8 @@ def fetch_listing(client, ch, plan, confirm=None):
                 continue
             try:
                 recs, name = apify_list(client, ch, kind, mode, covers, label)
+                # the paid backup reads a fixed number: if it met nothing known, there may be a gap below
+                complete = mode == "full" or not known or any(r["videoId"] in known for r in recs)
             except Exception as e:
                 err(f"    could not list {what}: {e}")
                 continue
@@ -1087,10 +1094,11 @@ def fetch_listing(client, ch, plan, confirm=None):
                 by_id[rec["videoId"]] = rec
                 added += 1
         if not complete:
-            warn(f"    YouTube cut the listing short after {got:,} {what}. Those are kept; the rest is picked up"
+            warn(f"    The listing stopped after {got:,} {what}. Those are kept; the rest is picked up"
                  f" next update.")
-            if mode == "full":
-                continue  # stays unfinished, so the next update scans the whole channel again (free)
+            for k in covers:  # unfinished, so the next update scans the whole channel (free)
+                meta.setdefault("fetched", {})[k] = False
+            continue
         if mode == "full" and got == 0 and kind == "uploads":
             warn(f"    nothing found for {ch['handle']} ({what}). If this is wrong, check the handle.")
         for k in covers:
@@ -1145,7 +1153,23 @@ def pending_transcripts(ch):
     failed = load_failed(ch)
     return [v for v in videos
             if not (p["raw"] / f"{v['videoId']}.json").exists()
-            and failed.get(v["videoId"], {}).get("attempts", 0) < MAX_FAIL_ATTEMPTS]
+            and (failed.get(v["videoId"], {}).get("attempts", 0) < MAX_FAIL_ATTEMPTS
+                 or captions_may_come(v, failed[v["videoId"]]))]
+
+
+def captions_may_come(v, f):
+    """A video that had no captions when it was tried, but is new enough that YouTube may have added them since.
+    Tried at most once a day (a failed try is free). Failures saved before the day of the try was kept ("tried")
+    may be of videos that were new back then, so those get one more try for three months after the upload."""
+    if not _permanent_fail(f.get("reason")):
+        return False
+    try:
+        age = (datetime.now() - datetime.fromisoformat((v.get("date") or "")[:10])).days
+    except ValueError:
+        return False
+    if not f.get("tried"):
+        return age <= CAPTION_WAIT_DAYS * 3
+    return age <= CAPTION_WAIT_DAYS and f["tried"] < datetime.now().strftime("%Y-%m-%d")
 
 
 def norm_segments(segs, duration=None):
@@ -1173,8 +1197,8 @@ def pending_path(ch):
 
 
 def _permanent_fail(reason):
-    """A failure that is the video's own (no captions on YouTube), not rate-limiting: don't retry it,
-    and don't let it look like YouTube pushing back to the download speed tuner."""
+    """A failure that is the video's own (no captions on YouTube), not rate-limiting: don't retry it
+    (except while it is new, see captions_may_come), and don't let it look like YouTube pushing back to the download speed tuner."""
     r = str(reason or "").lower()
     return any(w in r for w in ("disabled", "no native caption", "no caption",
                                 "language_not_found", "language not found", "no transcript"))
@@ -1236,6 +1260,7 @@ def save_batch_items(ch, items, meta, part_ids, failed, run_ok=True):
             else:
                 f = failed.setdefault(vid, {"attempts": 0})
                 f["reason"] = it.get("errorMessage") or "no transcript"
+                f["tried"] = datetime.now().strftime("%Y-%m-%d")
                 f["attempts"] = MAX_FAIL_ATTEMPTS if _permanent_fail(f["reason"]) else f["attempts"] + 1
         except Exception:
             continue
@@ -4396,7 +4421,7 @@ def run_summary(channels, before, run_start, run_iso, left, fails):
     say(f"\n  Spent this run   Apify {money(sa)} · Claude {money(sc)}" + (f" · Google {money(sg)}" if sg else ""))
     say(f"  Time             {fmt_duration(time.time() - run_start)}")
     if fails:
-        say(f"  {D}Skipped for good: {plural(fails, 'video')} with no captions on YouTube{X}")
+        say(f"  {D}No captions on YouTube: {plural(fails, 'video')}, skipped (new ones are tried again for a month){X}")
     if left:
         say(f"  {Y}Still to download: {plural(left, 'transcript')}. Run Update again later "
             f"(e.g. after your Apify credit resets).{X}")
@@ -8408,10 +8433,12 @@ def channel_menu(settings):
                 say(f"{D}The website shows it after you push settings.json and it redeploys (~2 min).{X}")
                 if yes("Push this change to the website now?"):
                     try:
+                        _sync_for_push(settings)
                         _git_push_paths(["settings.json"], f"data: rename {ch['slug']}")
                         ok("Pushed - the new name shows after the redeploy.")
-                    except (subprocess.CalledProcessError, FileNotFoundError):
-                        warn("Could not push automatically - open GitHub Desktop and push settings.json.")
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+                        warn(f"Could not push automatically ({_why_git(e)}) - open GitHub Desktop and push settings.json.")
+                    return  # the settings may have been read again, so `ch` may no longer be the one in use
         save_settings(settings)
 
 
@@ -8729,6 +8756,124 @@ def _upload_release_asset(path, token):
         print()  # finish the progress line
 
 
+def _git(*args, check=True):
+    """One git command in this folder; returns what it printed. Never waits for a typed password."""
+    r = subprocess.run(["git", *args], cwd=str(ROOT), capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=300, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    if check and r.returncode:
+        raise subprocess.CalledProcessError(r.returncode, ["git", *args], r.stdout, r.stderr)
+    return r.stdout.strip() if check else r
+
+
+def _why_git(e):
+    lines = [x for x in str(getattr(e, "stderr", "") or e).strip().splitlines() if x.strip()]
+    return _redact(next((x for x in lines if x.startswith(("fatal", "error", " !"))), lines[0] if lines else "?"))[:200]
+
+
+_GONE = object()
+
+
+def _merge_settings(old, mine, new):
+    """The settings with both sides' changes since `old`: this computer's (mine) and GitHub's (new), setting by
+    setting and channel by channel. Raises when both changed the same one differently."""
+    def same(a, b):
+        return a == b and (not isinstance(a, dict) or not isinstance(b, dict) or list(a) == list(b))  # order counts
+
+    if same(new, old) or same(mine, new):
+        return mine
+    if same(mine, old):
+        return new
+    sides = (old, mine, new)
+    if all(isinstance(x, list) and all(isinstance(c, dict) and c.get("slug") for c in x) for x in sides):
+        return list(_merge_settings(*({c["slug"]: c for c in x} for x in sides)).values())
+    if not all(isinstance(x, dict) for x in sides):
+        raise RuntimeError("the same setting was changed both here and on GitHub")
+    moved = [k for k in mine if k in old] != [k for k in old if k in mine]  # the order was changed here
+    first, second = (mine, new) if moved else (new, mine)
+    both = {k: _merge_settings(*(x.get(k, _GONE) for x in sides)) for k in [*first, *(k for k in second if k not in first)]}
+    return {k: v for k, v in both.items() if v is not _GONE}
+
+
+def get_latest(lock=True):
+    """Bring this folder up to date with GitHub, keeping the channels and settings changed here. Returns the names
+    of the files that changed ([] = it was current). Raises, with everything left as it was, when it can't."""
+    guard = UpdateLock() if lock else None
+    if guard and not guard.__enter__():
+        raise RuntimeError("an update is running in another window")
+    try:
+        _git("fetch", "-q")
+        old = _git("rev-parse", "HEAD")
+        if _git("rev-list", "--count", "HEAD..@{u}") == "0":
+            return []
+        ahead = _git("rev-list", "--count", "@{u}..HEAD") != "0"
+        mine = None
+        if _git("diff", "--quiet", "HEAD", "--", "settings.json", check=False).returncode:
+            mine = SETTINGS_PATH.read_bytes()
+            SETTINGS_PATH.with_suffix(".json.bak").write_bytes(mine)
+        try:
+            if mine is not None:
+                _git("checkout", "HEAD", "--", "settings.json")
+            if ahead:  # e.g. a publish whose push was refused: put it on top of what is new
+                try:
+                    _git("rebase", "-q", "@{u}")
+                except subprocess.CalledProcessError:
+                    _git("rebase", "--abort", check=False)
+                    raise
+            else:
+                _git("merge", "-q", "--ff-only", "@{u}")
+            if mine is not None:
+                save_settings(_merge_settings(json.loads(_git("show", f"{old}:settings.json")), json.loads(mine),
+                                              json.loads(_git("show", "HEAD:settings.json"))))
+        except BaseException:
+            if mine is not None:
+                _git("checkout", "HEAD", "--", "settings.json", check=False)
+            if _git("rev-parse", "HEAD") != old:
+                _git("reset", "-q", "--keep", old)
+            if mine is not None:
+                SETTINGS_PATH.write_bytes(mine)
+            raise
+        return _git("diff", "--name-only", old, "HEAD").splitlines()
+    finally:
+        if guard:
+            guard.__exit__(None, None, None)
+
+
+def get_latest_cli():
+    """`python app.py latest` - what START.bat runs first. Never stops the terminal from opening."""
+    if not (ROOT / ".git").exists():
+        return
+    try:
+        if get_latest():
+            ok("La Tafti was updated to the latest version.")
+    except Exception as e:
+        warn(f"Couldn't get the latest version ({_why_git(e)}). Carrying on with the one on this computer.")
+
+
+def _sync_for_push(settings, lock=True):
+    """get_latest for a push from the menu: the settings in memory follow the file, or the next save would undo
+    what came from GitHub."""
+    changed = get_latest(lock)
+    if changed:
+        settings.clear()
+        settings.update(load_settings())
+    return changed
+
+
+def _ready_to_publish(settings):
+    """Before the long upload: will the push at its end go through, and is this the newest code?"""
+    try:
+        changed = _sync_for_push(settings)
+        _git("push", "--dry-run")
+    except Exception as e:
+        err(f"Not publishing: the last step, telling the website, wouldn't work ({_why_git(e)}).")
+        say("  Nothing was uploaded, so the website is as it was. Send Claude a screenshot of this.")
+        return False
+    if any(f.endswith((".py", ".txt", ".bat")) and "/" not in f for f in changed):
+        warn("La Tafti was just updated to the latest version. Close this window, open START.bat again and choose p.")
+        return False
+    return True
+
+
 def _git_push_paths(paths, msg):
     """Stage the given paths, commit, and push, using the machine's existing git credentials."""
     subprocess.run(["git", "add", *paths], cwd=str(ROOT), check=True)
@@ -8837,6 +8982,8 @@ def publish_data(settings):
     GitHub data release, and pushes so Railway redeploys and pulls it. With no GITHUB_TOKEN in .env
     it just builds the file and prints the manual upload steps instead."""
     import tarfile
+    if os.environ.get("GITHUB_TOKEN") and not _ready_to_publish(settings):
+        return
     # Same file name as the live release asset, so replacing it keeps the download link valid.
     out = ROOT / "archive-data.tar.gz"
     added, missing = 0, []
@@ -8921,12 +9068,20 @@ def publish_data(settings):
     settings["live_data_gb"] = -(-data_bytes // 1_000_000) / 1000  # this size is live now (rounded up)
     save_settings(settings)  # the push below commits it with settings.json
     try:
-        _git_push_settings()
+        for left in (2, 1, 0):  # something may have gone live during the upload, or right now
+            try:
+                _sync_for_push(settings, lock=False)
+                _git_push_settings()
+                break
+            except (subprocess.CalledProcessError, RuntimeError):
+                if not left:
+                    raise
+                time.sleep(5)
         ok("Pushed - Railway is redeploying the brain.")
         say("")
         ok("Done. Your new data is live a couple of minutes after the redeploy finishes.")
-    except (subprocess.CalledProcessError, FileNotFoundError):
-        warn("Data uploaded, but the automatic push did not run.")
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as e:
+        warn(f"Data uploaded, but the automatic push did not run ({_why_git(e)}).")
         warn("Just open GitHub Desktop and push to finish (or the brain won't see new channels).")
 
 
@@ -9368,6 +9523,8 @@ if __name__ == "__main__":
     try:
         if cmd == "menu":
             menu()
+        elif cmd == "latest":  # before the settings are read: they may be about to change
+            get_latest_cli()
         else:
             s = load_settings()
             if cmd == "update":

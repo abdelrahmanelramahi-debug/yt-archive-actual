@@ -14,6 +14,8 @@ Double-click **START.bat**. Everything is in the menu:
 9  Output folder
 ```
 
+START.bat gets the latest version from GitHub each time it opens, and keeps the channels and settings you changed. **p** (Publish) checks that it can finish before it uploads.
+
 **ask.bat** jumps straight to questions.
 
 Update shows the estimated cost and asks before spending. Overnight mode asks only for spending limits at the start, keeps the PC awake, and stops at the limits. If anything stops halfway, run Update again: finished work is never redone or re-paid.
@@ -36,5 +38,5 @@ Don't edit files in `output`: Update regenerates them. `raw` and `tags` hold the
 ## Notes
 
 - Claude's balance can't be read automatically for personal accounts. The tool tracks what it spends; your real balance is at console.anthropic.com/settings/billing.
-- Lives: only finished YouTube streams with captions. A stream from the last day or two may not have captions yet; it's retried on later updates. Streams on Kick or other sites aren't covered.
+- Lives: only finished YouTube streams with captions. A stream from the last day or two may not have captions yet; Update tries again once a day until the video is a month old. Streams on Kick or other sites aren't covered.
 - Non-English channels: set the channel's language, and switch the search model to multilingual in Settings.
