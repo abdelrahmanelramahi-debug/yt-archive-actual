@@ -8,10 +8,13 @@ import shutil
 import socket
 import subprocess
 import sys
+import tarfile
 import tempfile
+import threading
 import time
 import unittest
 import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from tests.test_config import ROOT, dockerfile_sources
@@ -34,6 +37,45 @@ print("SLUG=" + ch["slug"])
 """
 
 
+class PrivateGitHub(BaseHTTPRequestHandler):
+    """Stands in for GitHub's API with one private release, whose archive is in two parts."""
+    token, files, updated, cut, busy = "read-only", [], "1", True, True
+
+    def do_GET(self):
+        auth = self.headers.get("Authorization")
+        if self.path.startswith("/storage/"):  # where GitHub keeps the files: elsewhere, and it gets no token
+            data = self.files[int(self.path[-1])]
+            start = int((self.headers.get("Range") or "bytes=0-")[6:-1])
+            if auth:
+                return self.send_error(400)
+            self.send_response(206 if start else 200)
+            self.send_header("Content-Length", str(len(data) - start))
+            self.end_headers()
+            if self.cut:  # the first download breaks off in the middle
+                type(self).cut = False
+                return self.wfile.write(data[:len(data) // 2])
+            return self.wfile.write(data[start:])
+        if auth != f"Bearer {self.token}":
+            return self.send_error(404)  # what GitHub says about a private repository
+        if self.busy:  # one hiccup on the first question
+            type(self).busy = False
+            return self.send_error(502)
+        if self.path == "/repos/me/data/releases/tags/data-v1":
+            names = ["archive-data.tar.gz.part2", "archive-data.tar.gz"]  # in no particular order
+            body = json.dumps({"assets": [{"id": 1 - i, "name": n, "size": len(self.files[1 - i]), "state": "uploaded",
+                                           "updated_at": self.updated} for i, n in enumerate(names)]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            return self.wfile.write(body)
+        self.send_response(302)
+        self.send_header("Location", "/storage/" + self.path[-1])
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
 class Server(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -46,6 +88,17 @@ class Server(unittest.TestCase):
         self.env = {"PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.dir),
                     "PYTHONUTF8": "1", "HF_HUB_OFFLINE": "1", "BRAIN_KEY": "test-key"}
 
+    def make_data(self):
+        r = subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(CHUNKS)], cwd=self.dir, env=self.env,
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.split("SLUG=")[1].strip()
+
+    def stop(self):
+        self.proc.terminate()
+        self.proc.wait()
+        return (self.dir / "server.log").read_text(encoding="utf-8")
+
     def boot(self, **env):
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
@@ -55,6 +108,7 @@ class Server(unittest.TestCase):
         self.addCleanup(log.close)
         proc = subprocess.Popen(["sh", "deploy/entrypoint.sh"], cwd=self.dir, stdout=log, stderr=log,
                                 env={**self.env, "PORT": str(port), **env})
+        self.proc = proc
         self.addCleanup(proc.wait)
         self.addCleanup(proc.terminate)
         for _ in range(120):
@@ -79,11 +133,7 @@ class Server(unittest.TestCase):
         self.assertFalse(health["ready"])
 
     def test_searches_with_data(self):
-        r = subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(CHUNKS)], cwd=self.dir, env=self.env,
-                           capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        slug = r.stdout.split("SLUG=")[1].strip()
-
+        slug = self.make_data()
         health = self.boot(ANTHROPIC_API_KEY="not-a-real-key")
         self.assertTrue(health["ready"], health)
         self.assertEqual(health["moments"], 2)
@@ -95,6 +145,33 @@ class Server(unittest.TestCase):
                                        "arguments": {"query": "praying in shoes", "arabic_terms": ["صلاه بالحذاء"]}})
         self.assertFalse(found["is_error"], found)
         self.assertIn("vid00000001", found["text"])
+
+    def test_data_from_a_private_release(self):
+        slug = self.make_data()
+        with tarfile.open(self.dir / "a.tar.gz", "w:gz") as tar:
+            tar.add(self.dir / "output" / slug, arcname=slug)
+        shutil.rmtree(self.dir / "output")
+        packed = (self.dir / "a.tar.gz").read_bytes()
+        PrivateGitHub.files = [packed[:len(packed) // 2], packed[len(packed) // 2:]]
+        hub = ThreadingHTTPServer(("127.0.0.1", 0), PrivateGitHub)
+        threading.Thread(target=hub.serve_forever, daemon=True).start()
+        self.addCleanup(hub.server_close)
+        self.addCleanup(hub.shutdown)
+        env = {"ANTHROPIC_API_KEY": "not-a-real-key", "DATA_GITHUB_API": f"http://127.0.0.1:{hub.server_port}",
+               "DATA_ARCHIVE_URL": "https://github.com/me/data/releases/download/data-v1/archive-data.tar.gz"}
+
+        self.assertEqual(self.boot(**env, DATA_ARCHIVE_TOKEN="read-only")["moments"], 2)
+        self.assertIn("data refreshed", self.stop())
+        self.boot(**env, DATA_ARCHIVE_TOKEN="read-only")
+        self.assertIn("unchanged", self.stop())
+
+        PrivateGitHub.updated = "2"  # new data, but the token has run out: what is there stays
+        self.assertEqual(self.boot(**env, DATA_ARCHIVE_TOKEN="run-out")["moments"], 2)
+        log = self.stop()
+        self.assertIn("keeping existing data", log)
+        self.assertNotIn("run-out", log)
+        self.boot(**env, DATA_ARCHIVE_TOKEN="read-only")
+        self.assertIn("data refreshed", self.stop())
 
 
 class ArabicMatching(unittest.TestCase):

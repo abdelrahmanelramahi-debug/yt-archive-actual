@@ -5,6 +5,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
@@ -333,7 +334,7 @@ class Latest(Quiet):
         app.get_latest_cli()
         self.assertIn("Couldn't get the latest", self.said[-1])
 
-    def publish(self, during=None):
+    def publish(self, during=None, real=False):
         """Publish with a stand-in upload; `during` runs while it uploads. Returns how many uploads began."""
         uploads = []
 
@@ -346,7 +347,8 @@ class Latest(Quiet):
         s["search"].mkdir(parents=True, exist_ok=True)
         s["data"].mkdir(parents=True, exist_ok=True)
         (s["data"] / "chunks.jsonl").write_text("{}\n")
-        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "token-for-test"}), mock.patch.object(app, "_upload_release_asset", upload), \
+        gh = app._gh_api if real else lambda *a, **k: {"private": True, "id": 7}
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": "token-for-test"}), mock.patch.object(app, "_gh_api", gh), mock.patch.object(app, "_upload_release_asset", upload), \
                 mock.patch.object(app, "_storage_ok", lambda *a: True), mock.patch.object(app, "QUOTE_DB", self.dir / "none"), \
                 mock.patch.object(app.time, "sleep", lambda s: None):
             app.publish_data(settings)
@@ -373,6 +375,24 @@ class Latest(Quiet):
         self.git(self.here, "remote", "set-url", "--push", "origin", str(self.dir / "gone"))
         self.assertEqual(self.publish(), 0)
         self.assertIn("Nothing was uploaded", self.said[-1])
+
+    def test_publish_to_a_private_repository(self):
+        asked = []
+
+        def github(private):
+            def api(method, url, token, **k):
+                asked.append((method, url))
+                if "/releases/tags/" in url:
+                    raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)
+                return {"private": private, "id": 7}
+            return api
+        with mock.patch.object(app, "_gh_api", github(False)):
+            self.assertEqual(self.publish(real=True), 0)  # open to anyone: nothing goes there
+        self.assertIn("Nothing was uploaded", self.said[-1])
+        with mock.patch.object(app, "_gh_api", github(True)):
+            self.assertEqual(self.publish(real=True), 1)
+        self.assertEqual(asked[-1], ("POST", f"https://api.github.com/repos/{app.GH_DATA_REPO}/releases"))
+        self.assertFalse([u for _, u in asked if app.GH_REPO in u])
 
 
 if __name__ == "__main__":
