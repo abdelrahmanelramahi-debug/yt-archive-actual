@@ -43,7 +43,7 @@ class Opening(unittest.TestCase):
 
 
 class Checking(unittest.TestCase):
-    def check(self, answer, style="topical"):
+    def check(self, answer, style="topical", reply="WHOLE"):
         cands = [LINES[1], OTHER]
         opened = app._open_passages(CTX, cands, {1: 3, 2: 3})
 
@@ -51,7 +51,8 @@ class Checking(unittest.TestCase):
             for i in range(0, len(answer), 7):  # numbers and quotes arrive in pieces
                 yield "delta", answer[i:i + 7]
             yield "done", (answer, 0.01)
-        with mock.patch.object(app, "call_claude_stream", stream):
+        with mock.patch.object(app, "call_claude_stream", stream), \
+             mock.patch.object(app, "call_claude", reply if callable(reply) else lambda *_a, **_k: (reply, 0.001)):
             events = list(app._write_checked(None, CTX["settings"], "", 100, cands, opened, style))
         self.assertEqual("".join(x for k, x in events if k == "delta"), events[-1][1][0])
         return events[-1][1][0]
@@ -71,6 +72,34 @@ class Checking(unittest.TestCase):
                          "## Sheikh One\n- on trousers: “the stronger view is that the prayer is valid” [2]", "verbatim")
         self.assertEqual(out, "## Sheikh Two\n- “صلاته صحيحة إن شاء الله” [2]\n\n"
                               "## Sheikh One\n- on trousers: “the stronger view is that the prayer is valid” [1]")
+
+    def test_quote_cut_short_is_made_whole(self):
+        cut = "## Sheikh One\n- “the stronger view is that the prayer” [1]\n"
+        whole = "## Sheikh One\n- “%s” [1]\n"
+        for reply, quote in (
+                ("AFTER: is valid", "the stronger view is that the prayer is valid"),
+                ("BEFORE: scholars differ on this\nAFTER: is valid", "scholars differ on this and some say it is void but the stronger view is that the prayer is valid"),
+                ("AFTER: is void by consensus of everyone", "the stronger view is that the prayer"),  # not his words
+                ("WHOLE", "the stronger view is that the prayer")):
+            self.assertEqual(self.check(cut, "verbatim", reply), whole % quote)
+
+    def test_quote_stands_when_the_check_fails(self):
+        def broken(*_a, **_k):
+            raise RuntimeError("busy")
+        cut = "## Sheikh One\n- “the stronger view is that the prayer” [1]\n"
+        self.assertEqual(self.check(cut, "verbatim", broken), cut)
+
+    def test_quotes_keep_their_order_and_dont_repeat(self):
+        import time
+
+        def slow_first(_c, _m, prompt, *_a, **_k):
+            first = "“" not in prompt and "Quotation:\nsome say it is void" in prompt
+            time.sleep(0.05 if first else 0)
+            return ("AFTER: but the stronger view is that the prayer is valid" if first else "WHOLE"), 0.001
+        out = self.check("## Sheikh One\n- “some say it is void” [1]\n- “the prayer is valid” [1]\n\n## Sheikh Two\n- “ولا يعيد الصلاة” [2]\n",
+                         "verbatim", slow_first)
+        self.assertEqual(out, "## Sheikh One\n- “some say it is void but the stronger view is that the prayer is valid” [1]\n\n"
+                              "## Sheikh Two\n- “ولا يعيد الصلاة” [2]\n")
 
     def test_topical_loses_marks_on_words_he_did_not_say(self):
         self.assertEqual(self.check("## Sheikh Two\n- He says “الصلاة باطلة قطعا” [2]\n"), "## Sheikh Two\n- He says الصلاة باطلة قطعا [2]\n")

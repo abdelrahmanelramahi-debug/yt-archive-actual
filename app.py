@@ -4719,7 +4719,7 @@ VERBATIM_PROMPT = """You answer a question by QUOTING scholars word for word, in
 """ + _OPENED_NOTE + """
 
 - Give each scholar who answers the question a heading on its own line, "## " and his name exactly as it stands at the start of his passages, the most direct answer first. If the question asks about particular scholars, quote them alone.
-- Under it, one bullet per quote: “his words, copied exactly” [3]. Take the words that carry the ruling with its conditions, from one stretch of one passage. Never paraphrase, translate, correct or join words from two places; never leave words out of the middle.
+- Under it, one bullet per quote: “his words, copied exactly” [3]. Quote the ruling whole, from one stretch of one passage: start where he begins to rule and go on until he has finished, with the verdict itself and any condition, exception or opposite case he sets beside it, however long that makes it. Never paraphrase, translate, correct or join words from two places; never leave words out of the middle.
 - When the quote alone could be misread, because it answers a caller's particular case, begin the bullet with that case in a few words and a colon, before the quote.
 - Quote every passage that answers this very question. When he says the same thing in several places, quote the clearest once and put the other numbers beside it, like [3, 7]. Leave out what is only on the same topic.
 - Everything outside the quote marks is yours: keep it to the names and those few words, in the question's language. {language}
@@ -5016,17 +5016,126 @@ NOTHING_LEFT = ("I couldn't find a clear answer to this in the videos searched t
                 "لم أجد جوابًا واضحًا عن هذا في المقاطع التي بُحث فيها هذه المرة، وقد يفيد السؤال بعبارة أخرى.")
 
 
-def _write_checked(anth, settings, prompt, max_tokens, candidates, opened, style, ar=False):
-    """call_claude_stream, with each finished line gone over by _LineCheck before it is sent. The verdict on top
-    waits for the first line that passes: when none does, NOTHING_LEFT is the answer, not a verdict without a source."""
+WHOLE_PROMPT = """A quotation was taken from a transcript of a scholar's talk (automatic captions, no punctuation) to answer a question. Quotations like this are sometimes cut short. Check whether the words just before or just after it belong to the same ruling, so that leaving them out hides or changes what he says:
+- the verdict itself, when the quotation only sets out the case or a condition for it
+- a condition, an exception, or an opposite case he sets beside it ("but if...", "except...")
+- words showing that this is another's view, or that he prefers a different one
+
+Reasons, evidence, repetition, prayers for the caller and the next question don't count. Most quotations are whole.
+
+Question: {q}
+
+Transcript:
+{passage}
+
+Quotation:
+{quote}
+
+If nothing is missing, reply with exactly: WHOLE
+Otherwise reply with one or both of these lines, holding only the missing words, copied exactly from the transcript:
+BEFORE: the missing words, up to where the quotation starts
+AFTER: the missing words, from where the quotation ends"""
+WHOLE_REACH = 80  # words a quote may grow by on each side
+
+
+def _widen_quote(passage, quote, reply):
+    """The quote with the words the reply names, always one unbroken stretch of the passage; the quote as it was
+    when they aren't there."""
+    text = re.sub(r"^\((?:before|after)\) ", "", passage.split("\n", 1)[-1], flags=re.M)
+    words, spans = [], []
+    for m in re.finditer(r"\S+", text):
+        for w in _quote_words(m.group()):
+            words.append(w)
+            spans.append(m.span())
+    want = _quote_words(quote)
+    if not want or not words:
+        return quote
+    a, b, share = _find_words(want, words)
+    if share < 0.9:
+        return quote
+    lo, hi = a, b
+    for side, more in re.findall(r"^\W*(BEFORE|AFTER)\W*:\s*(.+)$", reply, re.M):
+        more = _quote_words(more)[:WHOLE_REACH]
+        at = max(0, a - WHOLE_REACH) if side == "BEFORE" else b
+        near = words[at:a] if side == "BEFORE" else words[b:b + WHOLE_REACH]
+        if not more or not near:
+            continue
+        x, y, share = _find_words(more, near)
+        if share >= 0.8:
+            lo, hi = (min(lo, at + x), hi) if side == "BEFORE" else (lo, max(hi, at + y))
+    if (lo, hi) == (a, b):
+        return quote
+    return re.sub(r"[“”«»\"]", "", " ".join(text[spans[lo][0]:spans[hi - 1][1]].split()))
+
+
+class _WholeQuotes:
+    """Sends finished Verbatim lines on in their order, each once a quick reader has checked that its quote
+    isn't cut short. The checks run side by side while the answer is being written, so they add little time."""
+
+    def __init__(self, anth, model, q, opened):
+        self.anth, self.model, self.q, self.opened = anth, model, q, opened
+        self.pool, self.queue, self.shown, self.usd = ThreadPoolExecutor(max_workers=8), [], {}, 0.0
+
+    def _check(self, text):
+        n = next((int(x) for x in re.findall(r"\d+", " ".join(_CITE_RE.findall(text))) if int(x) in self.opened), None)
+        usd = 0.0
+        for m in list(_QUOTED.finditer(text)):
+            quote = next(filter(None, m.groups()))
+            if n is None or len(_quote_words(quote)) < 3:
+                continue
+            try:
+                reply, cost = call_claude(self.anth, self.model, WHOLE_PROMPT.format(q=self.q, passage=self.opened[n], quote=quote), 400)
+            except Exception as e:  # the quote stands as the writer gave it
+                print(f"[answer] quote not checked for its end: {type(e).__name__}", flush=True)
+                continue
+            usd += cost
+            text = text.replace(m.group(), "“" + _widen_quote(self.opened[n], quote, reply) + "”")
+        return text, n, usd
+
+    def add(self, text):
+        self.queue.append(self.pool.submit(self._check, text) if text.strip() else text)
+
+    def ready(self, wait=False):
+        """The text that can be shown now; `wait` for all that is left."""
+        out = ""
+        while self.queue and (wait or isinstance(self.queue[0], str) or self.queue[0].done()):
+            x = self.queue.pop(0)
+            if isinstance(x, str):
+                out += x
+                continue
+            text, n, usd = x.result()
+            self.usd += usd
+            said = " ".join(_quote_words(" ".join(next(filter(None, g)) for g in _QUOTED.findall(text))))
+            seen = self.shown.setdefault(n, [])
+            if said and not text.startswith("#") and any(said in s for s in seen):
+                continue  # grown, it only repeats the line above it
+            seen.append(said)
+            out += text
+        if wait:
+            self.pool.shutdown(wait=False)
+        return out
+
+
+def _write_checked(anth, settings, prompt, max_tokens, candidates, opened, style, ar=False, q=""):
+    """call_claude_stream, with each finished line gone over by _LineCheck before it is sent, and each Verbatim
+    quote by _WholeQuotes. The verdict on top waits for the first line that passes: when none does, NOTHING_LEFT is
+    the answer, not a verdict without a source."""
     check, buf, shown, wait = _LineCheck(candidates, opened, style), "", "", ""
+    whole = _WholeQuotes(anth, settings["tag_model"], q, opened) if style == "verbatim" else None
     for kind, payload in call_claude_stream(anth, settings["answer_model"], prompt, max_tokens):
         if kind == "delta":
             buf += payload
             *lines, buf = buf.split("\n")
-            text = "".join(check.line(ln + "\n") for ln in lines)
+            passed = [check.line(ln + "\n") for ln in lines]
         else:
-            text, usd = check.line(buf) if buf else "", payload[1]
+            passed, usd = [check.line(buf)] if buf else [], payload[1]
+        if whole:
+            for x in passed:
+                whole.add(x)
+            passed = [whole.ready(wait=kind != "delta")]
+            if kind != "delta":
+                usd += whole.usd
+        text = "".join(passed)
         if not shown and not _CITE_RE.search(text):
             wait, text = wait + text, ""
             if kind != "delta":
@@ -5090,7 +5199,7 @@ def _write_answer(ctx, q, candidates, style, names, lang, answer_max=None, most=
     prompt = _reduce_prompt(q, candidates, findings, style, names, lang, opened)
     stream = (call_claude_stream(anth, settings["answer_model"], prompt, writer_max_tokens(answer_max)) if style == "moments"
               else _write_checked(anth, settings, prompt, writer_max_tokens(answer_max), candidates, opened, style,
-                                  ar=bool(re.search(r"[؀-ۿ]", q))))
+                                  ar=bool(re.search(r"[؀-ۿ]", q)), q=q))
     for kind, payload in stream:  # streamed for every caller: the SDK refuses a long non-streamed request at this limit
         yield (kind, payload) if kind == "delta" else ("done", (payload[0], cost + payload[1], relevant))
 
