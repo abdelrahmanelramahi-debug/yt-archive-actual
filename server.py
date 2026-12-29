@@ -37,7 +37,7 @@ ALLOW_ORIGINS = [o.strip() for o in os.environ.get("ALLOW_ORIGINS", "*").split("
 # memory - a serverless frontend can't hold a reliable counter. The frontend forwards each visitor's
 # real IP as X-Client-IP so the per-person limit works even though every call arrives from Vercel.
 MAX_PER_DAY = int(os.environ.get("MAX_PER_DAY", "300"))        # total questions across everyone / UTC day
-MAX_PER_IP_HOUR = int(os.environ.get("MAX_PER_IP_HOUR", "30"))  # questions per visitor per hour
+MAX_PER_IP_HOUR = int(os.environ.get("MAX_PER_IP_HOUR", "30"))  # questions per visitor per hour (not for admins)
 # Chat messages are far cheaper than a Research answer, so they have their own, roomier counters.
 MAX_CHAT_PER_DAY = int(os.environ.get("MAX_CHAT_PER_DAY", "1500"))
 MAX_CHAT_PER_IP_HOUR = int(os.environ.get("MAX_CHAT_PER_IP_HOUR", "120"))
@@ -50,9 +50,16 @@ _LIMITS = {"ask": (MAX_PER_DAY, MAX_PER_IP_HOUR), "chat": (MAX_CHAT_PER_DAY, MAX
 _RATE = {"lock": threading.Lock(), "day": "", "count": {}, "who": {}}
 
 
-def _rate_limited(who, kind="ask"):
+def _is_admin(x_admin):
+    """Whether the website says an admin is asking. It checks the sign-in and sets X-Admin itself, never
+    passing on a visitor's own header. Believed only when a BRAIN_KEY proves the call is the website's."""
+    return bool(BRAIN_KEY) and x_admin == "1"
+
+
+def _rate_limited(who, kind="ask", hourly=True):
     """Returns a message if this request should be blocked, else None (and records the hit). `who` is
-    the visitor's IP (or an account, for the connector); `kind` picks the counters: ask | chat | mcp."""
+    the visitor's IP (or an account, for the connector); `kind` picks the counters: ask | chat | mcp.
+    hourly=False (an admin's Research question) leaves out the hourly limit; the day's total still counts."""
     now = time.time()
     today = time.strftime("%Y-%m-%d", time.gmtime(now))
     day_max, hour_max = _LIMITS[kind]
@@ -62,12 +69,13 @@ def _rate_limited(who, kind="ask"):
             _RATE.update({"day": today, "count": {}, "who": {}})
         if _RATE["count"].get(kind, 0) >= day_max:
             return f"The archive has reached today's limit of {what}. Please try again tomorrow."
-        seen = _RATE["who"].setdefault(kind, {})
-        hits = [t for t in seen.get(who, []) if now - t < 3600]
-        if len(hits) >= hour_max:
-            return f"That's a lot of {what} in a short time - please pause a bit and try again."
-        hits.append(now)
-        seen[who] = hits
+        if hourly:
+            seen = _RATE["who"].setdefault(kind, {})
+            hits = [t for t in seen.get(who, []) if now - t < 3600]
+            if len(hits) >= hour_max:
+                return f"That's a lot of {what} in a short time - please pause a bit and try again."
+            hits.append(now)
+            seen[who] = hits
         _RATE["count"][kind] = _RATE["count"].get(kind, 0) + 1
         return None
 
@@ -382,7 +390,7 @@ def _follow(job, after):
 
 @app.post("/ask/stream")
 def ask_stream(req: AskRequest, request: Request, x_brain_key: str = Header(None),
-               x_client_ip: str = Header(None), x_user_id: str = Header(None)):
+               x_client_ip: str = Header(None), x_user_id: str = Header(None), x_admin: str = Header(None)):
     """The deluxe Q&A streamed as Server-Sent Events: first 'job' (its id, for reconnecting), then
     'status' (searching/reading/writing), many 'delta' (answer text as it writes), the 'source's,
     then 'done' (coverage + cost), 'empty' or 'error'. Same answer as /ask - the frontend falls back
@@ -393,7 +401,7 @@ def ask_stream(req: AskRequest, request: Request, x_brain_key: str = Header(None
     if not q:
         raise HTTPException(status_code=400, detail="empty question")
     ip = (x_client_ip or (request.client.host if request.client else "") or "unknown").split(",")[0].strip()
-    blocked = _rate_limited(ip, "chat" if req.chat else "ask")
+    blocked = _rate_limited(ip, "chat") if req.chat else _rate_limited(ip, hourly=not _is_admin(x_admin))
     if blocked:
         raise HTTPException(status_code=429, detail=blocked)
     job = _start_job(ctx, q, req, x_user_id)
@@ -422,7 +430,7 @@ def ask_job(id: str = Query(..., min_length=8), after: int = 0, x_brain_key: str
 
 @app.post("/ask")
 def ask(req: AskRequest, request: Request, x_brain_key: str = Header(None),
-        x_client_ip: str = Header(None)):
+        x_client_ip: str = Header(None), x_admin: str = Header(None)):
     """The full deluxe Q&A for one question. Returns the cited answer + sources as JSON. The website
     uses /ask/stream for a live answer and falls back to this when a stream can't be opened."""
     _check_key(x_brain_key)
@@ -431,7 +439,7 @@ def ask(req: AskRequest, request: Request, x_brain_key: str = Header(None),
     if not q:
         raise HTTPException(status_code=400, detail="empty question")
     ip = (x_client_ip or (request.client.host if request.client else "") or "unknown").split(",")[0].strip()
-    blocked = _rate_limited(ip)
+    blocked = _rate_limited(ip, hourly=not _is_admin(x_admin))
     if blocked:
         raise HTTPException(status_code=429, detail=blocked)
     hit = _cache_get(ctx, req, q)
@@ -520,7 +528,8 @@ def _job_result(job):
 
 
 @app.post("/mcp/research")
-def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: str = Header(None)):
+def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: str = Header(None),
+                 x_admin: str = Header(None)):
     """A Research answer for an account's Claude: the same job, cache and spend as a question asked on
     the website (the website has already counted it against the account's daily answers). Waits up to
     `wait` seconds; an answer still being written comes back as "running" with its job id, and the
@@ -543,7 +552,8 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
         speakers, err = brain.mcp_sheikhs(ctx, req.sheikhs, req.channels, req.channel_names)
         if err:
             return {"state": "error", "error": err}
-        blocked = _rate_limited(f"user:{uid}", "ask")  # every connector call comes from Anthropic's IPs
+        # by account: every connector call comes from Anthropic's IPs
+        blocked = _rate_limited(f"user:{uid}", hourly=not _is_admin(x_admin))
         if blocked:
             return {"state": "error", "error": blocked}
         mode = req.mode if req.mode in brain.MODES else None

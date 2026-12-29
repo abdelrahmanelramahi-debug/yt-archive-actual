@@ -84,6 +84,7 @@ export async function POST(req: NextRequest) {
         "Content-Type": "application/json",
         ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}),
         ...(clientIp ? { "X-Client-IP": clientIp } : {}),
+        ...(auth.admin ? { "X-Admin": "1" } : {}), // no hourly limit on Research questions
       },
       body: JSON.stringify({
         question,

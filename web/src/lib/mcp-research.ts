@@ -181,7 +181,7 @@ export async function research(
   try {
     d = await askBrain<Reply>("/mcp/research", 110_000, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-User-Id": uid },
+      headers: { "Content-Type": "application/json", "X-User-Id": uid, ...(admin ? { "X-Admin": "1" } : {}) }, // admins: no hourly limit
       body: JSON.stringify(body),
     });
   } catch (e) {
