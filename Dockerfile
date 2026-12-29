@@ -3,6 +3,7 @@
 #
 # The archive data (output/, ~2.8GB) is NOT in the image. It is provided at runtime either by a
 # mounted volume at /app/output, or downloaded once on first boot from DATA_ARCHIVE_URL.
+# When the archive is in a private GitHub repository, DATA_ARCHIVE_TOKEN is a token that can read it.
 # API keys (ANTHROPIC_API_KEY, APIFY_TOKEN, YOUTUBE_API_KEY) and BRAIN_KEY come from host env vars.
 
 FROM python:3.12-slim
@@ -17,7 +18,7 @@ COPY requirements.txt requirements-server.txt ./
 RUN pip install --no-cache-dir -r requirements-server.txt
 
 COPY app.py server.py settings.json speakers.json ./
-COPY deploy/entrypoint.sh ./deploy/entrypoint.sh
+COPY deploy/entrypoint.sh deploy/private_archive.py ./deploy/
 RUN chmod +x ./deploy/entrypoint.sh
 
 ENV PORT=8000

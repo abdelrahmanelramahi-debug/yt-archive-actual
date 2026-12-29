@@ -104,6 +104,7 @@ body {
 }
 .legal p { margin: 0.8rem 0; }
 .legal ul { margin: 0.8rem 0; padding-left: 1.25rem; list-style: disc; }
+.legal ol { margin: 0.8rem 0; padding-left: 1.25rem; list-style: decimal; }
 .legal li { margin: 0.35rem 0; }
 .legal strong { color: var(--color-ink); font-weight: 600; }
 .legal a { color: var(--color-accent); text-decoration: underline; }
