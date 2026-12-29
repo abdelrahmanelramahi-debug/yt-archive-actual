@@ -23,7 +23,13 @@ const plexArabic = IBM_Plex_Sans_Arabic({
   display: "swap",
 });
 
+const PROMISE = "Ask any question about Islam and hear the scholars answer it, on video, at the exact moment.";
+
 export const metadata: Metadata = {
+  metadataBase: new URL("https://latafti.com"),
+  // what a link to the site shows in WhatsApp and elsewhere
+  openGraph: { type: "website", siteName: "La Tafti", title: "La Tafti", description: PROMISE, images: [{ url: "/share.png", width: 1200, height: 630 }] },
+  twitter: { card: "summary_large_image", title: "La Tafti", description: PROMISE, images: ["/share.png"] },
   title: "La Tafti",
   appleWebApp: { title: "La Tafti" }, // the name under the home-screen icon
   description:

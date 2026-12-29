@@ -61,7 +61,8 @@ export default function PrivacyPage() {
       <h2>Where your data lives</h2>
       <p>
         Accounts, usage counts, and saved history are stored in Google Firebase (Firestore and Firebase
-        Authentication). Your saved history is readable only by your own signed-in account. We do not sell
+        Authentication). Your saved history is readable only by your own signed-in account, except an answer you
+        choose to share: anyone with its link can read that one until you stop sharing it. We do not sell
         your data or share it with anyone except the providers needed to run the service (Google Firebase,
         Anthropic, and our hosting providers).
       </p>
