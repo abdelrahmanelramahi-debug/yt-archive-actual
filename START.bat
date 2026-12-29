@@ -12,6 +12,15 @@ if errorlevel 1 (
   exit /b
 )
 
+rem First get the latest version. This file may itself be replaced meanwhile, so it is started again after;
+rem Windows has read this whole block by then, which makes that safe.
+if not "%YT_LATEST%"=="1" if exist ".venv\Scripts\python.exe" (
+  set YT_LATEST=1
+  ".venv\Scripts\python.exe" app.py latest
+  call "%~f0" %*
+  exit /b
+)
+
 if not exist ".venv\Scripts\python.exe" (
   echo First run: setting up, this takes a few minutes...
   python -m venv .venv
