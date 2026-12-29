@@ -51,7 +51,7 @@ export async function POST(req: NextRequest) {
       if (clientId && rt.cid !== clientHash(clientId)) return fail("invalid_grant", "The refresh token belongs to another client.");
       const [gen, active] = await Promise.all([getMcpGen(rt.sub), accountActive(rt.sub)]);
       if (!active) return fail("invalid_grant", "The La Tafti account no longer exists.");
-      if (gen !== rt.gen) return fail("invalid_grant", "Claude was disconnected from this La Tafti account. Connect again.");
+      if (gen !== rt.gen) return fail("invalid_grant", "This connection was removed from this La Tafti account. Connect again.");
       return NextResponse.json(await issueTokens(site, rt), { headers: NO_STORE });
     }
     return fail("unsupported_grant_type", "Use authorization_code or refresh_token.");

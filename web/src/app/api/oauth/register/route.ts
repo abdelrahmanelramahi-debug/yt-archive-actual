@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { siteOrigin, redirectAllowed, signClient, MCP_SCOPE, NO_STORE } from "../../../../lib/mcp-auth";
+import { siteOrigin, redirectAllowed, hostedApp, signClient, MCP_SCOPE, NO_STORE } from "../../../../lib/mcp-auth";
 
-// Dynamic Client Registration (RFC 7591): Claude registers itself before the first sign-in. Only
-// Claude's own return addresses (and loopback, for Claude Code) are accepted. Nothing is stored: the
+// Dynamic Client Registration (RFC 7591): Claude or ChatGPT registers itself before the first sign-in.
+// Only their own return addresses (and loopback, for Claude Code) are accepted. Nothing is stored: the
 // client id is a signed token holding the registration.
 export async function POST(req: NextRequest) {
   const site = siteOrigin(req);
@@ -20,8 +20,8 @@ export async function POST(req: NextRequest) {
     : [];
   if (uris.length === 0 || uris.length > 5) return fail("invalid_redirect_uri", "Give one to five redirect_uris.");
   const bad = uris.find((u) => !redirectAllowed(u));
-  if (bad) return fail("invalid_redirect_uri", `La Tafti connects to Claude only; this return address isn't allowed: ${bad}`);
-  const name = typeof body.client_name === "string" && body.client_name.trim() ? body.client_name.trim().slice(0, 80) : "Claude";
+  if (bad) return fail("invalid_redirect_uri", `La Tafti connects to Claude and ChatGPT only; this return address isn't allowed: ${bad}`);
+  const name = typeof body.client_name === "string" && body.client_name.trim() ? body.client_name.trim().slice(0, 80) : hostedApp(uris[0]) || "Claude";
 
   const clientId = await signClient(site, uris, name);
   return NextResponse.json(
