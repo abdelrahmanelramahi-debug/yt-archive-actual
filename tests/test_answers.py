@@ -200,7 +200,7 @@ class ByScholar(unittest.TestCase):
 
     def test_quotes_are_never_touched(self):
         part = "## Sheikh One\nHe forbids it.\n\n> the stronger view [1]\n\n- A reason “stronger view” [1]\n"
-        out, asked, _ = self.checked(part, self.said((1, "cut", ""), (2, "change", "He prefers it “stronger view” and “made up” [1]")))
+        out, asked, _ = self.checked(part, self.said((1, "cut", ""), (2, "change", "other words"), (3, "change", "He prefers it “stronger view” and “made up” [1]")))
         self.assertEqual(out, "## Sheikh One\n\n> the stronger view [1]\n\n- He prefers it “stronger view” and made up [1]\n")
         self.assertIn("(this part is about Sheikh One)", asked[0])
 
@@ -208,6 +208,42 @@ class ByScholar(unittest.TestCase):
         for reply in (self.said(), self.said((1, "leave", "Valid [1].")), "", "RIGHT", self.said((9, "change", "x")), self.said((1, "change", "")),
                       self.said((1, "change", "long " * 200)), RuntimeError("busy")):
             self.assertEqual(self.checked(self.PART, reply)[0], self.PART)
+
+    def test_a_callers_words_are_not_his_ruling(self):
+        part = "## Sheikh One\nHe forbids it.\n\n> the stronger view [1]\n> a translation\n\n- A reason “stronger view” [1]\n"
+        self.assertEqual(self.checked(part, self.said((2, "cut", "")))[0], "")
+        two = part + "\n> scholars differ on this\n"
+        self.assertEqual(self.checked(two, self.said((2, "cut", "")))[0],
+                         "## Sheikh One\nHe forbids it.\n\n- A reason “stronger view” [1]\n\n> scholars differ on this\n")
+
+    def test_a_quote_without_its_number_gets_it(self):
+        part = "## Sheikh One\nValid.\n\n> but the stronger view\n> a translation\n\n> not said anywhere at all\n"
+        self.assertEqual(self.checked(part, self.said())[0], part.replace("stronger view\n", "stronger view [1]\n"))
+
+    def also(self, answer, fits=(3, 3, 2)):
+        """What is handed to the searching writer, and what is added after his `answer`, for three scholars he wasn't given."""
+        names = ["Read"] * app.HEAD_PICKS + ["Two", "Three", "Four"]
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": name} for i, name in enumerate(names)]
+        desk = mock.Mock(shown=pool)
+        ctx = {**CTX, "by_video": {(c["_slug"], c["video_id"]): [c] for c in pool}}
+        write = lambda _c, _q, job, *_a: ({"fit": fits[job], "name": names[job + app.HEAD_PICKS], "position": "Valid.", "quote": "words",
+                                           "n": job + app.HEAD_PICKS + 1, "points": []}, 0.02)
+        with mock.patch.object(app, "_panel_jobs", lambda _c, _d, _f, given, _o: list(range(len(given)))), mock.patch.object(app, "_panel_write", write):
+            also = app._AlsoRule(ctx, "q", desk, {"pool": pool, "picks": {i: "words" for i in range(1, len(pool) + 1)}})
+            for j in also.jobs:
+                j.result()
+            told = also.note()
+            self.assertEqual(also.note(), "")  # said once
+            return told, also.missing(answer, mock.Mock(part=lambda text: (text, 0.0)))
+
+    def test_scholars_the_writer_was_not_given_are_added(self):
+        n = app.HEAD_PICKS
+        told, added = self.also(f"Valid [1].\n\n## Two\nValid.\n\n> words [{n + 1}]")
+        self.assertTrue(all(f"{x}: Valid." in told for x in ("Two", "Three", "Four")), told)
+        self.assertNotIn("Read:", told)
+        self.assertEqual(added, f"\n\n---\n\n## Three\nValid.\n\n> words [{n + 2}]")  # Four rules on a near case only
+        self.assertFalse(self.also("Valid [1].\n\n---\n\n## Read\nValid.\n")[1].count("---"))
+        self.assertEqual(self.also("Valid [1].", fits=(0, 0, 0)), ("", ""))
 
     def test_the_checkers_own_notes_are_never_shown(self):
         for note in ("Line 1 matches the passage.", "The line is faithful, so it stays [1].", "This line says he only advises it. He forbids it [1].",

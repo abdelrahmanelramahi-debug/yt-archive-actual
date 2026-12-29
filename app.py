@@ -16,6 +16,7 @@ import gzip
 import hashlib
 import html
 import http.client
+import itertools
 import json
 import os
 import re
@@ -7112,6 +7113,7 @@ PANEL_MAIN = 4           # scholars shown before the page's fold
 PANEL_MIN = 2            # fewer than this ruling on the question or nearly the same case: the searching writer takes over
 PANEL_DIRECT = 4         # with this many ruling on the case itself, general rules are left out
 PANEL_TIMEOUT = 40
+ALSO_SCHOLARS = 6        # in Standard and Deep: writers for scholars the searching writer would otherwise pass over
 
 PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
 {q}
@@ -7262,21 +7264,11 @@ def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None):
     return (text if msg.stop_reason == "end_turn" else ""), claude_cost(ctx["settings"]["answer_model"], msg.usage)
 
 
-def _panel_answer(ctx, q, desk, found, timing):
-    """The whole answer by the panel: (its text, usd), the text "" when too few scholars answer the question."""
-    t, groups = time.monotonic(), {}
-    for n in found["picks"]:  # by speaker, closest to the question first
-        groups.setdefault(_head_who(ctx, found["pool"][n - 1]), []).append(n)
-    if len(groups) < PANEL_MIN:
-        return "", 0.0
-    first = found["first"]  # the starred: each has a writer, who sees his best passages even where his readers chose none
-    groups = {**{k: groups.get(k) or found["theirs"][k][:PANEL_READS] for k in first}, **{k: v for k, v in groups.items() if k not in first}}
-    jobs, given = [], list(groups.values())[:PANEL_SCHOLARS]
-    cut = [k if isinstance(k, str) else k[0] for k in list(groups)[PANEL_SCHOLARS:]]
-
-    # What else he says on it: a condition he gave in another lesson, or the ruling itself where his reader
-    # took the wrong passage. Those that mention most of the question first.
-    others = [[found["pool"][n - 1] for n in found["theirs"].get(_head_who(ctx, found["pool"][ns[0] - 1]), []) if n not in ns] for ns in given]
+def _panel_jobs(ctx, desk, found, given, others):
+    """What each writer gets: `given` is his scholar's picked places in the pool. `others` is what else the scholar
+    says on it: a condition he gave in another lesson, or the ruling itself where his reader took the wrong
+    passage. Those that mention most of the question first."""
+    jobs = []
     for ns, extra in zip(given, others):
         cs, lines, windows = [found["pool"][n - 1] for n in ns], {}, []
         for c in cs:
@@ -7293,53 +7285,137 @@ def _panel_answer(ctx, q, desk, found, timing):
                    for n, c in zip(ns, cs) for at in [next((i for i in c.get("_merged") or [c["chunk_id"]] if i in lines), None)] if at]
         jobs.append((cs[0]["channel"], windows, {desk.number[cid]: " ".join((w.get("text") or "").split()) for cid, w in lines.items()},
                      ", ".join(dict.fromkeys(flagged)) or "these lines", bool(ctx["by_video"].get((cs[0]["_slug"], cs[0]["video_id"])))))
+    return jobs
+
+
+def _panel_write(ctx, q, job, language, why, effort="medium"):
+    """One scholar's part, and what it cost: None when nothing usable came back, with the reason in `why`."""
+    name, windows, texts, flagged, known = job
+    again = effort == "medium"
+    try:
+        text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
+            q=q, name=name, flagged=flagged, language=language,
+            # the bare date reads as the day he said it, whatever the prompt says
+            lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows))), effort)
+    except Exception as e:
+        if is_credit_error(e):
+            raise
+        print(f"agent panel: no part for {name}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        why[name] = type(e).__name__
+        if again and "Timeout" not in type(e).__name__:  # sixteen at once can be turned away for a moment; one that timed out has waited long enough
+            time.sleep(2)
+            return _panel_write(ctx, q, job, language, why, "low")
+        return None, 0.0
+    part = {"fit": None, "points": []}
+    for field, n, rest in _panel_fields(text):
+        if field == "FIT":
+            part["fit"] = int(rest[:1]) if rest[:1] in ("0", "1", "2", "3") else None
+        elif field in ("NAME", "POSITION", "MEANING"):
+            part[field.lower()] = rest
+        elif field == "QUOTE" and "quote" not in part:
+            at, words = _panel_place(rest, n, texts)
+            if at:
+                part.update(quote=words, n=at)
+        elif field == "POINT" and "|" in rest:
+            point, words = rest.rsplit("|", 1)
+            at, words = _panel_place(words, n, texts)
+            if at and point.strip():
+                part["points"].append((point.strip(), words, at))
+    if part["fit"] == 0:
+        return part, cost
+    if part["fit"] and part.get("position") and part.get("quote"):
+        return {**part, "position": _panel_position(part), "whole": part["position"], "name": name if known else part.get("name") or name}, cost
+    print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
+    why[name] = "cut short" if not text else "nothing usable"
+    if again:  # he may have ruled on it, so an unusable part gets a second try, with less thinking to run out of room on
+        part, more = _panel_write(ctx, q, job, language, why, "low")
+        return part, cost + more
+    return None, cost
+
+
+def _panel_section(ctx, q, p, full):
+    """A writer's part as it stands on the page; without `full`, no points under the quote."""
+    general = {"English": " (A general rule of his.)", "Arabic": " (قاعدة عامة عنده.)"}.get(_agent_language(ctx, q), "")
+    out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), "", f"> {p['quote']} [{p['n']}]"]
+    same = bool(re.search(r"[؀-ۿ]", p["quote"])) == bool(re.search(r"[؀-ۿ]", p.get("meaning", "")))
+    if p.get("meaning", "-").strip() not in ("", "-") and not same:  # in the quote's own language it would be a rewording set as his words
+        out.append(f"> {p['meaning']}")
+    if full and p["points"]:
+        out += ["", *(f"- {point.rstrip('.')}: “{words}” [{n}]" for point, words, n in p["points"])]
+    return "\n".join(out)
+
+
+class _AlsoRule:
+    """The scholars in whose words the quick model saw a ruling, but whose passages came too low to be read around
+    for the searching writer: he used to leave them out. Each gets a panel writer while he searches. What they
+    found is handed to him with his next results; whoever rules on this very question and still isn't in the
+    finished answer is added after it, in the part of the page that starts closed."""
+
+    def __init__(self, ctx, q, desk, found):
+        self.ctx, self.q, self.desk, self.usd, self.told, self.parts = ctx, q, desk, 0.0, False, []
+        pool = found["pool"]
+        read, groups = {_head_who(ctx, pool[n - 1]) for n in list(found["picks"])[:HEAD_PICKS]}, {}
+        for n, words in found["picks"].items():
+            if words and _head_who(ctx, pool[n - 1]) not in read:
+                groups.setdefault(_head_who(ctx, pool[n - 1]), []).append(n)
+        self.who, given = list(groups)[:ALSO_SCHOLARS], list(groups.values())[:ALSO_SCHOLARS]
+        jobs, language, why = _panel_jobs(ctx, desk, found, given, [[] for _ in given]), _agent_reminder(ctx, q), {}
+        ex = ThreadPoolExecutor(max_workers=max(1, len(jobs)))
+        self.jobs = [ex.submit(_panel_write, ctx, q, job, language, why) for job in jobs]
+        ex.shutdown(wait=False)
+
+    def take(self):
+        """Wait for the writers and keep what rules on the question or nearly the same case."""
+        for who, job in zip(self.who, self.jobs):
+            part, cost = job.result()
+            self.usd += cost
+            if part and (part["fit"] or 0) > 1:
+                self.parts.append((who, part))
+        self.jobs = []
+
+    def note(self):
+        """For the searching writer, once, as soon as all have written; "" until then."""
+        if self.told or not all(j.done() for j in self.jobs):
+            return ""
+        self.told = True
+        self.take()
+        return "" if not self.parts else (
+            "These people answer it too. Their passages were read around for you, and the numbers are theirs to cite. Take each of them into "
+            "the answer, in the opening as well when his view differs from the others':\n\n"
+            + "\n\n".join(f"{p['name']}: {p['position']}\n\"{p['quote']}\" [{p['n']}]" for _, p in self.parts))
+
+    def missing(self, answer, check):
+        """The sections of those who rule on this very question and aren't in the answer."""
+        self.take()
+        there = {_head_who(self.ctx, self.desk.shown[n - 1])
+                 for n in [*_cited_numbers(answer, len(self.desk.shown)), *_uncited_quotes(answer, self.desk.shown)]}
+        late = [_panel_section(self.ctx, self.q, p, False) for who, p in self.parts if p["fit"] == 3 and who not in there]
+        if not late:
+            return ""
+        with ThreadPoolExecutor(max_workers=len(late)) as ex:
+            done = list(ex.map(check.part, late))
+        self.usd += sum(usd for _, usd in done)
+        late = [text.strip() for text, _ in done if text.strip()]
+        fold = [] if re.search(r"^---[ \t]*$", answer, re.M) else ["---"]
+        return "\n\n" + "\n\n".join([*fold, *late]) if late else ""
+
+
+def _panel_answer(ctx, q, desk, found, timing):
+    """The whole answer by the panel: (its text, usd), the text "" when too few scholars answer the question."""
+    t, groups = time.monotonic(), {}
+    for n in found["picks"]:  # by speaker, closest to the question first
+        groups.setdefault(_head_who(ctx, found["pool"][n - 1]), []).append(n)
+    if len(groups) < PANEL_MIN:
+        return "", 0.0
+    first = found["first"]  # the starred: each has a writer, who sees his best passages even where his readers chose none
+    groups = {**{k: groups.get(k) or found["theirs"][k][:PANEL_READS] for k in first}, **{k: v for k, v in groups.items() if k not in first}}
+    given = list(groups.values())[:PANEL_SCHOLARS]
+    cut = [k if isinstance(k, str) else k[0] for k in list(groups)[PANEL_SCHOLARS:]]
+
+    others = [[found["pool"][n - 1] for n in found["theirs"].get(_head_who(ctx, found["pool"][ns[0] - 1]), []) if n not in ns] for ns in given]
+    jobs, why = _panel_jobs(ctx, desk, found, given, others), {}  # why: scholar: why his writer gave nothing, for the timing note
     language = _agent_reminder(ctx, q)
-
-    why = {}  # scholar: why his writer gave nothing, for the timing note
-
-    def write(job, effort="medium"):
-        name, windows, texts, flagged, known = job
-        again = effort == "medium"
-        try:
-            text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
-                q=q, name=name, flagged=flagged, language=language,
-                # the bare date reads as the day he said it, whatever the prompt says
-                lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows))), effort)
-        except Exception as e:
-            if is_credit_error(e):
-                raise
-            print(f"agent panel: no part for {name}: {type(e).__name__}: {str(e)[:200]}", flush=True)
-            why[name] = type(e).__name__
-            if again and "Timeout" not in type(e).__name__:  # sixteen at once can be turned away for a moment; one that timed out has waited long enough
-                time.sleep(2)
-                return write(job, "low")
-            return None, 0.0
-        part = {"fit": None, "points": []}
-        for field, n, rest in _panel_fields(text):
-            if field == "FIT":
-                part["fit"] = int(rest[:1]) if rest[:1] in ("0", "1", "2", "3") else None
-            elif field in ("NAME", "POSITION", "MEANING"):
-                part[field.lower()] = rest
-            elif field == "QUOTE" and "quote" not in part:
-                at, words = _panel_place(rest, n, texts)
-                if at:
-                    part.update(quote=words, n=at)
-            elif field == "POINT" and "|" in rest:
-                point, words = rest.rsplit("|", 1)
-                at, words = _panel_place(words, n, texts)
-                if at and point.strip():
-                    part["points"].append((point.strip(), words, at))
-        if part["fit"] == 0:
-            return part, cost
-        if part["fit"] and part.get("position") and part.get("quote"):
-            return {**part, "position": _panel_position(part), "whole": part["position"], "name": name if known else part.get("name") or name}, cost
-        print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
-        why[name] = "cut short" if not text else "nothing usable"
-        if again:  # he may have ruled on it, so an unusable part gets a second try, with less thinking to run out of room on
-            part, more = write(job, "low")
-            return part, cost + more
-        return None, cost
-
+    write = lambda job: _panel_write(ctx, q, job, language, why)
     with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
         written = list(ex.map(write, jobs))
     usd = sum(cost for _, cost in written)
@@ -7383,17 +7459,6 @@ def _panel_answer(ctx, q, desk, found, timing):
     if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
         main += [i for i in range(1, len(parts) + 1) if i not in main]
 
-    general = {"English": " (A general rule of his.)", "Arabic": " (قاعدة عامة عنده.)"}.get(_agent_language(ctx, q), "")
-
-    def section(p, full):
-        out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), "", f"> {p['quote']} [{p['n']}]"]
-        same = bool(re.search(r"[؀-ۿ]", p["quote"])) == bool(re.search(r"[؀-ۿ]", p.get("meaning", "")))
-        if p.get("meaning", "-").strip() not in ("", "-") and not same:  # in the quote's own language it would be a rewording set as his words
-            out.append(f"> {p['meaning']}")
-        if full and p["points"]:
-            out += ["", *(f"- {point.rstrip('.')}: “{words}” [{n}]" for point, words, n in p["points"])]
-        return "\n".join(out)
-
     rest = [i for i in range(1, len(parts) + 1) if i not in main]
     missing = []  # a starred scholar whose writer failed is never left out without a word
     for (p, _), ns, job in list(zip(written, given, jobs))[:len(first)]:
@@ -7401,8 +7466,8 @@ def _panel_answer(ctx, q, desk, found, timing):
         if p is None and at and found["picks"].keys() & set(ns):
             missing.append(f"تكلم {job[0]} في هذا أيضًا، ولم يتيسر تلخيص كلامه هذه المرة؛ فاستمع إليه هنا {at[0]}." if _agent_language(ctx, q) == "Arabic" else
                            f"{job[0]} speaks about this too, but his words couldn't be summed up this time: listen to him here {at[0]}.")
-    blocks = [*([verdict] if verdict else []), *missing, *(section(parts[i - 1], True) for i in main),
-              *(["---", *(section(parts[i - 1], False) for i in rest)] if rest else [])]
+    blocks = [*([verdict] if verdict else []), *missing, *(_panel_section(ctx, q, parts[i - 1], True) for i in main),
+              *(["---", *(_panel_section(ctx, q, parts[i - 1], False) for i in rest)] if rest else [])]
     return "\n\n".join(blocks), usd
 
 
@@ -7461,10 +7526,13 @@ A line is wrong when, for any scholar it names{who}:
 - it joins him with others in a view that is not his, even if it is close to it
 - it says what he did not say, allow or mention, as if that were his view
 
+When a line names or cites several people, take them one at a time: each needs words of his own that say it, at a number beside him. What one of them says is no support for another.
+A line marked (quote) shows a scholar's own words. It is wrong only when they are not his ruling: a caller is speaking, or he is telling what someone else said or answered. For such a line "do" is "cut"; it is never changed. When a quote is his but stops right before a condition or an exception he sets, put that into the line about his position.
+
 Everything else is right: wording, order, what else could have been added. Most lines are right, so leave a line alone when the passages bear it out. A line that only says no answer was found, or that a rule was given about something else, is right.
 
-List only the lines you looked into because they may be wrong; when all are plainly right, the list is empty. For each:
-- "why": your own note, in a few words. Nobody else reads it, so whatever you think about the line goes here.
+{which} For each:
+- "why": your own note, in a few words: for each person the line names, the words of his that bear it out, or that there are none. Nobody else reads it, so whatever you think about the line goes here.
 - "do": "leave" when it turns out to be right, "change" when it is wrong, "cut" only when it is wrong and the passages give nothing true to say in its place.
 - "text": for "change", the new line itself, which the reader sees in place of the old one, so it says only what the scholars said and nothing about the old line, the passages or your check. Write it in the line's own language, no longer than it needs, keeping its [numbers] and its “quoted words” exactly as they stand wherever they still fit. If several scholars are named, say what each one said. Otherwise empty.
 
@@ -7513,16 +7581,43 @@ class _SourceCheck:
         return "\n\n".join(head + "\n" + "\n".join((f"[{', '.join(map(str, ns))}] " if ns else "") + text for _, (ns, text) in sorted(minutes.items()))
                            for head, minutes in videos.values())
 
+    def _numbered(self, text):
+        """The part with a number after each quote the writer left without one, wherever its words stand in what he was shown."""
+        rows, texts = text.split("\n"), None
+        squeeze = lambda s: " ".join(re.findall(r"\w+", _AR_DIAC.sub("", s or "").translate(_AR_TR).lower()))
+        for i, row in enumerate(rows):
+            if not row.startswith(">") or (i and rows[i - 1].startswith(">")) or _CITE_RE.search(row):
+                continue
+            block = "\n".join([row, *itertools.takewhile(lambda x: x.startswith(">"), rows[i + 1:])])
+            want = squeeze(row)
+            if _CITE_RE.search(block) or want.count(" ") < 2:
+                continue
+            texts = texts or [squeeze(c.get("text")) for c in self.desk.shown]
+            near = _cited_numbers(text, len(texts))
+            n = next((n for n in [*near, *range(1, len(texts) + 1)] if want in texts[n - 1]), None)
+            if n:
+                rows[i] = f"{row.rstrip()} [{n}]"
+        return "\n".join(rows)
+
     def part(self, text):
         """One part as it may be shown, and what checking it cost."""
+        text = self._numbered(text)
         cited = _cited_numbers(text, len(self.desk.shown))
         if not cited:
             return text, 0.0
         head = re.match(r"## +(.+)", text)
-        rows, lines = [], []  # rows: a line as it is, or (what stands before its sentences, their numbers)
+        rows, lines, quotes = [], [], {}  # rows: a line as it is, or (what stands before its sentences, their numbers); quotes: {number: its rows}
         for row in text.split("\n"):
             bare = row.strip()
-            if not bare or bare.startswith((">", "#", "---")):
+            if bare.startswith(">"):
+                if rows and isinstance(rows[-1], str) and rows[-1].strip().startswith(">"):
+                    quotes[len(lines) - 1].append(len(rows))  # its translation
+                else:
+                    quotes[len(lines)] = [len(rows)]
+                    lines.append(bare.lstrip("> "))
+                rows.append(row)
+                continue
+            if not bare or bare.startswith(("#", "---")):
                 rows.append(row)
                 continue
             lead = re.match(r"\s*(?:[-*]\s+)?", row)[0]
@@ -7534,7 +7629,8 @@ class _SourceCheck:
         try:
             reply, usd = _panel_ask(self.ctx, CHECK_PROMPT.format(
                 q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
-                lines="\n".join(f"{i}: {x}" for i, x in enumerate(lines, 1)), passages=self._passages(cited)), "medium", CHECK_TIMEOUT, CHECK_FORMAT)
+                which="List only the lines you looked into because they may be wrong; when all are plainly right, the list is empty." if head else "List every line.",
+                lines="\n".join(f"{i}: {'(quote) ' if i - 1 in quotes else ''}{x}" for i, x in enumerate(lines, 1)), passages=self._passages(cited)), "medium", CHECK_TIMEOUT, CHECK_FORMAT)
             found = json.loads(reply)["lines"] if reply else []
         except Exception as e:  # shown as it was written
             if is_credit_error(e):
@@ -7546,12 +7642,19 @@ class _SourceCheck:
         new = list(lines)
         for x in found:
             i = x["line"] - 1
-            if 0 <= i < len(lines) and x["do"] != "leave":
+            if i in quotes:
+                if x["do"] == "cut":
+                    new[i] = ""
+                    for at in quotes[i]:
+                        rows[at] = ""
+            elif 0 <= i < len(lines) and x["do"] != "leave":
                 new[i] = "" if x["do"] == "cut" else self._fixed(lines[i], " ".join(x["text"].split()), cited)
         cut = sum(a != b for a, b in zip(lines, new))
         self.changed += cut
         if not cut:
             return text, usd
+        if quotes and not any(new[i] for i in quotes):  # none of the words were his: neither is the position built on them
+            return "", usd
         out = []
         for row in rows:
             if isinstance(row, str):
@@ -7885,7 +7988,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 yield ("source", source_json(ctx, desk.shown[n - 1], n))
 
     yield ("status", "searching")
-    found, written = None, ""
+    found, written, also = None, "", None
     try:
         found, cost = _head_find(ctx, q, desk, timing, each=mode == "quick" and len(desk.people) > 1)
         usd += cost
@@ -7925,6 +8028,11 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         if head:
             taken = len(head)
             messages = [{"role": "user", "content": [{"type": "text", "text": x} for x in (q, head, AGENT_CHECK, reminder)]}]
+            if mode != "quick" and not found["named"] and len(desk.people) > 1:
+                try:
+                    also = _AlsoRule(ctx, q, desk, found)
+                except Exception as e:  # an extra
+                    print(f"agent: no writers for the others: {type(e).__name__}: {str(e)[:200]}", flush=True)
     try:
         # past the last search: one turn to be told to write, one if it still asks to search, one to translate
         for turn in range(0 if written else rounds + 4):
@@ -7975,6 +8083,14 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                     timing.append((f"check, {check.changed} changed", time.monotonic() - t))
                     answer += new
                     yield ("delta", new)
+                    if also and answer:
+                        t = time.monotonic()
+                        new = also.missing(answer, check)
+                        usd += also.usd
+                        timing.append((f"others, {len(also.parts)} of {len(also.who)} rule, {len(re.findall('^## ', new, re.M))} added", time.monotonic() - t))
+                        if new:
+                            answer += new
+                            yield ("delta", new)
                 failed = None if answer else f"stopped without an answer ({msg.stop_reason})"
                 break
             over = turn >= rounds or taken >= budget
@@ -8005,6 +8121,8 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 content.append({"type": "text", "text": "That was the last search. Write the answer now from what you have."})
             elif turn < 2 and not head:  # with a head start it was told at the outset
                 content.append({"type": "text", "text": AGENT_CHECK if turn else AGENT_NUDGE})
+            if also:
+                content += [{"type": "text", "text": x} for x in [also.note()] if x]
             content.append({"type": "text", "text": reminder})
             messages += [{"role": "assistant", "content": msg.content}, {"role": "user", "content": content}]
         else:
