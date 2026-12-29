@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
-  siteOrigin, verifyClient, redirectMatches, resourceOk, isLoopback, signCode, clientHash, NO_STORE,
+  siteOrigin, verifyClient, redirectMatches, resourceOk, isLoopback, hostedApp, signCode, clientHash, NO_STORE,
 } from "../../../../lib/mcp-auth";
 import { verifyIdToken } from "../../../../lib/firebase-admin";
 
@@ -43,7 +43,7 @@ export async function POST(req: NextRequest) {
 
   const action = s("action");
   if (action === "check") {
-    return NextResponse.json({ client: client.cn, host: new URL(ru).host, loopback: isLoopback(ru) }, { headers: NO_STORE });
+    return NextResponse.json({ client: hostedApp(ru) || client.cn, host: new URL(ru).host, loopback: isLoopback(ru) }, { headers: NO_STORE });
   }
   if (action === "deny") return back({ error: "access_denied" });
   if (action !== "allow") return NextResponse.json({ error: "bad_action" }, { status: 400, headers: NO_STORE });
