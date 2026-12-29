@@ -6895,7 +6895,7 @@ Write only these lines, each on one line:
 FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. Settling one part of a question with several is enough. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
-POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address or add: these lines are a small part of what he has said.
+POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
@@ -6999,6 +6999,11 @@ def _panel_verdict(text):
     return " ".join(x for x in sentences if not _PANEL_NOBODY.search(x) or re.search(r"\[\d", x)) or text
 
 
+# "He must fulfil it, and he gave no permission to stop": on another case than the one asked, that is only silence.
+_PANEL_NO_LEAVE = re.compile(
+    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:he )?(?:g(?:ives|ave)|ma(?:kes|de)|mentions?|mentioned) no (?:\w+ )?(?:permission|allowance|exception|exemption|concession|excuse|leeway)\b[^.;!?]*(?=[.!?]?$)", re.I)
+
+
 def _panel_position(part):
     """A part's position without the sentences on what he doesn't say: the writers add them whatever the prompt
     says, and they can be wrong, as he may say it in a talk they weren't given."""
@@ -7008,6 +7013,8 @@ def _panel_position(part):
     def trim(x):  # a condition is left alone, unless the words cut are about "these lines", which no ruling is
         cond = re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I)
         return _PANEL_SILENT_END.sub(lambda m: m[0] if cond and not re.search(r"\b(?:these|the) lines\b", m[0], re.I) else "", x)
+    if part.get("fit") in (1, 2):
+        kept = [_PANEL_NO_LEAVE.sub("", x) for x in kept]
     return " ".join(map(trim, kept))
 
 
@@ -7181,6 +7188,23 @@ def _agent_reminder(ctx, q):
     return f"Write the answer in {lang}." if lang else ctx["lang"]
 
 
+# The writer saying that the verdict is its own: "These are my applications of their rules".
+_AGENT_OWN = re.compile(
+    r"\bmy (?:own )?(?:application|inference|analogy|conclusion|deduction|reasoning)s?\b|\bI(?: have|[’']ve|[’']m| am)? (?:appl(?:y|ied|ying)|infer(?:red|ring)?|conclud(?:e|ed|ing)|deduc(?:e|ed|ing)|extend(?:ed|ing)?)\b"
+    r"|(?<!\w)(?:و|ف)?(?:طبقت|طبّقت|أطبق|أطبّق|استنتجت|أستنتج)(?!\w)|(?:تطبيق|استنتاج|قياس|اجتهاد)(?:ي|ًا مني|اً مني| مني)(?!\w)", re.I)
+
+
+def _agent_body(ctx, q, body):
+    """The answer so far, or None while its opening is still being written. An opening in which the writer
+    applies the scholars' rules to the case itself gives way to a plain "couldn't find": rulings come only from them."""
+    at = re.search(r"^## ", body, re.M)
+    if not at:
+        return None
+    plain = {"English": "I couldn't find an answer to this exact question this time. Below are wider rules, each given by the scholar about something else.",
+             "Arabic": "لم أجد جوابًا عن هذا السؤال بعينه هذه المرة. وفيما يلي قواعد أعم، ذكرها كل شيخ في غير هذه المسألة."}.get(_agent_language(ctx, q))
+    return f"{plain}\n\n{body[at.start():]}" if plain and _AGENT_OWN.search(body[:at.start()]) else body
+
+
 def _slid_into_arabic(text):
     """Whether an answer meant to be in English is mostly Arabic, leaving out what it quotes."""
     own = re.sub(r"“[^”]*”|^>.*$", "", text, flags=re.M)
@@ -7204,7 +7228,7 @@ AGENT_PROMPT = """You answer questions from La Tafti, an archive of Islamic lect
 # Writing the answer
 When you are ready, write the line {mark} and then the answer, with nothing after it. On the page every [n] becomes a button that plays that moment of the video. Use this shape:
 
-One to three plain sentences with the verdict: what to do, or whether it is allowed or valid, and who says so, with its [n]. If scholars differ, say so here. No heading above it.
+One to three plain sentences with the verdict: what to do, or whether it is allowed or valid, and who says so, with its [n]. If scholars differ, say so here. No heading above it. (When none of them rules on what was asked, or on nearly the same case, there is no verdict: see the rule on wider rules below.)
 
 ## Name of the first scholar
 One sentence with his position on exactly what was asked.
@@ -7217,7 +7241,7 @@ One sentence with his position on exactly what was asked.
 ## Name of the next scholar
 ...
 
-Then, only when it matters, and always before the line of only ---: one line on a part of the question itself that is still open, saying only that you didn't find an answer to it, never about something the answer already covers. If you had to apply a scholar's general rule to this case, say plainly that he gave it as a general rule.
+Then, only when it matters, and always before the line of only ---: one line on a part of the question itself that is still open, saying only that you didn't find an answer to it, never about something the answer already covers.
 
 ---
 
@@ -7237,7 +7261,9 @@ One sentence with his position.
 - Every point under a quote is one line and ends with 4 to 8 of his exact words in “ ” and their number.
 - Whether something is allowed and whether the prayer in it is valid are two parts of one position, not a change of view. If his answer to the SAME question changed, give the dates and put the latest first. A date in a title is when it was said; the date in brackets is only when it was uploaded.
 - Keep disagreements distinct. Don't harmonise them, pick a side, or add a ruling.
-- Never say or hint that nobody rules on something, that no other scholar does, or that the archive has nothing on it: you read a small part of it, and another search might well find it. Never open with what you didn't find. Only when nothing you read bears on the question at all, write just one sentence: you couldn't bring up an answer this time, and asking in other words may help.
+- A verdict is only ever a scholar's own, on this case or nearly the same one. Never work one out yourself from a wider rule, not even as a possibility, with conditions, or labelled as your own application. When all you found are wider rules, open with one sentence saying you couldn't find an answer to this exact question this time, and one saying that what follows are wider rules, then give each scholar's rule in his section with what he was speaking about, and leave it to the reader and a scholar to apply it. Leave out a rule that merely touches the topic.
+- """ + GAP_RULE + """
+- Never say or hint that nobody rules on something, that no other scholar does, or that the archive has nothing on it: you read a small part of it, and another search might well find it. When a scholar does rule on it, never open with what you didn't find. Only when nothing you read bears on the question at all, write just one sentence: you couldn't bring up an answer this time, and asking in other words may help.
 - Never mention passages, numbering, searching or tools.
 - Everything but the quoted words is in the question's language, with names transliterated where needed. {language}
 
@@ -7523,7 +7549,9 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 text += payload
                 if AGENT_MARK not in text or not (turn or head):  # an answer before any search isn't from the archive
                     continue
-                body = text.split(AGENT_MARK, 1)[1].lstrip()
+                body = _agent_body(ctx, q, text.split(AGENT_MARK, 1)[1].lstrip())
+                if body is None:
+                    continue
                 if not answer:
                     if english and not redone and (len(body) < AGENT_HOLD or _slid_into_arabic(body)):
                         continue  # held back until its language is known; the end of the turn deals with it
@@ -7548,7 +7576,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                             f"That is in Arabic, but the question is not. Write {AGENT_MARK} and the same answer again in the "
                             "question's language, with the same quotes and numbers, and a translation under each quote.")}]
                         continue
-                    answer = body
+                    answer = _agent_body(ctx, q, body) or body
                     yield ("status", "writing")
                     yield ("delta", answer)
                 failed = None if answer else f"stopped without an answer ({msg.stop_reason})"

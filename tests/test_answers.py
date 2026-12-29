@@ -103,5 +103,46 @@ class WholeAnswer(unittest.TestCase):
         self.assertEqual(res["cited"], [])  # Verbatim: a line under a name with no quote in it
 
 
+class ByScholar(unittest.TestCase):
+    OWN = "No one rules on it here.\n\nOn that basis it could be allowed. These are my applications of their rules.\n\n## Sheikh One\nHe says harm is forbidden.\n\n> words [1]\n"
+
+    def stream(self, answer, q="is a chip allowed"):
+        """The answer as the page gets it, from a writer that sends it a few letters at a time."""
+        whole = f"working\n{app.AGENT_MARK}\n{answer}"
+        msg = mock.Mock(stop_reason="end_turn", content=[], usage=mock.Mock(output_tokens=1))
+
+        def turn(*_a):
+            for i in range(0, len(whole), 7):
+                yield "delta", whole[i:i + 7]
+            yield "done", msg
+
+        def head(desk, _found):
+            desk.shown = [LINES[0]]
+            return "head"
+        desk = mock.Mock(people={"1": "Sheikh One"}, shown=[LINES[0]], number={}, prefer=[])
+        with mock.patch.object(app, "_ArchiveDesk", lambda *_a: desk), mock.patch.object(app, "_agent_turn", turn), \
+             mock.patch.object(app, "_head_find", lambda *_a, **_k: ({"named": True}, 0.0)), mock.patch.object(app, "_head_clips", lambda *_a: []), \
+             mock.patch.object(app, "_head_text", head), mock.patch.object(app, "claude_cost", lambda *_a: 0.0), \
+             mock.patch.object(app, "source_json", lambda *_a: {}), mock.patch.object(app, "relevant_refs", lambda *_a: []), mock.patch.object(app, "_favourites_note", lambda *_a: ""):
+            return "".join(p for k, p in app._agent_answer_stream({**CTX, "lang": "in the question's language"}, q, mode="standard") if k == "delta")
+
+    def test_a_verdict_of_its_own_is_not_shown(self):
+        out = self.stream(self.OWN)
+        self.assertTrue(out.startswith("I couldn't find an answer to this exact question this time."), out)
+        self.assertNotIn("could be allowed", out)
+        self.assertTrue(out.endswith(self.OWN[self.OWN.index("## "):].strip()) or out.endswith(self.OWN[self.OWN.index("## "):]))
+        self.assertIn("لم أجد", self.stream("هذا تطبيق مني لقواعدهم.\n\n## الشيخ\nقال\n\n> نص [1]\n", "هل تجوز الشريحة"))
+
+    def test_a_scholars_verdict_is_untouched(self):
+        for text in ("It is allowed, says Sheikh One, who applied the rule on harm [1].\n\n## Sheikh One\nAllowed.\n\n> words [1]\n",
+                     "I couldn't bring up an answer this time. Asking in other words may help."):
+            self.assertEqual(self.stream(text).strip(), text.strip())
+
+    def test_no_leave_given_on_another_case_is_only_silence(self):
+        text = "Asked about an old vow, he says it must be fulfilled, and he gave no permission to stop."
+        self.assertEqual(app._panel_position({"position": text, "fit": 2}), "Asked about an old vow, he says it must be fulfilled.")
+        self.assertEqual(app._panel_position({"position": text, "fit": 3}), text)
+
+
 if __name__ == "__main__":
     unittest.main()
