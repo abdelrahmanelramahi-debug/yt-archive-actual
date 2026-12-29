@@ -4964,6 +4964,111 @@ def _speaker_label(ctx, slug, vid, channel_names, ar):
     return (" و" if ar else " & ").join(names), (None if any(slug in p["channels"] for p in who) else channel)
 
 
+# --- Meaning search for Arabic ---------------------------------------------------------------
+# The Arabic channels are matched on exact words, so a ruling said in other words is missed. A channel
+# with search/meaning.npy (one row of int8 numbers per moment, built by `python app.py meaning`) is also searched by
+# meaning. It needs GEMINI_API_KEY, since the question goes through the same model as the moments.
+# Without the file or the key, or when Google doesn't answer in time, the search works as before.
+AR_MODEL = "gemini-embedding-2"
+AR_DIM = 768
+AR_TOP = 400      # moments kept per question, before the per-video limit
+AR_TIMEOUT = 4    # seconds a question may wait for Google
+_AR_URL = f"https://generativelanguage.googleapis.com/v1beta/models/{AR_MODEL}:batchEmbedContents"
+_ar_seen, _ar_lock = {}, Lock()  # question -> its vector
+
+
+def _gemini_embed(texts, timeout=60):
+    """One unit vector per text. The key goes in a header, never in the address, so no log can hold it."""
+    import numpy as np
+    body = json.dumps({"requests": [{"model": f"models/{AR_MODEL}", "content": {"parts": [{"text": t}]},
+                                     "embedContentConfig": {"outputDimensionality": AR_DIM}} for t in texts]})
+    req = urllib.request.Request(_AR_URL, body.encode("utf-8"), {
+        "Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"].strip()})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        v = np.array([e["values"] for e in json.load(r)["embeddings"]], dtype=np.float32)
+    return v / (np.linalg.norm(v, axis=1, keepdims=True) + 1e-9)
+
+
+def _ar_query_vecs(queries):
+    """The questions' vectors, or None when Google can't be reached (the word search then goes on alone)."""
+    import numpy as np
+    new = [q for q in dict.fromkeys(queries) if q not in _ar_seen]
+    try:
+        if new:
+            vecs = _gemini_embed([f"task: search result | query: {q}" for q in new], timeout=AR_TIMEOUT)
+            with _ar_lock:
+                if len(_ar_seen) > 2000:
+                    _ar_seen.clear()
+                _ar_seen.update(zip(new, vecs))
+        return np.stack([_ar_seen[q] for q in queries])
+    except Exception as e:
+        print(f"[meaning] Arabic meaning search skipped: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
+        return None
+
+
+def meaning_rows(vecs):
+    """Unit vectors as int8. One scale for every channel, so their scores can be compared."""
+    import numpy as np
+    return np.clip(np.rint(vecs * 400), -127, 127).astype(np.int8)
+
+
+def _load_meaning(kw_scope):
+    """{slug: (int8 matrix, chunk ids, video ids as an array)} for the Arabic channels that have one."""
+    import numpy as np
+    if not (os.environ.get("GEMINI_API_KEY") or "").strip() or os.environ.get("MEANING_AR") == "off":
+        return {}
+    out = {}
+    for ch in kw_scope:
+        s = cpaths(ch)["search"]
+        try:
+            meta = read_obj(s / "meaning.json")
+            if meta.get("model") != AR_MODEL or meta.get("dim") != AR_DIM:
+                continue
+            ids, mat = read_list(s / "meaning_ids.json"), np.load(s / "meaning.npy")
+            if len(ids) == len(mat):
+                out[ch["slug"]] = (mat, ids, np.array([i.rsplit("_", 1)[0] for i in ids]))
+        except Exception as e:
+            warn(f"{channel_label(ch)}: its meaning index couldn't be read ({type(e).__name__}); using words only.")
+    return out
+
+
+def _ar_hits(ctx, queries, kw_scope, partly):
+    """The Arabic moments closest in meaning to any of the questions, closest first."""
+    import numpy as np
+    vecs = _ar_query_vecs(queries)
+    if vecs is None:
+        return []
+    found = []
+    for ch in kw_scope:
+        if ch["slug"] not in ctx["meaning"]:
+            continue
+        mat, ids, vids = ctx["meaning"][ch["slug"]]
+        score = np.empty(len(mat), dtype=np.float32)
+        for a in range(0, len(mat), 16384):  # as floats a slice at a time, so the matrix stays small in memory
+            part = mat[a:a + 16384].astype(np.float32)
+            score[a:a + 16384] = (part @ vecs.T).max(axis=1)
+        if ch["slug"] in partly:
+            score[~np.isin(vids, list(partly[ch["slug"]]))] = -1e9
+        top = np.argpartition(-score, min(AR_TOP, len(score) - 1))[:AR_TOP]
+        found += [(float(score[i]), ch, ids[i]) for i in top if score[i] > -1e8]
+    found.sort(key=lambda x: -x[0])
+    found, rows = found[:AR_TOP], {}
+    for ch in kw_scope:
+        mine = [cid for _, c, cid in found if c is ch]
+        if mine:
+            con = kw_db(ch)
+            try:
+                got = _kw_rows(con.execute(
+                    "SELECT chunk_id, video_id, title, date, ts, url, channel, type, text FROM info "
+                    f"WHERE chunk_id IN ({','.join('?' * len(mine))})", mine))
+            finally:
+                con.close()
+            for h in got:
+                h["channel"], h["_slug"], h["_kw"] = full_name(ch), ch["slug"], True
+                rows[h["chunk_id"]] = h
+    return [rows[cid] for _, _, cid in found if cid in rows]
+
+
 def searchable_channels(settings):
     """Channels with a usable search index for the current search model; warns about any indexed with
     a different model. Cheap readiness check (no heavy loading). Shared by the CLI and the web server."""
@@ -5093,6 +5198,7 @@ def load_search(settings, scope):
             "by_id": {c["chunk_id"]: c for c in chunks},  # chunk lookup for transcript windows
             "model_name": model_name, "lang": lang,
             "names": ", ".join(channel_label(c) for c in scope),
+            "meaning": _load_meaning(kw_scope),
             "row_cid": row_cid, "slug_to_cid": slug_to_cid,
             "vid_ids": vid_ids, "vid_mat": vid_mat, "vid_rows": vid_rows, "vid_cid": vid_cid,
             "quote_db": QUOTE_DB if QUOTE_DB.exists() else None,  # Quran / hadith per moment, read on demand
@@ -5195,6 +5301,8 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
         queries = list(dict.fromkeys([q] + [a.strip() for a in angles if a and a.strip()]))
     else:  # the question broken into several search angles
         queries = _decompose(anth, settings["tag_model"], q) if angles else [q]
+    ar_pool = ThreadPoolExecutor(max_workers=1) if any(c["slug"] in ctx.get("meaning", {}) for c in kw_scope) else None
+    ar_found = ar_pool.submit(_ar_hits, ctx, queries, kw_scope, partly) if ar_pool else None  # beside the rest
     sem_hits, qvs = [], []
     if mat is not None:
         wterms = [w for w in re.findall(r"\w{4,}", q.lower()) if w not in STOP]
@@ -5290,7 +5398,10 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 route_hits.append(chunks[int(rows[int(k)])])
     # cast a wide net: many moments across many videos, then synthesise with a deep map-reduce
     # the rare-term moments lead (capped at a fifth of the set, so they never crowd out the rest)
-    streams = [x for x in (rare_hits[:max(10, cand_max // 5)], sem_hits, kw_hits, route_hits) if x]
+    ar_hits = ar_found.result() if ar_found else []
+    if ar_pool:
+        ar_pool.shutdown(wait=False)
+    streams = [x for x in (rare_hits[:max(10, cand_max // 5)], ar_hits, sem_hits, kw_hits, route_hits) if x]
     candidates, per_video, seen = [], {}, set()
     idx = [0] * len(streams)
     while len(candidates) < cand_max and any(idx[j] < len(streams[j]) for j in range(len(streams))):
@@ -6394,7 +6505,7 @@ PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
 
 Below is what one speaker said, from automatic captions, as numbered lines of about a minute each. A quick first look pointed to {flagged}: start there, and read on to where the answer is finished. Report his answer to that question, from these lines alone. You are not a mufti: add nothing of your own.
 
-- The captions can be garbled. ">>" marks a change of speaker. In Q&A the caller speaks first, and the answer can come minutes later.
+- The captions can be garbled. Where a word makes no sense there, or turns a sentence against the ones around it, it was most likely misheard: report nothing that hangs on it, and never explain what it might mean. ">>" marks a change of speaker. In Q&A the caller speaks first, and the answer can come minutes later.
 - A caller's question tells you what he is ruling on, even when his reply doesn't repeat it: a reply to a caller who asked this very question is a ruling on this very question.
 - A caller's words, a view he only reports, or a view he goes on to reject are not his ruling. Read on to where he settles it.
 - Speakers often finish a thought a line or two later. Before you write that he forbids, limits or excepts something, read the lines after it, and tie the limit to exactly what he was speaking of there.
@@ -6404,14 +6515,14 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
-FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
+FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. Settling one part of a question with several is enough. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention.
-QUOTE [number]: the one or two sentences that carry his ruling, exactly as they stand
+QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
-Give no POINT or up to three, only what helps the one asking. If his answer to the same question changed over time, say so in POSITION with the dates, latest first.
+Give no POINT or up to three, only what helps the one asking and is clear in his own words. If his answer to the SAME question changed over time, say so in POSITION with the dates, latest first. A year in a title, Hijri ones included, is when it was said; the date after the title is only when the video went up, which can be years later: with nothing but upload dates, give both answers without a year and call neither the later one, and likewise when the two are about different cases.
 {language}
 
 {lines}"""
@@ -6426,7 +6537,7 @@ These scholars answer it, each in his own part of the page:
 Write what goes above and around those parts, from them alone. You are not a mufti: don't add a ruling, pick a side or smooth over a difference.
 
 Write only these lines, each on one line:
-VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule as if he had spoken about this case, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
+VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule, or his ruling on something else, as if he had spoken about this case, never set words in quotation marks, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
 KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
 MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
 Never mention parts, passages, searching or tools.
@@ -6474,9 +6585,15 @@ def _panel_place(words, n, texts):
 # Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
 _PANEL_SILENT = re.compile(
     r"^(?:(?:but|however|also),? )?(?:in (?:these|the) (?:lines|passages|captions),? )?(?:he|she|the speaker) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? "
-    r"(?:(?:mention|address|discuss|speak|talk|rule(?! out))\b|(?:say|state|specify)(?: in (?:these|the) lines)? whether\b)|(?:sa(?:ys|id) nothing|g(?:ives|ave) no (?:\w+ )?(?:ruling|answer|view))\b)"
+    r"(?:(?:mention|address|discuss|speak|talk|answer|rule(?! out))\b|(?:say|state|specify)(?: in (?:these|the) lines)? whether\b)|(?:sa(?:ys|id) nothing|g(?:ives|ave) no (?:\w+ )?(?:ruling|answer|view))\b)"
     r"|^(?:the|these) (?:available |given )?(?:captions|lines|passages?|transcripts?) (?:do(?:es)? not|don[’']t|doesn[’']t|cut off|break off)\b"
     r"|^و?(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتحدث|يتكلم|يصرح)", re.I)
+
+
+# The same in Arabic, where it is mostly tacked on: "…فتسقط عنه الفاتحة، ولم يذكر في هذه السطور لفظ كذا". Only where the
+# captions or his being explicit are spoken of, as "ولم يذكر اسم الله" can be the case he rules on.
+_PANEL_SILENT_AR = re.compile(
+    r"(?:^|\s*[،؛,;.])\s*(?:و|ف|لكنه |ولكنه )?(?:لم|لا) (?:يذكر|يصرح|يتكلم|يتحدث|يتطرق|يتعرض|ينص|يبين)(?=[^.؛;]*(?:هذه (?:ال[أا]سطر|السطور|المقاطع)|صراح))[^.؛;]*(?=[.؛;]|$)")
 
 
 # The same at the end of a sentence: "He permits the miswak; he says nothing about toothpaste in these lines."
@@ -6486,12 +6603,32 @@ _PANEL_SILENT_END = re.compile(
     r"|[\w' -]{1,40} (?:is|are) not mentioned in (?:these|the) lines)(?: [^.;,!?]*)?(?=[.!?]?$)", re.I)
 
 
+# "He doesn't speak of cigarettes here, only of a urine sample" has to stay: without it, his ruling on the sample
+# reads as his ruling on cigarettes.
+_PANEL_TURN = re.compile(r"\b(?:but|only|rather|instead|though|while|whereas)\b|[;؛]|لكن|[إا]نما|(?<!\w)(?:بل|فقط|غير أن|إلا أن)(?!\w)", re.I)
+
+
+# "None of them rules on someone who already ate it": what was read is never all there is.
+_PANEL_NOBODY = re.compile(
+    r"^(?:(?:but|however|also),? )?(?:none of (?:them|these|the (?:scholars|speakers))|no (?:scholar|speaker|one)(?: here)?|nobody(?: here)?|neither(?: of them)?) (?:\w+ )?"
+    r"(?:(?:rules?|ruled)(?! (?:out|that|it))|address(?:es|ed)?|speaks?|spoke|mentions?|mentioned|discuss(?:es|ed)?|answers?|answered|(?:says?|said|states?|stated) (?:whether|anything)|(?:gives?|gave) (?:a|any) (?:\w+ )?(?:ruling|answer|view))\b"
+    r"|^و?(?:لم|لا) (?:يتكلم|يتحدث|يذكر|يتطرق|يتعرض|يفت|يفتي|يحكم|يجب|ينص|يصرح) (?:أحد|احد|أي)", re.I)
+
+
+def _panel_verdict(text):
+    """The verdict without a sentence saying that nobody rules on something, unless it goes on
+    to someone's ruling, with its number, or is all there is."""
+    sentences = re.split(r"(?<!\bDr\.)(?<=[.!?؟])\s+", text)
+    return " ".join(x for x in sentences if not _PANEL_NOBODY.search(x) or re.search(r"\[\d", x)) or text
+
+
 def _panel_position(part):
     """A part's position without the sentences on what he doesn't say: the writers add them whatever the prompt
     says, and they can be wrong, as he may say it in a talk they weren't given."""
     sentences = re.split(r"(?<!\bDr\.)(?:(?<=[.!?؟])|(?<=[.!?؟][\"”]))\s+", part["position"])
-    kept = [x for x in sentences if not _PANEL_SILENT.search(x) or re.search(r"\bbut\b|لكن", x)]  # what follows may be his ruling
-    return " ".join(x if re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I) else _PANEL_SILENT_END.sub("", x) for x in kept or sentences)
+    kept = [x for x in sentences if not _PANEL_SILENT.search(x) or _PANEL_TURN.search(x)]
+    kept = [y for y in (x if re.search("[إا]نما|(?<!\\w)بل(?!\\w)", x) else _PANEL_SILENT_AR.sub("", x) for x in kept or sentences) if y.strip(" .؛;")] or sentences
+    return " ".join(x if re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I) else _PANEL_SILENT_END.sub("", x) for x in kept)
 
 
 def _panel_ask(ctx, prompt, effort):
@@ -6540,7 +6677,9 @@ def _panel_answer(ctx, q, desk, found, timing):
         name, windows, texts, flagged, known = job
         try:
             text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
-                q=q, name=name, flagged=flagged, language=language, lines="\n\n".join(windows)), "medium")
+                q=q, name=name, flagged=flagged, language=language,
+                # the bare date reads as the day he said it, whatever the prompt says
+                lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows))), "medium")
         except Exception as e:
             if is_credit_error(e):
                 raise
@@ -6564,7 +6703,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         if part["fit"] == 0:
             return part, cost
         if part["fit"] and part.get("position") and part.get("quote"):
-            return {**part, "position": _panel_position(part), "name": name if known else part.get("name") or name}, cost
+            return {**part, "position": _panel_position(part), "whole": part["position"], "name": name if known else part.get("name") or name}, cost
         print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
         if again:  # he may have ruled on it, so an unusable part gets a second try
             part, more = write(job, again=False)
@@ -6585,7 +6724,7 @@ def _panel_answer(ctx, q, desk, found, timing):
         return "", usd
     t = time.monotonic()
     shown = [f"Part {i}: {p['name']} (" + {3: "on this very question", 2: "on nearly the same case", 1: "only a general rule"}[p["fit"]]
-             + f")\n{p['position']} [{p['n']}]\n\"{p['quote'] if p.get('meaning', '-') == '-' else p['meaning']}\""
+             + f")\n{p['whole']} [{p['n']}]\n\"{p['quote'] if p.get('meaning', '-') == '-' else p['meaning']}\""
              + "".join(f"\n- {point} [{n}]" for point, _, n in p["points"]) for i, p in enumerate(parts, 1)]
     try:
         text, cost = _panel_ask(ctx, PANEL_VERDICT_PROMPT.format(q=q, parts="\n\n".join(shown), main=PANEL_MAIN, language=language), "medium")
@@ -6599,11 +6738,14 @@ def _panel_answer(ctx, q, desk, found, timing):
     timing.append(("verdict", time.monotonic() - t))
     known = {n for p in parts for n in [p["n"], *(x[2] for x in p["points"])]}
     verdict = re.sub(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]", lambda m: "".join(
-        f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in known), said.get("VERDICT", "")).strip()
+        f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in known), _panel_verdict(said.get("VERDICT", ""))).strip()
     if not verdict:
         return "", usd
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
-    main = (main or list(range(1, len(parts) + 1)))[:PANEL_MAIN]
+    main = main or list(range(1, len(parts) + 1))
+    if always and given[0] is groups[always] and written[0][0] in parts and written[0][0]["fit"] > 1:  # he rules on it: his part opens the page
+        main = [parts.index(written[0][0]) + 1] + [i for i in main if parts[i - 1] is not written[0][0]]
+    main = main[:PANEL_MAIN]
     if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
         main += [i for i in range(1, len(parts) + 1) if i not in main]
 
@@ -6611,7 +6753,8 @@ def _panel_answer(ctx, q, desk, found, timing):
 
     def section(p, full):
         out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), "", f"> {p['quote']} [{p['n']}]"]
-        if p.get("meaning", "-").strip() not in ("", "-"):
+        same = bool(re.search(r"[؀-ۿ]", p["quote"])) == bool(re.search(r"[؀-ۿ]", p.get("meaning", "")))
+        if p.get("meaning", "-").strip() not in ("", "-") and not same:  # in the quote's own language it would be a rewording set as his words
             out.append(f"> {p['meaning']}")
         if full and p["points"]:
             out += ["", *(f"- {point.rstrip('.')}: “{words}” [{n}]" for point, words, n in p["points"])]
@@ -8428,6 +8571,114 @@ def publish_data(settings):
         warn("Just open GitHub Desktop and push to finish (or the brain won't see new channels).")
 
 
+MEANING_TAG = "meaning-v1"            # its own release, so a normal publish leaves it alone
+MEANING_ASSET = "meaning-ar.tar.gz"
+MEANING_FILES = ("meaning.npy", "meaning_ids.json", "meaning.json")
+MEANING_USD = 0.20                    # per million tokens
+MEANING_TOKENS = 210                  # a minute of Arabic, measured on Sheikh Aziz's videos
+
+
+def upload_meaning(settings, token):
+    """Put every channel's meaning index in its own release; the server adds it to the archive at startup."""
+    import tarfile
+    out = ROOT / MEANING_ASSET
+    with tarfile.open(out, "w:gz") as tar:
+        for ch in settings["channels"]:
+            files = [cpaths(ch)["search"] / f for f in MEANING_FILES]
+            if all(f.exists() for f in files):
+                for f in files:
+                    tar.add(f, arcname=f"{ch['slug']}/search/{f.name}")
+    api = f"https://api.github.com/repos/{GH_REPO}/releases"
+    try:
+        rel = _gh_api("GET", f"{api}/tags/{MEANING_TAG}", token)
+    except urllib.error.HTTPError as e:
+        if e.code != 404:
+            raise
+        rel = _gh_api("POST", api, token, json.dumps({
+            "tag_name": MEANING_TAG, "name": "Arabic meaning index", "make_latest": "false"}).encode())
+    for a in rel.get("assets", []):
+        if a.get("name") == MEANING_ASSET:
+            _gh_api("DELETE", f"https://api.github.com/repos/{GH_REPO}/releases/assets/{a['id']}", token)
+    up = _ProgressReader(out)
+    try:
+        _gh_api("POST", f"https://uploads.github.com/repos/{GH_REPO}/releases/{rel['id']}/assets?name={MEANING_ASSET}",
+                token, data=up, content_type="application/gzip", length=up.total)
+    finally:
+        up.close()
+    print()
+
+
+def meaning_cli(settings, args):
+    """`python app.py meaning [speaker id]` - index the Arabic moments that have no meaning vector yet, for one
+    speaker (default: Sheikh Aziz) or `all`, then upload the result. Says what it costs and asks first."""
+    import numpy as np
+    who = args[0] if args else "aziz-farhan"
+    if not (os.environ.get("GEMINI_API_KEY") or "").strip():
+        err("Add GEMINI_API_KEY to .env first.")
+        return
+    todo, chans = {}, [c for c in settings["channels"] if c.get("search") == "keyword" and (cpaths(c)["search"] / "keyword.db").exists()]
+    if not any((cpaths(c)["search"] / "meaning.json").exists() for c in chans):
+        url = f"https://github.com/{GH_REPO}/releases/download/{MEANING_TAG}/{MEANING_ASSET}"
+        try:  # carry on from the live index instead of paying for it again
+            import tarfile
+            with urllib.request.urlopen(url, timeout=300) as r, tarfile.open(fileobj=r, mode="r|gz") as tar:
+                tar.extractall(OUTPUT, filter="data")
+        except urllib.error.HTTPError as e:
+            if e.code != 404:
+                raise
+    rows = {}
+    for ch in chans:
+        con = kw_db(ch)
+        rows[ch["slug"]] = con.execute("SELECT chunk_id, video_id, title, text FROM info ORDER BY rowid").fetchall()
+        con.close()
+    if who != "all":
+        catalog = [("", title, slug, "", "", vid) for slug, rs in rows.items() for vid, title in {r[1]: r[2] for r in rs}.items()]
+        _, by_video, _ = assign_speakers(settings["channels"], catalog)
+        rows = {slug: [r for r in rs if who in by_video.get((slug, r[1]), ())] for slug, rs in rows.items()}
+    for ch in chans:
+        have = set(read_list(cpaths(ch)["search"] / "meaning_ids.json"))
+        new = [r for r in rows[ch["slug"]] if r[0] not in have]
+        if new:
+            todo[ch["slug"]] = new
+    n = sum(map(len, todo.values()))
+    if not n:
+        ok("Every moment already has its vector.")
+    else:
+        say(f"{n:,} moments to index, about ${n * MEANING_TOKENS / 1e6 * MEANING_USD:.2f} on your Google account.")
+        if input("  Go ahead? (y/n) ").strip().lower() != "y":
+            return
+    for ch in chans:
+        new, s = todo.get(ch["slug"], []), cpaths(ch)["search"]
+        for a in range(0, len(new), 2000):  # saved every 2,000, so a stop loses little
+            part, vecs = new[a:a + 2000], []
+            for b in range(0, len(part), 100):
+                texts = [f"title: {r[2] or 'none'} | text: {r[3]}" for r in part[b:b + 100]]
+                for wait in (10, 30, 60, None):
+                    try:
+                        vecs.append(_gemini_embed(texts))
+                        break
+                    except urllib.error.HTTPError as e:
+                        if wait is None or e.code not in (429, 500, 502, 503):
+                            raise
+                        time.sleep(wait)
+            ids, mat = read_list(s / "meaning_ids.json"), meaning_rows(np.vstack(vecs))
+            if ids:
+                mat = np.vstack([np.load(s / "meaning.npy"), mat])
+            np.save(s / "meaning.tmp.npy", mat)
+            os.replace(s / "meaning.tmp.npy", s / "meaning.npy")
+            write_json(s / "meaning_ids.json", ids + [r[0] for r in part])
+            write_json(s / "meaning.json", {"model": AR_MODEL, "dim": AR_DIM})
+            status(f"    {channel_label(ch)[:20]:<20} {bar(a + len(part), len(new), 18)}  {a + len(part):,}/{len(new):,}")
+        if new:
+            status_done()
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        upload_meaning(settings, token)
+        ok("Uploaded. The website uses it from the server's next restart.")
+    else:
+        warn("Add GITHUB_TOKEN to .env to upload it to the website.")
+
+
 def find_channel(settings, key):
     """Find a channel by slug, @handle, or current display name (case-insensitive)."""
     k = key.strip().lower().lstrip("@")
@@ -8550,6 +8801,8 @@ if __name__ == "__main__":
                 spending(s)
             elif cmd == "publish":
                 publish_data(s)
+            elif cmd == "meaning":
+                meaning_cli(s, sys.argv[2:])
             elif cmd == "rename":
                 rename_channel_cli(s, sys.argv[2:])
             else:
