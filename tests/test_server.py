@@ -11,10 +11,10 @@ import sys
 import tempfile
 import time
 import unittest
-import unittest.mock
-import urllib.error
 import urllib.request
 from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError
 
 from tests.test_config import ROOT, dockerfile_sources
 
@@ -76,19 +76,8 @@ class Server(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.load(r)
 
-    def test_boots_without_data(self):
-        health = self.boot()
-        self.assertTrue(health["ok"])
-        self.assertFalse(health["ready"])
-
-    def make_data(self):
-        r = subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(CHUNKS)], cwd=self.dir, env=self.env,
-                           capture_output=True, text=True, encoding="utf-8")
-        self.assertEqual(r.returncode, 0, r.stderr)
-        return r.stdout.split("SLUG=")[1].strip()
-
     def test_hourly_limit_is_not_for_admins(self):
-        self.make_data()
+        subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(CHUNKS)], cwd=self.dir, env=self.env, check=True, capture_output=True)
         # nothing answers at that address, so no question here reaches Claude
         self.boot(ANTHROPIC_API_KEY="not-a-real-key", ANTHROPIC_BASE_URL="http://127.0.0.1:1", MAX_PER_IP_HOUR="1", MAX_PER_DAY="5")
 
@@ -101,7 +90,7 @@ class Server(unittest.TestCase):
             try:
                 with urllib.request.urlopen(req, timeout=20) as r:
                     return r.status
-            except urllib.error.HTTPError as e:
+            except HTTPError as e:
                 return e.code
 
         self.assertEqual([ask(X_Admin="1"), ask(), ask(), ask(X_Admin="1")], [False, False, True, False])
@@ -110,14 +99,23 @@ class Server(unittest.TestCase):
 
     def test_admin_header_needs_the_key(self):
         import server
-        with unittest.mock.patch.object(server, "BRAIN_KEY", None):
+        with mock.patch.object(server, "BRAIN_KEY", None):
             self.assertFalse(server._is_admin("1"))
-        with unittest.mock.patch.object(server, "BRAIN_KEY", "k"):
+        with mock.patch.object(server, "BRAIN_KEY", "k"):
             self.assertTrue(server._is_admin("1"))
             self.assertFalse(server._is_admin(None))
 
+    def test_boots_without_data(self):
+        health = self.boot()
+        self.assertTrue(health["ok"])
+        self.assertFalse(health["ready"])
+
     def test_searches_with_data(self):
-        slug = self.make_data()
+        r = subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(CHUNKS)], cwd=self.dir, env=self.env,
+                           capture_output=True, text=True, encoding="utf-8")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        slug = r.stdout.split("SLUG=")[1].strip()
+
         health = self.boot(ANTHROPIC_API_KEY="not-a-real-key")
         self.assertTrue(health["ready"], health)
         self.assertEqual(health["moments"], 2)
