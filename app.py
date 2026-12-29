@@ -6515,14 +6515,14 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
-FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
+FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. Settling one part of a question with several is enough. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
-Give no POINT or up to three, only what helps the one asking and is clear in his own words. If his answer to the same question changed over time, say so in POSITION with the dates, latest first.
+Give no POINT or up to three, only what helps the one asking and is clear in his own words. If his answer to the SAME question changed over time, say so in POSITION with the dates, latest first. A year in a title, Hijri ones included, is when it was said; the date after the title is only when the video went up, which can be years later: with nothing but upload dates, or when the two answers are about different cases, give both and don't call either the later one.
 {language}
 
 {lines}"""
@@ -6606,6 +6606,19 @@ _PANEL_SILENT_END = re.compile(
 # "He doesn't speak of cigarettes here, only of a urine sample" has to stay: without it, his ruling on the sample
 # reads as his ruling on cigarettes.
 _PANEL_TURN = re.compile(r"\b(?:but|only|rather|instead|though|while|whereas)\b|[;؛]|لكن|[إا]نما|(?<!\w)(?:بل|فقط|غير أن|إلا أن)(?!\w)", re.I)
+
+
+# "None of them rules on someone who already ate it": what was read is never all there is.
+_PANEL_NOBODY = re.compile(
+    r"^(?:(?:but|however|also),? )?(?:none of (?:them|these|the (?:scholars|speakers))|no (?:scholar|speaker|one)(?: here)?|nobody|neither(?: of them)?) (?:\w+ )?"
+    r"(?:(?:rules?|ruled)(?! (?:out|that|it))|address(?:es|ed)?|speaks?|spoke|mentions?|mentioned|discuss(?:es|ed)?|answers?|answered|(?:says?|said|states?|stated) (?:whether|anything)|(?:gives?|gave) (?:a|any) (?:\w+ )?(?:ruling|answer|view))\b"
+    r"|^و?(?:لم|لا) (?:يتكلم|يتحدث|يذكر|يتطرق|يتعرض|يفت|يفتي|يحكم|يجب|ينص|يصرح) (?:أحد|احد|أي)", re.I)
+
+
+def _panel_verdict(text):
+    """The verdict without a sentence saying that nobody rules on something, unless it is all there is."""
+    sentences = re.split(r"(?<!\bDr\.)(?<=[.!?؟])\s+", text)
+    return " ".join(x for x in sentences if not _PANEL_NOBODY.search(x) or _PANEL_TURN.search(x)) or text
 
 
 def _panel_position(part):
@@ -6722,7 +6735,7 @@ def _panel_answer(ctx, q, desk, found, timing):
     timing.append(("verdict", time.monotonic() - t))
     known = {n for p in parts for n in [p["n"], *(x[2] for x in p["points"])]}
     verdict = re.sub(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]", lambda m: "".join(
-        f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in known), said.get("VERDICT", "")).strip()
+        f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in known), _panel_verdict(said.get("VERDICT", ""))).strip()
     if not verdict:
         return "", usd
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
