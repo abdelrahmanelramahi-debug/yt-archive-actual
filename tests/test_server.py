@@ -39,7 +39,7 @@ print("SLUG=" + ch["slug"])
 
 class PrivateGitHub(BaseHTTPRequestHandler):
     """Stands in for GitHub's API with one private release, whose archive is in two parts."""
-    token, files, updated, cut = "read-only", [], "1", True
+    token, files, updated, cut, busy = "read-only", [], "1", True, True
 
     def do_GET(self):
         auth = self.headers.get("Authorization")
@@ -57,6 +57,9 @@ class PrivateGitHub(BaseHTTPRequestHandler):
             return self.wfile.write(data[start:])
         if auth != f"Bearer {self.token}":
             return self.send_error(404)  # what GitHub says about a private repository
+        if self.busy:  # one hiccup on the first question
+            type(self).busy = False
+            return self.send_error(502)
         if self.path == "/repos/me/data/releases/tags/data-v1":
             names = ["archive-data.tar.gz.part2", "archive-data.tar.gz"]  # in no particular order
             body = json.dumps({"assets": [{"id": 1 - i, "name": n, "size": len(self.files[1 - i]), "state": "uploaded",

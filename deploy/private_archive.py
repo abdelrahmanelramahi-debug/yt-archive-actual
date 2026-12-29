@@ -18,6 +18,11 @@ import urllib.request
 API = os.environ.get("DATA_GITHUB_API", "https://api.github.com")  # the tests put a stand-in here
 
 
+def final(e):
+    """Would asking again be useless? A refused token or a missing file stays that way, a hiccup passes."""
+    return isinstance(e, urllib.error.HTTPError) and e.code in (401, 403, 404)
+
+
 def call(path, accept, offset=0):
     req = urllib.request.Request(API + path, headers={"Accept": accept, "User-Agent": "la-tafti-server"})
     # GitHub answers a download with a redirect to its file storage, which must not be sent the token
@@ -36,8 +41,15 @@ def place():
 
 def parts():
     repo, tag, name = place()
-    with call(f"/repos/{repo}/releases/tags/{tag}", "application/vnd.github+json") as r:
-        found = {a["name"]: a for a in json.load(r)["assets"] if a["state"] == "uploaded"}
+    for attempt in range(4):  # nothing asks again until the next start
+        try:
+            with call(f"/repos/{repo}/releases/tags/{tag}", "application/vnd.github+json") as r:
+                found = {a["name"]: a for a in json.load(r)["assets"] if a["state"] == "uploaded"}
+            break
+        except (OSError, http.client.HTTPException) as e:
+            if final(e) or attempt == 3:
+                raise
+            time.sleep(2 * (attempt + 1))
     out = []
     while (a := found.get(name if not out else f"{name}.part{len(out) + 1}")):
         out.append(a)
@@ -63,7 +75,7 @@ def get(asset_id, path):
                 while chunk := r.read(1 << 20):
                     f.write(chunk)
         except (OSError, http.client.HTTPException) as e:
-            if isinstance(e, urllib.error.HTTPError) and e.code in (401, 403, 404) or attempt == 3:
+            if final(e) or attempt == 3:
                 raise
             time.sleep(2 * (attempt + 1))
     if size is None or os.path.getsize(path) - start != size:

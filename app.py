@@ -9045,13 +9045,14 @@ def first_run_checks(settings):
 
 # Where the website's data lives, so publish can upload it automatically.
 GH_REPO = "abdelrahmanelramahi-debug/yt-archive-actual"
+GH_DATA_REPO = "abdelrahmanelramahi-debug/la-tafti-data"  # private: the transcripts aren't for everyone to download
 GH_DATA_TAG = "data-v1"
 GH_ASSET = "archive-data.tar.gz"
 
 
 def data_repo():
-    """The GitHub repository whose release holds the archive. DATA_REPO in .env names a private one."""
-    return (os.environ.get("DATA_REPO") or GH_REPO).strip()
+    """The GitHub repository whose release holds the archive. DATA_REPO in .env names another one."""
+    return (os.environ.get("DATA_REPO") or GH_DATA_REPO).strip()
 
 
 def release_url():
@@ -9059,8 +9060,8 @@ def release_url():
 
 
 def _data_release(token):
-    """The release the archive goes to, made if it isn't there. Raises when DATA_REPO isn't private: the
-    transcripts would be open to anyone."""
+    """The release the archive goes to, made if it isn't there. Raises when the repository isn't private, as the
+    transcripts would be open to anyone, unless DATA_REPO names the code's own public one on purpose."""
     base = f"https://api.github.com/repos/{data_repo()}"
     if data_repo() != GH_REPO and not _gh_api("GET", base, token).get("private"):
         raise RuntimeError(f"{data_repo()} isn't private")
@@ -9254,8 +9255,7 @@ def _ready_to_publish(settings):
     try:
         changed = _sync_for_push(settings)
         _git("push", "--dry-run")
-        if data_repo() != GH_REPO:
-            _data_release(os.environ["GITHUB_TOKEN"])  # is it there, private, and open to this token?
+        _data_release(os.environ["GITHUB_TOKEN"])  # is it there, private, and open to this token?
     except Exception as e:
         err(f"Not publishing: the last step, telling the website, wouldn't work ({_why_git(e)}).")
         say("  Nothing was uploaded, so the website is as it was. Send Claude a screenshot of this.")
