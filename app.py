@@ -5515,13 +5515,16 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
                 break
             if len(candidates) >= cand_max:
                 break
-    best_of = _deal(q, fav_hits)[:max(5, min(PREFER_MAX, cand_max // 4))]
-    for c in best_of:  # extra places for the preferred scholars' best moments, where the search missed them
+    room = max(5, min(PREFER_MAX, cand_max // 4))
+    for c in _deal(q, fav_hits):  # extra places for the preferred scholars' best moments that the search left out
+        if room <= 0:
+            break
         if c["chunk_id"] not in seen and per_video.get(c["video_id"], 0) < per_vid and not repeats.has(c):
             seen.add(c["chunk_id"])
             repeats.add(c)
             per_video[c["video_id"]] = per_video.get(c["video_id"], 0) + 1
             candidates.append(c)
+            room -= 1
     return merge_adjacent(candidates), queries
 
 

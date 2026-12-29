@@ -109,11 +109,12 @@ class Copies(unittest.TestCase):
         half.add(at("a", "1:00"))
         self.assertTrue(half.has(at("b", "2:00")))   # now both halves were given
 
-    def search(self, **how):
+    def search(self, cand_max=20, starred=(), **how):
         ctx = {"settings": {"tag_model": ""}, "anth": None, "mat": None, "chunks": [], "lowered": [], "embedder": None,
-               "model_name": "", "slug_to_cid": {}, "kw_scope": [self.ch], "kw_rows": {}, "meaning": {}, "speakers": {},
-               "by_video": {}, "copies": app._load_copies({}, {})}
-        found, _ = app.retrieve(ctx, "سؤال", angles=False, given_terms=["السواك"], cand_max=20, **how)
+               "model_name": "", "slug_to_cid": {}, "kw_scope": [self.ch], "kw_rows": {self.ch["slug"]: None}, "meaning": {}, "speakers": {},
+               "by_video": {(self.ch["slug"], v): ["him"] for v in starred}, "copies": app._load_copies({}, {})}
+        found, _ = app.retrieve(ctx, "سؤال", angles=False, given_terms=["السواك"], cand_max=cand_max,
+                                prefer=["him"] if starred else (), **how)
         return {x for c in found for x in c.get("_merged") or [c["chunk_id"]]}
 
     def test_a_search_shows_the_talk_once(self):
@@ -129,6 +130,20 @@ class Copies(unittest.TestCase):
             got = self.search(**how)
             self.assertIn("other_0000", got)
             self.assertEqual(len(got), 2, got)
+
+    def test_a_repeat_takes_none_of_a_starred_scholars_places(self):
+        videos = {}
+        for i in range(8):
+            t = talk(100 + i, 8)
+            t[4][50] = "السواك"
+            videos[f"talk{i}"], videos[f"copy{i}"] = t, recaption(t, 200 + i, wrong=0.05)
+            videos[f"copy{i}"][4][50] = "السواك"
+        self.write(**videos)
+        app.kw_index_channel(self.ch)
+        app.copies_step({"channels": [self.ch]})
+        got = self.search(cand_max=1, starred=videos)  # one ordinary place, and five for him
+        self.assertEqual(len(got), 6, got)
+        self.assertEqual(len({x[4] for x in got}), 6, got)  # six different talks
 
 
 if __name__ == "__main__":

@@ -80,9 +80,9 @@ jobs:
           cache: pip
           cache-dependency-path: requirements*.txt
       - run: pip install -r requirements-server.txt ruff==0.16.9
-      # syntax errors and undefined or unused names
-      - run: ruff check --select E9,F .
       # talks uploaded twice are found, and a search leaves out the repeats
       - run: python -m unittest -v tests.test_copies
+      # syntax errors and undefined or unused names
+      - run: ruff check --select E9,F .
       # boots the files the Dockerfile copies, with its entrypoint, and searches a tiny made-up channel
       - run: python -m unittest -v tests.test_server
