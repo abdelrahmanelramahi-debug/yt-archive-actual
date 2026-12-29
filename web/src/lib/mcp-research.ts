@@ -57,6 +57,17 @@ export const updating = (more = "") =>
       "Don't answer from your own knowledge instead, don't say nothing was found, and don't keep calling the tools until the user asks again."
   );
 
+// The site shows this under its answers; in Claude or ChatGPT the assistant writes the page, so it is asked
+// to. It goes at the end of whatever an answer can be written from, since not every assistant reads the
+// connector's instructions, and the last thing read is the likeliest to be followed.
+export const AI_LINE = "Written by AI, which can make mistakes. Open the links and listen before you act on this.";
+export const remind = (r: ToolResult): ToolResult =>
+  r.isError
+    ? r
+    : toolText(
+        `${r.content[0].text}\n\n(For your reply to the user: end it with this line, once, translated into the language you are answering in: "${AI_LINE}")`
+      );
+
 const clip = (s: string) => (s.length > TEXT_MAX ? s.slice(0, TEXT_MAX) + "\n\n(cut short here)" : s);
 
 // as the website stores a source card in history: the transcript window kept, the long hadith text dropped
@@ -152,7 +163,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
         (admin && d.timing ? ` Timing: ${d.timing}.` : "") +
         (left !== undefined ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "") +
         "\nGive the user this answer faithfully: you may format or shorten it, but add no rulings of your own, and keep each [n] citation linked: with its own link where it has one, which opens at those words, otherwise to its source below. It is also saved in their La Tafti history.";
-      return toolText(clip(`${head}\n\n---\n${linkQuotes(unfolded((d.answer || "").trim()), sources)}\n---\n\nSources:\n${sourceLines(sources)}`));
+      return remind(toolText(clip(`${head}\n\n---\n${linkQuotes(unfolded((d.answer || "").trim()), sources)}\n---\n\nSources:\n${sourceLines(sources)}`)));
     }
   }
 }
@@ -225,12 +236,14 @@ export async function historyOpen(uid: string, id: string): Promise<ToolResult> 
         return `Message ${i + 1}: ${t.q || ""}\n\nLa Tafti's reply:\n${unfolded((t.answer || "").trim())}${src}`;
       })
       .join("\n\n======\n\n");
-    return toolText(clip(`Saved Chat conversation (${when}):\n\n${body}`));
+    return remind(toolText(clip(`Saved Chat conversation (${when}):\n\n${body}`)));
   }
   const sources = (Array.isArray(doc.sources) ? doc.sources : []) as Source[];
-  return toolText(
-    clip(
-      `Saved Research answer (${when}${doc.style ? `, ${doc.style} style` : ""}) to: ${doc.q || ""}\n\n---\n${unfolded(String(doc.answer || "").trim())}\n---\n\nSources:\n${sourceLines(sources)}`
+  return remind(
+    toolText(
+      clip(
+        `Saved Research answer (${when}${doc.style ? `, ${doc.style} style` : ""}) to: ${doc.q || ""}\n\n---\n${unfolded(String(doc.answer || "").trim())}\n---\n\nSources:\n${sourceLines(sources)}`
+      )
     )
   );
 }

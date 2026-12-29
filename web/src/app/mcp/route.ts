@@ -3,7 +3,7 @@ import { siteOrigin, verifyAccess, metadataUrl, MCP_SCOPE, type Grant } from "..
 import { trialStyle } from "../../lib/trial-style";
 import { consumeMcp, consumeDaily, favouritesOrNone, getMcpGen, isAdminEmail, refundUse } from "../../lib/firebase-admin";
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
-import { research, historyList, historyOpen, toolText, updating, type ToolResult } from "../../lib/mcp-research";
+import { research, historyList, historyOpen, toolText, updating, remind, AI_LINE, type ToolResult } from "../../lib/mcp-research";
 import { askBrain, isUpdating } from "../../lib/brain";
 
 // The Claude connector: an MCP server (Streamable HTTP, stateless, JSON replies) that lets an account's
@@ -33,6 +33,7 @@ Writing it, unless the user wants another layout:
 - Then a section per scholar, most direct answer first (a scholar the user starred on La Tafti, which the search results name, comes before the others when he answers it): his position in one sentence; his exact words, copied from one passage in their original language, with a translation if needed and the link to the moment he says them, not the start of the discussion; then any condition or evidence he gives, each with its link.
 - Practical questions: keep it short, three or four scholars in full, then every other scholar you already read who answers it, each in one line with a few of his words and the link (don't search only to fill this part). Disagreements: every position.
 - Last, only when it matters, one line on a part of the question you didn't find an answer to. Never open with that, and never say or hint that no scholar rules on something or that the archive has nothing on it: another search might find it. If you applied a scholar's general rule to the case, say he gave it as a general rule.
+- End every answer drawn from La Tafti, whatever its layout or length, with this line in the user's language: "${AI_LINE}"
 - Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.
 
 Other tools:
@@ -54,12 +55,14 @@ const SHEIKHS_ARG = {
 };
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 
+const SPEECH = new Set(["search_lectures", "read_transcript", "check_quotes"]); // what an answer is written from
+
 const TOOLS = [
   {
     name: "search_lectures",
     title: "Search the scholars' lectures",
     description:
-      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the minute before and after it (as far as they fit), the channel, video title, date, a YouTube link that opens at that moment, and a video_id; then about 50 further matches in a line each, to open with read_transcript when one could hold the answer. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. The answer is often in a video about something else, so go by the words, not the title. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
+      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the minute before and after it (as far as they fit), the channel, video title, date, a YouTube link that opens at that moment, and a video_id; then about 50 further matches in a line each, to open with read_transcript when one could hold the answer. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. The answer is often in a video about something else, so go by the words, not the title. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout, and end with a line saying it was written by AI, which can make mistakes, so the links should be opened and heard.",
     inputSchema: {
       type: "object",
       properties: {
@@ -264,7 +267,8 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
         channel_names: Object.keys(names).length ? names : undefined,
       }),
     });
-    return toolText(String(d.text || ""), !!d.is_error);
+    const said = toolText(String(d.text || ""), !!d.is_error);
+    return SPEECH.has(name) ? remind(said) : said;
   } catch (e) {
     await refundUse(g.sub, "mcp"); // the user got nothing for it, so it isn't counted
     if (await isUpdating(e)) return updating();
