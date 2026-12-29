@@ -87,4 +87,4 @@ jobs:
       # the terminal's Update and Publish: finding new videos, and getting the latest version from GitHub
       - run: python -m unittest -v tests.test_terminal
       # boots the files the Dockerfile copies, with its entrypoint, and searches a tiny made-up channel
-      - run: python -m unittest -v tests.test_server
+      - run: python -m unittest -v tests.test_server tests.test_answers

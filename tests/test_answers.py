@@ -1,0 +1,107 @@
+"""How Topical and Verbatim answers are built and checked, with a stand-in for Claude."""
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import app  # noqa: E402
+
+
+def moment(vid, i, who, text):
+    return {"chunk_id": f"{vid}_{i:04d}", "n": i, "video_id": vid, "_slug": "ch", "channel": who, "title": "Lesson",
+            "date": "2024-01-01", "timestamp": f"{i}:00", "text": text}
+
+
+LINES = [moment("aaaaaaaaaaa", i, "Sheikh One", t) for i, t in enumerate([
+    "a caller asks about tight trousers in prayer", "scholars differ on this and some say it is void",
+    "but the stronger view is that the prayer is valid", "the next caller asks about zakat on gold"])]
+OTHER = moment("bbbbbbbbbbb", 0, "Sheikh Two", "صلاته صحيحة ان شاء الله ولا يعيد الصلاة")
+CTX = {"scope": [], "kw_scope": [], "by_id": {c["chunk_id"]: c for c in LINES + [OTHER]}, "anth": None, "lang": "Answer in English.",
+       "settings": {"tag_model": "reader", "answer_model": "writer"}}
+
+
+class Opening(unittest.TestCase):
+    def test_ratings(self):
+        notes = "3 | (Sheikh One) valid [2]\n1 | (Sheikh Two) other [1, 3]\n- 2 | (Sheikh Two) near [3]\n(no rating) x [4]"
+        self.assertEqual(app._ratings(notes, 4), {2: 3, 1: 1, 3: 2, 4: 1})
+
+    def test_most_direct_first_and_scholars_in_turn(self):
+        c = [{"channel": x} for x in "AAABB"]
+        self.assertEqual(app._open_order(c, {1: 3, 2: 3, 3: 2, 4: 3, 5: 1}), [1, 4, 2, 3, 5])
+
+    def test_minutes_around_are_read_once(self):
+        opened = app._open_passages(CTX, [LINES[1], LINES[2], OTHER], {1: 3, 2: 3, 3: 3})
+        self.assertEqual(list(opened), [1, 3])  # the second is already inside the first
+        self.assertIn("(before) a caller asks about tight trousers", opened[1])
+        self.assertIn("(after) but the stronger view", opened[1])
+
+    def test_other_uploads_are_skipped(self):
+        copy = {**moment("ccccccccccc", 0, "Sheikh Two", OTHER["text"] + " نعم")}
+        ctx = {**CTX, "by_id": {**CTX["by_id"], copy["chunk_id"]: copy}}
+        self.assertEqual(list(app._open_passages(ctx, [OTHER, copy], {1: 3, 2: 3})), [1])
+
+
+class Checking(unittest.TestCase):
+    def check(self, answer, style="topical"):
+        cands = [LINES[1], OTHER]
+        opened = app._open_passages(CTX, cands, {1: 3, 2: 3})
+
+        def stream(*_a, **_k):
+            for i in range(0, len(answer), 7):  # numbers and quotes arrive in pieces
+                yield "delta", answer[i:i + 7]
+            yield "done", (answer, 0.01)
+        with mock.patch.object(app, "call_claude_stream", stream):
+            events = list(app._write_checked(None, CTX["settings"], "", 100, cands, opened, style))
+        self.assertEqual("".join(x for k, x in events if k == "delta"), events[-1][1][0])
+        return events[-1][1][0]
+
+    def test_wrong_scholar(self):
+        out = self.check("It is valid.\n\n## Sheikh One\n- Valid [1, 2]\n- From someone else [2]\n\n## Sheikh Two\n- Nothing of his [1]\n\n"
+                         "## Also\n- **Sheikh Two:** valid [2]\n- **Sheikh One:** not his [2]\n")
+        self.assertEqual(out, "It is valid.\n\n## Sheikh One\n- Valid [1]\n\n## Also\n- **Sheikh Two:** valid [2]\n")
+
+    def test_passage_shared_by_two_scholars(self):
+        both = {**LINES[1], "channel": "Sheikh One & Sheikh Two"}
+        check = app._LineCheck([both, OTHER], {1: "x\n" + both["text"], 2: "x\n" + OTHER["text"]}, "topical")
+        self.assertEqual(check.line("## Sheikh Two\n") + check.line("- Valid [1, 2]\n"), "## Sheikh Two\n- Valid [1, 2]\n")
+
+    def test_verbatim_words_must_be_there(self):
+        out = self.check("## Sheikh Two\n- “صلاته صحيحة إن شاء الله” [2]\n- “صلاته باطلة ويجب أن يعيد” [2]\n- a note\n\n"
+                         "## Sheikh One\n- on trousers: “the stronger view is that the prayer is valid” [2]", "verbatim")
+        self.assertEqual(out, "## Sheikh Two\n- “صلاته صحيحة إن شاء الله” [2]\n\n"
+                              "## Sheikh One\n- on trousers: “the stronger view is that the prayer is valid” [1]")
+
+    def test_topical_loses_marks_on_words_he_did_not_say(self):
+        self.assertEqual(self.check("## Sheikh Two\n- He says “الصلاة باطلة قطعا” [2]\n"), "## Sheikh Two\n- He says الصلاة باطلة قطعا [2]\n")
+
+    def test_no_verdict_without_a_source(self):
+        self.assertEqual(self.check("It is void.\n\n## Sheikh One\n- Void [2]\n"), app.NOTHING_LEFT[0])
+        self.assertEqual(self.check("## Sheikh Two\n- “الصلاة باطلة قطعا بلا خلاف” [2]\n", "verbatim"), app.NOTHING_LEFT[0])
+
+    def test_no_answer_is_left_alone(self):
+        text = "I couldn't find an answer to this in the videos searched this time."
+        self.assertEqual(self.check(text), text)
+        self.assertEqual(self.check(text, "verbatim"), text)
+
+
+class WholeAnswer(unittest.TestCase):
+    def test_written_from_the_minutes_around(self):
+        seen = {}
+
+        def stream(_c, _m, prompt, *_a, **_k):
+            seen["prompt"] = prompt
+            yield "delta", "Valid.\n\n## Sheikh One\n- Valid [1]\n"
+            yield "done", ("", 0.02)
+        for style in ("topical", "verbatim"):
+            with mock.patch.object(app, "call_claude_stream", stream), \
+                 mock.patch.object(app, "call_claude", lambda *_a, **_k: ("3 | (Sheikh One) valid [1]", 0.01)):
+                res = app.synthesize(CTX, "q", [LINES[1], OTHER], style)
+            self.assertIn("the stronger view is that the prayer is valid", seen["prompt"])
+            self.assertNotIn("{", seen["prompt"])
+            self.assertAlmostEqual(res["usd"], 0.03)
+        self.assertEqual(res["cited"], [])  # Verbatim: a line under a name with no quote in it
+
+
+if __name__ == "__main__":
+    unittest.main()
