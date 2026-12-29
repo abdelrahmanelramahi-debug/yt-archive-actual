@@ -1,4 +1,5 @@
 """How Topical and Verbatim answers are built and checked, with a stand-in for Claude."""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -175,17 +176,22 @@ class ByScholar(unittest.TestCase):
             asked.append(prompt)
             if isinstance(reply, Exception):
                 raise reply
-            return (reply if "Sheikh One says valid" in prompt or not pieces else "RIGHT"), 0.01
+            return (reply if "Sheikh One says valid" in prompt or not pieces else self.said()), 0.01
         desk = mock.Mock(shown=[LINES[2], OTHER])
         with mock.patch.object(app, "_panel_ask", ask):
             c = app._SourceCheck(CTX, "q", desk)
             out = "".join(c.feed(text[:i]) for i in range(0, len(text), 9)) if pieces else ""
             return out + c.feed(text, last=True), asked, c
 
+    @staticmethod
+    def said(*lines):
+        """The second reader's reply: (line, do, text) each."""
+        return json.dumps({"lines": [{"line": n, "why": "Line 1 is faithful, so it stays.", "do": do, "text": text} for n, do, text in lines]})
+
     PART = "Sheikh One says valid, as do most scholars [1]. Dr. Two agrees [2].\n\n"
 
     def test_a_sentence_is_put_right_against_the_minutes_around(self):
-        out, asked, c = self.checked(self.PART, "1: Sheikh One says valid, the stronger view to him [1, 7].")
+        out, asked, c = self.checked(self.PART, self.said((1, "change", "Sheikh One says valid, the stronger view to him [1, 7].")))
         self.assertEqual(out, "Sheikh One says valid, the stronger view to him [1]. Dr. Two agrees [2].\n\n")
         self.assertIn("scholars differ on this", asked[0])  # the minute before
         self.assertIn("[1] but the stronger view", asked[0])
@@ -194,17 +200,25 @@ class ByScholar(unittest.TestCase):
 
     def test_quotes_are_never_touched(self):
         part = "## Sheikh One\nHe forbids it.\n\n> the stronger view [1]\n\n- A reason “stronger view” [1]\n"
-        out, asked, _ = self.checked(part, "1: CUT\n2: He prefers it “stronger view” and “made up” [1]")
+        out, asked, _ = self.checked(part, self.said((1, "cut", ""), (2, "change", "He prefers it “stronger view” and “made up” [1]")))
         self.assertEqual(out, "## Sheikh One\n\n> the stronger view [1]\n\n- He prefers it “stronger view” and made up [1]\n")
         self.assertIn("(this part is about Sheikh One)", asked[0])
 
     def test_right_or_failed_checks_change_nothing(self):
-        for reply in ("RIGHT", "1: RIGHT", "", "9: x", "1: " + "long " * 200, RuntimeError("busy")):
+        for reply in (self.said(), self.said((1, "leave", "Valid [1].")), "", "RIGHT", self.said((9, "change", "x")), self.said((1, "change", "")),
+                      self.said((1, "change", "long " * 200)), RuntimeError("busy")):
             self.assertEqual(self.checked(self.PART, reply)[0], self.PART)
+
+    def test_the_checkers_own_notes_are_never_shown(self):
+        for note in ("Line 1 matches the passage.", "The line is faithful, so it stays [1].", "This line says he only advises it. He forbids it [1].",
+                     "The passages bear it out."):
+            self.assertEqual(self.checked(self.PART, self.said((1, "change", note)))[0], self.PART)
+        arabic = "قال الشيخ: صحيحة [1].\n\n"
+        self.assertEqual(self.checked(arabic, self.said((1, "change", "السطر صحيح كما هو [1].")))[0], arabic)
 
     def test_parts_are_sent_in_order_while_it_is_written(self):
         text = self.PART + "## Sheikh One\nValid.\n\n> the stronger view [1]\n\n---\n\n## Sheikh Two\nValid.\n\n> صلاته صحيحة [2]"
-        out, asked, _ = self.checked(text, "2: CUT", pieces=True)
+        out, asked, _ = self.checked(text, self.said((2, "cut", "")), pieces=True)
         self.assertEqual(out, text.replace(" Dr. Two agrees [2].", ""))
         self.assertEqual(len(asked), 3)
 

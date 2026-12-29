@@ -7254,10 +7254,10 @@ def _panel_position(part):
     return " ".join(map(trim, kept))
 
 
-def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT):
+def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None):
     msg = ctx["anth"].with_options(timeout=timeout, max_retries=1).messages.create(
         model=ctx["settings"]["answer_model"], max_tokens=6000, messages=[{"role": "user", "content": prompt}],
-        extra_body={"output_config": {"effort": effort}})
+        extra_body={"output_config": {"effort": effort, **({"format": shape} if shape else {})}})
     text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
     return (text if msg.stop_reason == "end_turn" else ""), claude_cost(ctx["settings"]["answer_model"], msg.usage)
 
@@ -7463,14 +7463,22 @@ A line is wrong when, for any scholar it names{who}:
 
 Everything else is right: wording, order, what else could have been added. Most lines are right, so leave a line alone when the passages bear it out. A line that only says no answer was found, or that a rule was given about something else, is right.
 
-For each wrong line reply with its number, a colon, and the line put right: in its own language, no longer than it needs, keeping its [numbers] and its “quoted words” exactly as they stand wherever they still fit. If several scholars are named, say what each one said. Only when the passages give nothing true to say in its place, reply with its number, a colon and CUT.
-If no line is wrong, reply with exactly: RIGHT
+List only the lines you looked into because they may be wrong; when all are plainly right, the list is empty. For each:
+- "why": your own note, in a few words. Nobody else reads it, so whatever you think about the line goes here.
+- "do": "leave" when it turns out to be right, "change" when it is wrong, "cut" only when it is wrong and the passages give nothing true to say in its place.
+- "text": for "change", the new line itself, which the reader sees in place of the old one, so it says only what the scholars said and nothing about the old line, the passages or your check. Write it in the line's own language, no longer than it needs, keeping its [numbers] and its “quoted words” exactly as they stand wherever they still fit. If several scholars are named, say what each one said. Otherwise empty.
 
 Lines:
 {lines}
 
 Passages:
 {passages}"""
+CHECK_FORMAT = {"type": "json_schema", "schema": {
+    "type": "object", "additionalProperties": False, "required": ["lines"], "properties": {"lines": {"type": "array", "items": {
+        "type": "object", "additionalProperties": False, "required": ["line", "why", "do", "text"], "properties": {
+            "line": {"type": "integer"}, "why": {"type": "string"}, "do": {"type": "string", "enum": ["leave", "change", "cut"]}, "text": {"type": "string"}}}}}}}
+# a note on the check itself, not something to show in an answer
+_CHECK_NOTE = re.compile(r"\b(?:the|this|that) (?:line|passages?|captions?|transcript)\b|\blines? \d|(?:هذا |هذه )?(?:السطر|الأسطر|المقاطع|التفريغ)\b", re.I)
 
 
 def _sentences(text):
@@ -7526,7 +7534,8 @@ class _SourceCheck:
         try:
             reply, usd = _panel_ask(self.ctx, CHECK_PROMPT.format(
                 q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
-                lines="\n".join(f"{i}: {x}" for i, x in enumerate(lines, 1)), passages=self._passages(cited)), "medium", CHECK_TIMEOUT)
+                lines="\n".join(f"{i}: {x}" for i, x in enumerate(lines, 1)), passages=self._passages(cited)), "medium", CHECK_TIMEOUT, CHECK_FORMAT)
+            found = json.loads(reply)["lines"] if reply else []
         except Exception as e:  # shown as it was written
             if is_credit_error(e):
                 raise
@@ -7535,10 +7544,10 @@ class _SourceCheck:
         if not reply:
             print("agent check: a part went unchecked: no reply", flush=True)
         new = list(lines)
-        for m in re.finditer(r"^\W*(\d+)\W*:\s*(.+)$", reply, re.M):
-            i = int(m[1]) - 1
-            if 0 <= i < len(lines):
-                new[i] = self._fixed(lines[i], m[2].strip(), cited)
+        for x in found:
+            i = x["line"] - 1
+            if 0 <= i < len(lines) and x["do"] != "leave":
+                new[i] = "" if x["do"] == "cut" else self._fixed(lines[i], " ".join(x["text"].split()), cited)
         cut = sum(a != b for a, b in zip(lines, new))
         self.changed += cut
         if not cut:
@@ -7553,10 +7562,8 @@ class _SourceCheck:
 
     @staticmethod
     def _fixed(old, new, cited):
-        """The corrected line, with no number or quoted words that weren't in this part; "" when it was cut."""
-        if re.fullmatch(r"\W*CUT\W*", new):
-            return ""
-        if re.fullmatch(r"\W*(?:RIGHT|OK)\W*", new) or len(new) > 2 * len(old) + 300 or _slid_into_arabic(new) != _slid_into_arabic(old):
+        """The corrected line, with no number or quoted words that weren't in this part."""
+        if not new or (_CHECK_NOTE.search(new) and not _CHECK_NOTE.search(old)) or len(new) > 2 * len(old) + 300 or _slid_into_arabic(new) != _slid_into_arabic(old):
             return old  # no correction, or not one that can stand in the line's place
         new = _CITE_RE.sub(lambda m: (lambda keep: f"[{', '.join(map(str, keep))}]" if keep else "")(
             [int(x) for x in re.findall(r"\d+", m[0]) if int(x) in cited]), new)
