@@ -3,7 +3,8 @@ import { siteOrigin, verifyAccess, metadataUrl, MCP_SCOPE, type Grant } from "..
 import { trialStyle } from "../../lib/trial-style";
 import { consumeMcp, consumeDaily, favouritesOrNone, getMcpGen, isAdminEmail, refundUse } from "../../lib/firebase-admin";
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
-import { research, historyList, historyOpen, toolText, UPDATING, type ToolResult } from "../../lib/mcp-research";
+import { research, historyList, historyOpen, toolText, updating, type ToolResult } from "../../lib/mcp-research";
+import { askBrain, isUpdating } from "../../lib/brain";
 
 // The Claude connector: an MCP server (Streamable HTTP, stateless, JSON replies) that lets an account's
 // own Claude do what the account can do on the website: search the archive, find videos, read
@@ -11,9 +12,6 @@ import { research, historyList, historyOpen, toolText, UPDATING, type ToolResult
 // request needs a La Tafti access token; without one Claude gets a 401 pointing at the sign-in metadata
 // and starts the sign-in. Searches count against the account's daily connector allowance, Research
 // against its daily answers; everything stays within the channels it may see. The brain does the work.
-
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
-const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
 const PROTOCOLS = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
@@ -26,7 +24,7 @@ What it is for: getting an obscure question answered by a scholar the user trust
 
 Finding the answer yourself (most questions; doesn't use the account's daily answers):
 1. Two or three search_lectures calls: the user's exact situation, the same in other words, and the general rule behind it. Give each 5 to 8 arabic_terms, mostly one or two words: the fiqh term, the wording of a hadith on it, and the plain words a caller would use, with the everyday verb (ينسى, يشك) and not only the noun. A singular doesn't find a plural built differently (قبر, قبور), nor the reverse: give both. Many channels match only exact Arabic words, and long phrases rarely match, so few results mean the words were too narrow, not that nothing was said.
-2. read_transcript around every passage that could bear on the answer. A passage is about a minute; most come with the minute before and after it, but the ruling or its condition can lie further on, and the words can be a caller's or a view the scholar goes on to reject.
+2. read_transcript around every passage that could bear on the answer, and around any of the further matches listed in a line each after them that could: the direct answer is sometimes there. A passage is about a minute; most come with the minute before and after it, but the ruling or its condition can lie further on, and the words can be a caller's or a view the scholar goes on to reject.
 3. Search again for what is still open, in the scholars' own wording. Look for each part of the question (is it allowed, is the prayer valid, what to do now). Before leaving a part open, search for it by itself at least twice, in different words.
 4. check_quotes, once, with every quote you are about to give. It says whether the words are really in the transcript and gives the link that opens on them.
 
@@ -61,7 +59,7 @@ const TOOLS = [
     name: "search_lectures",
     title: "Search the scholars' lectures",
     description:
-      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the minute before and after it (as far as they fit), the channel, video title, date, a YouTube link that opens at that moment, and a video_id. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. The answer is often in a video about something else, so go by the words, not the title. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
+      "Search what the scholars actually said across the archive's transcribed lectures and Q&A (Arabic and English). Returns passages of speech, best first, each with the minute before and after it (as far as they fit), the channel, video title, date, a YouTube link that opens at that moment, and a video_id; then about 50 further matches in a line each, to open with read_transcript when one could hold the answer. Matches by meaning and by exact words. Quick, and doesn't use the account's daily answers: the default way to answer a question yourself. One search is not enough to answer from: search the exact situation, other wordings and the general rule, read around the useful passages with read_transcript, then search again for what is open. The answer is often in a video about something else, so go by the words, not the title. Answer with the verdict first, then a section per scholar with his exact words and the link to that moment, unless the user wants another layout.",
     inputSchema: {
       type: "object",
       properties: {
@@ -81,7 +79,7 @@ const TOOLS = [
         },
         sheikhs: SHEIKHS_ARG,
         channels: CHANNELS_ARG,
-        max_results: { type: "integer", minimum: 1, maximum: 40, default: 20, description: "How many passages to return (default 20)." },
+        max_results: { type: "integer", minimum: 1, maximum: 40, default: 20, description: "How many passages to return in full (default 20); up to 60 further matches come as a line each." },
       },
       required: ["query"],
     },
@@ -248,18 +246,16 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
     const allow = await allowedChannels(isAdminEmail(g.em), undefined, g.sub);
     if (allow.blocked) return toolText("There are no channels this account can search.", true);
     channels = allow.channels;
-  } catch {
+  } catch (e) {
+    await refundUse(g.sub, "mcp");
+    if (await isUpdating(e)) return updating();
     return toolText("Couldn't check which channels you can search - try again in a moment.", true);
   }
   const [names, prefer] = await Promise.all([channelNameOverrides(), favouritesOrNone(g.sub, isAdminEmail(g.em))]);
   try {
-    const r = await fetch(`${BRAIN_URL}/mcp/call`, {
+    const d = await askBrain<{ text?: string; is_error?: boolean }>("/mcp/call", 55_000, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}),
-        "X-User-Id": g.sub,
-      },
+      headers: { "Content-Type": "application/json", "X-User-Id": g.sub },
       body: JSON.stringify({
         tool: name,
         arguments: args,
@@ -267,14 +263,12 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
         prefer: prefer.length ? prefer : undefined, // the scholars this account starred
         channel_names: Object.keys(names).length ? names : undefined,
       }),
-      signal: AbortSignal.timeout(55_000),
     });
-    if (!r.ok) throw new Error(`brain ${r.status}`);
-    const d = (await r.json()) as { text?: string; is_error?: boolean };
     return toolText(String(d.text || ""), !!d.is_error);
-  } catch {
-    await refundUse(g.sub, "mcp"); // the archive was restarting: this search isn't counted
-    return toolText(UPDATING, true);
+  } catch (e) {
+    await refundUse(g.sub, "mcp"); // the user got nothing for it, so it isn't counted
+    if (await isUpdating(e)) return updating();
+    return toolText("La Tafti couldn't do that just now - try again in a moment.", true);
   }
 }
 
@@ -316,7 +310,8 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
       used.remaining,
       admin
     );
-  } catch {
+  } catch (e) {
+    if (await isUpdating(e)) return updating(); // couldn't list the channels: no daily answer counted yet
     return toolText("La Tafti couldn't do that just now - try again in a moment.", true);
   }
 }

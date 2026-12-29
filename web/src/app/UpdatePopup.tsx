@@ -74,9 +74,15 @@ const Star = (
 // entries stay as flip-back pages. The id of the top entry is what "seen" is tracked against.
 const UPDATES: { id: string; items: { key: string; icon: ReactNode }[] }[] = [
   {
-    id: "2026-12-29e",
+    id: "2026-12-29f",
     items: [
       { key: "accountid", icon: Fixes },
+    ],
+  },
+  {
+    id: "2026-12-29e",
+    items: [
+      { key: "wider", icon: Plug },
     ],
   },
   {
