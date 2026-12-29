@@ -654,6 +654,9 @@
   "retag_old": false,
   "tag_mode": "auto",
   "auto_nest": true,
-  "live_data_gb": 5.631,
-  "server_storage_gb": 100.0
+  "live_data_gb": 5.73,
+  "server_storage_gb": 100.0,
+  "meaning_speakers": [
+    "aziz-farhan"
+  ]
 }
