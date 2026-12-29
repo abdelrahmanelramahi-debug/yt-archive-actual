@@ -384,7 +384,6 @@ DEFAULT_SETTINGS = {
     "answer_model": "claude-sonnet-5-5",
     "tag_workers": 4,
     "tag_mode": "auto",
-    "meaning_speakers": ["aziz-farhan"],  # whose Arabic videos are also searched by meaning
 }
 
 
@@ -3984,10 +3983,14 @@ def update(settings, unattended=False, only=None):
         return
     keep_awake(True)
     try:
-        _update(settings, unattended, only)
+        try:
+            bulk_cap = _update(settings, unattended, only)
+        finally:
+            lock.__exit__(None, None, None)
+        if bulk_cap is not None or _meaning_sent():  # hours at Google's half price: it takes the lock only to save
+            meaning_bulk_step(settings, bulk_cap)
     finally:
         keep_awake(False)
-        lock.__exit__(None, None, None)
 
 
 LIST_WORKERS = 4  # channels listed at once (the Data API and yt-dlp both cope with this fine)
@@ -4059,6 +4062,7 @@ def list_channels(client, chans, plans, confirm, on_done=None, show=True):
 
 
 def _update(settings, unattended, only=None):
+    """Returns the spending limit of a half-price "search by meaning" job to run next, or None."""
     global PARALLEL_BATCHES, PARALLEL_CEILING
     PARALLEL_BATCHES, PARALLEL_CEILING = auto_parallel_bounds()
     FAST_INDEX["on"] = settings.get("fast_indexing", True)
@@ -4115,6 +4119,7 @@ def _update(settings, unattended, only=None):
     head("Plan")
     tag_model = settings["tag_model"]
     m_on, m_usd = bool(need_key("GEMINI_API_KEY")), 0.0  # Arabic search by meaning needs Google's key
+    m_how, m_cap = "now", None
     todo_by = {}  # slug -> transcripts still to download (computed once; the listings are big)
     if pipeline:
         # overnight: listing isn't done yet (it runs alongside downloading), so the real totals
@@ -4160,10 +4165,8 @@ def _update(settings, unattended, only=None):
                       total_tr + total_untagged >= BATCH_TAG_THRESHOLD))
         claude_est = total_tag_usd * 0.5 if est_batch else total_tag_usd
         batch_note = " (batch rate, about half price)" if est_batch else ""
-        m_usd = 0.0
         if m_on:
-            m_missing, m_minutes = meaning_covers(settings, todo_by)
-            m_usd = meaning_usd(sum(map(len, m_missing.values())) + m_minutes)
+            m_how, m_usd, m_cap = meaning_ask(meaning_left(settings) + meaning_minutes(settings, todo_by))
         google_note = f", Google {money(m_usd)} (search by meaning)" if m_usd else ""
         say(f"\nEstimated cost: Apify {money(est_tr)}, Claude {money(claude_est)}{batch_note}{google_note}")
         if any_work:
@@ -4208,7 +4211,7 @@ def _update(settings, unattended, only=None):
     mapping = read_obj(TOPIC_MAP_PATH)
     if (any_work or m_usd) and not confirm("Go ahead?"):
         say("Nothing downloaded. Rebuilding files from what you already have.")
-        any_work = m_on = False
+        any_work, m_how = False, "later"
 
     def tag_backlog():
         return [(ch, v) for ch in channels for v in load_videos(ch, only=untagged_ids(ch, retag))]
@@ -4381,8 +4384,12 @@ def _update(settings, unattended, only=None):
     elif not any_work:
         ok("Everything is already downloaded and tagged.")
 
-    if m_on:
-        meaning_step(settings)
+    if m_on and unattended:
+        m_how, m_cap = "bulk" if meaning_left(settings) >= MEANING_BIG else "now", budget_left("google")
+        if m_cap == 0:
+            m_how = "later"
+    if m_on and m_how == "now":
+        meaning_step(settings, m_cap)
     try:
         import webapp
         webapp.build()
@@ -4397,6 +4404,7 @@ def _update(settings, unattended, only=None):
     fails = sum(1 for ch in all_ch for f in load_failed(ch).values() if f.get("attempts", 0) >= MAX_FAIL_ATTEMPTS)
     left = sum(len(pending_transcripts(ch)) for ch in all_ch)
     run_summary(all_ch, before, run_start, run_iso, left, fails)
+    return m_cap if m_on and m_how == "bulk" else None
 
 
 def run_summary(channels, before, run_start, run_iso, left, fails):
@@ -6996,7 +7004,7 @@ Write only these lines, each on one line:
 FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. Settling one part of a question with several is enough. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
-POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address or add: these lines are a small part of what he has said.
+POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
@@ -7100,6 +7108,11 @@ def _panel_verdict(text):
     return " ".join(x for x in sentences if not _PANEL_NOBODY.search(x) or re.search(r"\[\d", x)) or text
 
 
+# "He must fulfil it, and he gave no permission to stop": on another case than the one asked, that is only silence.
+_PANEL_NO_LEAVE = re.compile(
+    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:he )?(?:g(?:ives|ave)|ma(?:kes|de)|mentions?|mentioned) no (?:\w+ )?(?:permission|allowance|exception|exemption|concession|excuse|leeway)\b[^.;!?]*(?=[.!?]?$)", re.I)
+
+
 def _panel_position(part):
     """A part's position without the sentences on what he doesn't say: the writers add them whatever the prompt
     says, and they can be wrong, as he may say it in a talk they weren't given."""
@@ -7109,6 +7122,8 @@ def _panel_position(part):
     def trim(x):  # a condition is left alone, unless the words cut are about "these lines", which no ruling is
         cond = re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I)
         return _PANEL_SILENT_END.sub(lambda m: m[0] if cond and not re.search(r"\b(?:these|the) lines\b", m[0], re.I) else "", x)
+    if part.get("fit") in (1, 2):
+        kept = [_PANEL_NO_LEAVE.sub("", x) for x in kept]
     return " ".join(map(trim, kept))
 
 
@@ -7282,6 +7297,23 @@ def _agent_reminder(ctx, q):
     return f"Write the answer in {lang}." if lang else ctx["lang"]
 
 
+# The writer saying that the verdict is its own: "These are my applications of their rules".
+_AGENT_OWN = re.compile(
+    r"\bmy (?:own )?(?:application|inference|analogy|conclusion|deduction|reasoning)s?\b|\bI(?: have|[’']ve|[’']m| am)? (?:appl(?:y|ied|ying)|infer(?:red|ring)?|conclud(?:e|ed|ing)|deduc(?:e|ed|ing)|extend(?:ed|ing)?)\b"
+    r"|(?<!\w)(?:و|ف)?(?:طبقت|طبّقت|أطبق|أطبّق|استنتجت|أستنتج)(?!\w)|(?:تطبيق|استنتاج|قياس|اجتهاد)(?:ي|ًا مني|اً مني| مني)(?!\w)", re.I)
+
+
+def _agent_body(ctx, q, body):
+    """The answer so far, or None while its opening is still being written. An opening in which the writer
+    applies the scholars' rules to the case itself gives way to a plain "couldn't find": rulings come only from them."""
+    at = re.search(r"^## ", body, re.M)
+    if not at:
+        return None
+    plain = {"English": "I couldn't find an answer to this exact question this time. Below are wider rules, each given by the scholar about something else.",
+             "Arabic": "لم أجد جوابًا عن هذا السؤال بعينه هذه المرة. وفيما يلي قواعد أعم، ذكرها كل شيخ في غير هذه المسألة."}.get(_agent_language(ctx, q))
+    return f"{plain}\n\n{body[at.start():]}" if plain and _AGENT_OWN.search(body[:at.start()]) else body
+
+
 def _slid_into_arabic(text):
     """Whether an answer meant to be in English is mostly Arabic, leaving out what it quotes."""
     own = re.sub(r"“[^”]*”|^>.*$", "", text, flags=re.M)
@@ -7305,7 +7337,7 @@ AGENT_PROMPT = """You answer questions from La Tafti, an archive of Islamic lect
 # Writing the answer
 When you are ready, write the line {mark} and then the answer, with nothing after it. On the page every [n] becomes a button that plays that moment of the video. Use this shape:
 
-One to three plain sentences with the verdict: what to do, or whether it is allowed or valid, and who says so, with its [n]. If scholars differ, say so here. No heading above it.
+One to three plain sentences with the verdict: what to do, or whether it is allowed or valid, and who says so, with its [n]. If scholars differ, say so here. No heading above it. (When none of them rules on what was asked, or on nearly the same case, there is no verdict: see the rule on wider rules below.)
 
 ## Name of the first scholar
 One sentence with his position on exactly what was asked.
@@ -7318,7 +7350,7 @@ One sentence with his position on exactly what was asked.
 ## Name of the next scholar
 ...
 
-Then, only when it matters, and always before the line of only ---: one line on a part of the question itself that is still open, saying only that you didn't find an answer to it, never about something the answer already covers. If you had to apply a scholar's general rule to this case, say plainly that he gave it as a general rule.
+Then, only when it matters, and always before the line of only ---: one line on a part of the question itself that is still open, saying only that you didn't find an answer to it, never about something the answer already covers.
 
 ---
 
@@ -7338,7 +7370,9 @@ One sentence with his position.
 - Every point under a quote is one line and ends with 4 to 8 of his exact words in “ ” and their number.
 - Whether something is allowed and whether the prayer in it is valid are two parts of one position, not a change of view. If his answer to the SAME question changed, give the dates and put the latest first. A date in a title is when it was said; the date in brackets is only when it was uploaded.
 - Keep disagreements distinct. Don't harmonise them, pick a side, or add a ruling.
-- Never say or hint that nobody rules on something, that no other scholar does, or that the archive has nothing on it: you read a small part of it, and another search might well find it. Never open with what you didn't find. Only when nothing you read bears on the question at all, write just one sentence: you couldn't bring up an answer this time, and asking in other words may help.
+- A verdict is only ever a scholar's own, on this case or nearly the same one. Never work one out yourself from a wider rule, not even as a possibility, with conditions, or labelled as your own application. When all you found are wider rules, open with one sentence saying you couldn't find an answer to this exact question this time, and one saying that what follows are wider rules, then give each scholar's rule in his section with what he was speaking about, and leave it to the reader and a scholar to apply it. Leave out a rule that merely touches the topic.
+- """ + GAP_RULE + """
+- Never say or hint that nobody rules on something, that no other scholar does, or that the archive has nothing on it: you read a small part of it, and another search might well find it. When a scholar does rule on it, never open with what you didn't find. Only when nothing you read bears on the question at all, write just one sentence: you couldn't bring up an answer this time, and asking in other words may help.
 - Never mention passages, numbering, searching or tools.
 - Everything but the quoted words is in the question's language, with names transliterated where needed. {language}
 
@@ -7624,7 +7658,9 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 text += payload
                 if AGENT_MARK not in text or not (turn or head):  # an answer before any search isn't from the archive
                     continue
-                body = text.split(AGENT_MARK, 1)[1].lstrip()
+                body = _agent_body(ctx, q, text.split(AGENT_MARK, 1)[1].lstrip())
+                if body is None:
+                    continue
                 if not answer:
                     if english and not redone and (len(body) < AGENT_HOLD or _slid_into_arabic(body)):
                         continue  # held back until its language is known; the end of the turn deals with it
@@ -7649,7 +7685,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                             f"That is in Arabic, but the question is not. Write {AGENT_MARK} and the same answer again in the "
                             "question's language, with the same quotes and numbers, and a translation under each quote.")}]
                         continue
-                    answer = body
+                    answer = _agent_body(ctx, q, body) or body
                     yield ("status", "writing")
                     yield ("delta", answer)
                 failed = None if answer else f"stopped without an answer ({msg.stop_reason})"
@@ -8665,10 +8701,10 @@ def add_channel(settings):
     save_settings(settings)
     ok(f"Added {name or handle}.")
     if ch["search"] == "keyword":
-        ch["meaning"] = True  # also searched by meaning; Update does it and counts its cost
-        save_settings(settings)
         say(f"{D}Search for this channel uses keyword search with Arabic-aware matching: fast to build even for huge\n"
             f"channels. When you ask a question, Claude turns it into the Arabic terms a scholar would use.{X}")
+        if need_key("GEMINI_API_KEY"):
+            say(f"{D}It is also searched by meaning: Update does that too, and shows what it costs first.{X}")
     # no update here: add as many channels as you like, then Update (1) or Overnight (2) offers to do
     # just the new ones
     say("Add another channel, or run Update (1) / Overnight (2) and pick 'just the new channel(s)'.")
@@ -8679,8 +8715,13 @@ def channel_menu(settings):
         warn("No channels yet.")
         return
     head("Channel settings")
+    state = meaning_state(settings)
+
+    def covered(c):  # how much of an Arabic channel is searched by meaning (the English ones always are)
+        total, left = state.get(c["slug"], (0, ()))
+        return f"  {D}searched by meaning: {100 * (total - len(left)) // total}%{X}" if total else ""
     k = choose("Which channel (Enter to go back)",
-               [(i + 1, channel_label(c)) for i, c in enumerate(settings["channels"])], allow_blank=True)
+               [(i + 1, channel_label(c) + covered(c)) for i, c in enumerate(settings["channels"])], allow_blank=True)
     if not k:
         return
     ch = settings["channels"][int(k) - 1]
@@ -9366,6 +9407,11 @@ def publish_data(settings):
     ok(f"Built {out.name}: {added} channel(s), {size_mb:,.0f} MB in {fmt_duration(time.time() - t0)}")
     if missing:
         warn(f"Skipped (no search index yet): {', '.join(missing)}")
+    words_only = [f"{channel_label(ch)} ({len(left):,})" for ch in settings["channels"]
+                  for _, left in [meaning_state(settings, ch).get(ch["slug"], (0, ()))] if left]
+    if words_only:
+        warn(f"Not all searched by meaning yet (moments left): {', '.join(words_only)}.")
+        say("  They're still searched by their words. Update (1) shows what the rest costs and adds it.")
     if not _storage_ok(settings, data_bytes):
         warn(f"Nothing was uploaded, so the website keeps its current data. (Built file: {out})")
         return
@@ -9422,34 +9468,52 @@ def meaning_usd(moments):
     return moments * MEANING_TOKENS / 1e6 * MEANING_USD
 
 
-def meaning_covers(settings, todo_by=None, everyone=False):
-    """What search by meaning covers and still lacks: ({slug: [chunk ids without a vector]}, minutes of covered
-    video still to download). Covered: the speakers in settings["meaning_speakers"], on their own and the
-    shared channels, and every Arabic channel added from the menu ("meaning": true on the channel)."""
-    who = set(settings.get("meaning_speakers") or [])
-    chans = [c for c in settings["channels"] if c.get("search") == "keyword"]
-    rows, catalog = {}, []
-    for ch in chans:
-        rows[ch["slug"]] = []
-        if (cpaths(ch)["search"] / "keyword.db").exists():
-            con = kw_db(ch)
-            rows[ch["slug"]] = con.execute("SELECT chunk_id, video_id FROM info ORDER BY rowid").fetchall()
-            catalog += [("", t, ch["slug"], "", "", v)
-                        for v, t in con.execute("SELECT video_id, max(title) FROM info GROUP BY video_id")]
-            con.close()
-    waiting = [(ch, v) for ch in chans for v in (todo_by or {}).get(ch["slug"], [])]
-    catalog += [("", v.get("title") or "", ch["slug"], "", "", v["videoId"]) for ch, v in waiting]
-    _, by_video, _ = assign_speakers(settings["channels"], catalog)
+def meaning_state(settings, only=None):
+    """{slug: (moments, [ids of those not searched by meaning yet])} for every Arabic channel (or `only` one).
+    Every Arabic channel is meant to be covered, whoever speaks on it. Moments already sent to Google at the half
+    price are left out of the list, so that nothing else pays for them again."""
+    sent, out = _meaning_sent(), {}
+    for ch in [only] if only else settings["channels"]:
+        s = cpaths(ch)["search"]
+        if ch.get("search") != "keyword" or not (s / "keyword.db").exists():
+            continue
+        con = kw_db(ch)
+        ids = [r[0] for r in con.execute("SELECT chunk_id FROM info")]  # from its index alone: quick
+        con.close()
+        have = set(read_list(s / "meaning_ids.json")) | sent
+        out[ch["slug"]] = (len(ids), [i for i in ids if i not in have])
+    return out
 
-    def covered(ch, vid):
-        return everyone or ch.get("meaning") or not who.isdisjoint(by_video.get((ch["slug"], vid), ()))
-    missing = {}
-    for ch in chans:
-        have = set(read_list(cpaths(ch)["search"] / "meaning_ids.json"))
-        new = [c for c, v in rows[ch["slug"]] if c not in have and covered(ch, v)]
-        if new:
-            missing[ch["slug"]] = new
-    return missing, sum((v.get("durationSeconds") or 1200) / 60 for ch, v in waiting if covered(ch, v["videoId"]))
+
+def meaning_left(settings):
+    return sum(len(left) for _, left in meaning_state(settings).values())
+
+
+def meaning_minutes(settings, todo_by):
+    """Minutes of Arabic video about to be downloaded: a moment is about a minute."""
+    return sum((v.get("durationSeconds") or 1200) / 60 for ch in settings["channels"] if ch.get("search") == "keyword"
+               for v in todo_by.get(ch["slug"], []))
+
+
+def meaning_ask(n):
+    """How to add n moments to the search by meaning: ("now" | "bulk" | "later", dollars, spending limit).
+    A few go along with the Update. For many, the choice between half price and speed is the person's."""
+    usd = meaning_usd(n)
+    if n < MEANING_BIG:
+        return "now", usd, max(usd * 1.25, 0.01)
+    if os.getenv("AUTO_YES") == "1":  # nobody to ask: spend nothing big
+        return "later", 0.0, None
+    say(f"\nSearch by meaning: about {n:,.0f} moments of the Arabic channels aren't in it yet.")
+    k = choose("Add them", [
+        (1, f"Half price, slower: {money(usd / 2)}, about {fmt_duration(n / 45_000 * 3600)}. Runs after the rest of this Update; keep the\n"
+            "     window open. If it stops, the next Update carries on, and nothing is paid for twice."),
+        (2, f"Full price, faster: {money(usd)}, about {fmt_duration(n / 3000 * 60)}, as part of this Update"),
+        (3, "Not now (they're still searched by their words)")])
+    if k == "3":
+        return "later", 0.0, None
+    how, usd = ("bulk", usd / 2) if k == "1" else ("now", usd)
+    cap = ask_money("Stop at", round(usd * 1.05, 2))
+    return (how, min(usd, cap), cap) if cap else ("later", 0.0, None)
 
 
 def _meaning_texts(ch, ids):
@@ -9477,7 +9541,13 @@ def _meaning_add(ch, new_ids, rows):
 
 
 MEANING_BULK = OUTPUT / "meaning_bulk"  # a big job under way: jobs.json and the finished pieces
+MEANING_BIG = 20_000                    # moments (about $0.85) from which Update offers the half price
 MEANING_BULK_SIZE = 500                 # moments per bulk job; Google holds about four at a time on a new account
+
+
+def _meaning_sent():
+    """Ids of the moments in half-price jobs that are at Google, or back but not in the index yet."""
+    return {i for j in read_obj(MEANING_BULK / "jobs.json").values() for i in j["ids"]}
 
 
 def _google_job(path, body=None):
@@ -9491,17 +9561,21 @@ def _google_job(path, body=None):
 def meaning_bulk(settings, missing, cap):
     """The same as meaning_index at half the price, for a big job: Google works through it over hours. Safe to
     stop and start again: jobs under way are kept on disk and collected, never sent (or paid for) twice.
-    Sends nothing more once `cap` dollars are committed. Returns (moments added, moments left)."""
+    Sends nothing more once `cap` new dollars are committed; with nothing in `missing` it only collects what is
+    under way. Returns how many moments were added."""
     import numpy as np
     MEANING_BULK.mkdir(parents=True, exist_ok=True)
     state = MEANING_BULK / "jobs.json"  # {job name: {slug, ids, done, usd}}
     jobs, by_slug = read_obj(state), {c["slug"]: c for c in settings["channels"]}
-    sent = {i for j in jobs.values() for i in j["ids"]}
-    queue = []
+    for n, j in list(jobs.items()):
+        if j["slug"] not in by_slug:  # its channel was removed
+            del jobs[n]
+            write_json(state, jobs)
+    sent, queue = _meaning_sent(), []
     for slug, ids in missing.items():
-        ids = [i for i in ids if i not in sent]
         queue += [(slug, ids[a:a + MEANING_BULK_SIZE]) for a in range(0, len(ids), MEANING_BULK_SIZE)]
-    total, added, t0 = sum(map(len, missing.values())), 0, time.time()
+    total, added, t0 = sum(map(len, missing.values())) + len(sent), 0, time.time()
+    cap += sum(j["usd"] for j in jobs.values())  # an earlier limit covered these
     usd = lambda: sum(j["usd"] for j in jobs.values()) + spent  # noqa: E731
     spent, hold, failures = 0.0, 0.0, 0
 
@@ -9536,8 +9610,12 @@ def meaning_bulk(settings, missing, cap):
                 continue
             try:
                 d = _google_job(name)
-            except (OSError, ValueError):
-                continue  # offline or busy: the job goes on at Google, ask again next round
+            except (OSError, ValueError) as e:
+                if getattr(e, "code", 0) != 404:
+                    continue  # offline or busy: the job goes on at Google, ask again next round
+                del jobs[name]  # Google keeps results for a limited time only: left for the next Update to offer
+                write_json(state, jobs)
+                continue
             status_now = str((d.get("metadata") or d).get("state"))
             if any(w in status_now for w in ("FAILED", "CANCELLED", "EXPIRED")):
                 failures += 1
@@ -9545,7 +9623,8 @@ def meaning_bulk(settings, missing, cap):
                 write_json(state, jobs)
                 if failures > 20:
                     raise RuntimeError("Google keeps failing these jobs")
-                queue.append((j["slug"], j["ids"]))
+                if missing:  # nothing was charged for it; when only collecting, the next Update offers it
+                    queue.append((j["slug"], j["ids"]))
                 continue
             out = d.get("response") or {}
             out = out.get("output", out).get("inlinedResponses") or []
@@ -9588,7 +9667,7 @@ def meaning_bulk(settings, missing, cap):
         if queue or jobs:
             time.sleep(10)
     status_done()
-    return added, total - added
+    return added
 
 
 MEANING_LOG = OUTPUT / "meaning_log.jsonl"  # one line per piece sent to Google: what, how many, tokens, seconds, retries
@@ -9611,18 +9690,18 @@ def _meaning_send(texts, patient=False):
             time.sleep(wait)
 
 
-def meaning_index(settings, missing, patient=False):
+def meaning_index(settings, missing, cap=None, patient=False):
     """Give these moments their vectors, channel by channel in the order given. Saved every 2,000, so a stop
-    loses little and pays for nothing twice. Stops at the Google budget, where there is one. Returns how many
-    were done."""
+    loses little and pays for nothing twice. Stops at `cap` dollars, where there is one. Returns how many were
+    done."""
     import numpy as np
-    done, by_slug = 0, {c["slug"]: c for c in settings["channels"]}
+    done, spent, by_slug = 0, 0.0, {c["slug"]: c for c in settings["channels"]}
     for slug, new in missing.items():
         ch = by_slug[slug]
         for a in range(0, len(new), 2000):
-            part, left = new[a:a + 2000], budget_left("google")
-            if left is not None:
-                part = part[:int(left / meaning_usd(1))]
+            part = new[a:a + 2000]
+            if cap is not None:
+                part = part[:max(int((cap - spent) / meaning_usd(1)), 0)]
             if not part:
                 break
             texts, t0 = _meaning_texts(ch, part), time.time()
@@ -9640,7 +9719,7 @@ def meaning_index(settings, missing, patient=False):
                 vecs, tokens = np.vstack([r[0] for r in got if r]), sum(r[1] for r in got if r)
                 _meaning_add(ch, ok_ids, meaning_rows(vecs))
                 add_spend("google", tokens / 1e6 * MEANING_USD, "search by meaning", slug)
-                done += len(ok_ids)
+                done, spent = done + len(ok_ids), spent + tokens / 1e6 * MEANING_USD
                 with open(MEANING_LOG, "a", encoding="utf-8") as f:
                     f.write(json.dumps({"when": datetime.now().isoformat(timespec="seconds"), "channel": slug,
                                         "sent": len(part), "kept": len(ok_ids), "tokens": tokens,
@@ -9654,91 +9733,43 @@ def meaning_index(settings, missing, patient=False):
     return done
 
 
-def meaning_step(settings):
+def _meaning_trouble(e):
+    why = f"Google answered {e.code}" if isinstance(e, urllib.error.HTTPError) else type(e).__name__
+    warn(f"  Search by meaning isn't up to date ({why}). Searching by words still works; the next Update carries on.")
+
+
+def meaning_step(settings, cap):
     """The last step of an Update: new Arabic moments become findable by meaning. Never stops the Update."""
     try:
-        missing, _ = meaning_covers(settings)
+        missing = {slug: left for slug, (_, left) in meaning_state(settings).items() if left}
         if not missing:
             return
         head("Search by meaning")
-        n, total = meaning_index(settings, missing), sum(map(len, missing.values()))
-        ok(f"  {plural(n, 'moment')} added.")
+        total = sum(map(len, missing.values()))
+        n = meaning_index(settings, missing, cap, patient=total >= MEANING_BIG)
+        ok(f"  {n:,} moments added.")
         if n < total:
-            warn(f"  {total - n:,} left for the next Update (budget).")
+            warn(f"  {total - n:,} left for the next Update (spending limit).")
     except Exception as e:
-        why = f"Google answered {e.code}" if isinstance(e, urllib.error.HTTPError) else type(e).__name__
-        warn(f"  Search by meaning isn't up to date ({why}). Searching by words still works; the next Update tries again.")
+        _meaning_trouble(e)
 
 
-def meaning_cli(settings, args):
-    """`python app.py meaning [fast] <speaker id | channel>... | all` - also cover these with search by meaning,
-    from now on, in the order given. Says what it costs and asks first. A big job goes at Google's half price,
-    which takes hours to a day; `fast` pays the normal price instead. Update keeps it going, Publish puts it live."""
-    if not need_key("GEMINI_API_KEY"):
-        err("Add GEMINI_API_KEY to .env first.")
-        return
-    fast, args = "fast" in args, [a for a in args if a != "fast"]
-    kw = [c["slug"] for c in settings["channels"] if c.get("search") == "keyword"]
-    slugs = kw if "all" in args else [a for a in args if a in kw]
-    speakers = {p["id"] for p in read_obj(SPEAKERS_PATH).get("speakers") or []}
-    wrong = [a for a in args if a != "all" and a not in kw and a not in speakers]
-    if wrong:
-        err(f"Not an Arabic channel or a speaker: {', '.join(wrong)}")
-        return
-    cover = list(dict.fromkeys(list(settings.get("meaning_speakers") or []) + [a for a in args if a in speakers and a not in kw]))
-    want = {**settings, "meaning_speakers": cover,
-            "channels": [{**c, "meaning": True} if c["slug"] in slugs else c for c in settings["channels"]]}
-    found, _ = meaning_covers(want)
-    missing = {s: found[s] for s in dict.fromkeys(slugs + list(found)) if s in found}
-    n = sum(map(len, missing.values()))
-    big = n >= 20_000
-    bulk = big and not fast
-    cap = None
-    if n:
-        usd = meaning_usd(n) / (2 if bulk else 1)
-        say(f"{n:,} moments to add, about {money(usd)} on your Google account.")
-        if bulk:
-            say(f"At Google's half price it takes about {n / 45_000:.0f} hours. Keep this window open and the laptop on. If it stops,\n"
-                "run the same command again: it carries on, and nothing is paid for twice. You can still use Update meanwhile.")
-        if big:
-            cap = ask_money("Stop at", round(usd * 1.05, 2))
-        if not yes("Go ahead?"):
-            return
-        keep_awake(True)
-        try:
-            if bulk:
-                meaning_bulk(settings, missing, cap)
-            else:
-                _meaning_now(settings, missing, cap)
-        finally:
-            keep_awake(False)
-    # hours may have passed: read the settings again, and only promise Update what is finished
-    settings = load_settings()
-    left, _ = meaning_covers({**want, "channels": [c for c in want["channels"] if c["slug"] in kw]})
-    for ch in settings["channels"]:
-        if ch["slug"] in slugs and not left.get(ch["slug"]):
-            ch["meaning"] = True
-    if not left:
-        settings["meaning_speakers"] = cover
-    save_settings(settings)
-    if left:
-        warn(f"{sum(map(len, left.values())):,} moments are left ({', '.join(left)}). Run the same command again to carry on.")
-    else:
-        ok("Up to date. Publish (p) puts it on the website.")
-
-
-def _meaning_now(settings, missing, cap):
-    """meaning_index under the Update lock (both add to the same files), with its own spending limit."""
-    global BUDGET
-    with UpdateLock() as free:
-        if not free:
-            err("An update is running in another window. Let it finish first.")
-            return
-        BUDGET = {"apify": 0, "claude": 0, "google": cap, "start": datetime.now().isoformat(timespec="seconds")} if cap else None
-        try:
-            meaning_index(settings, missing, patient=True)
-        finally:
-            BUDGET = None
+def meaning_bulk_step(settings, cap):
+    """After an Update: the big job at Google's half price, up to `cap` dollars. None: only collect what an
+    earlier one had already sent."""
+    try:
+        head("Search by meaning, at half price" if cap else "Search by meaning: collecting what was already sent")
+        say("  The rest of the Update is finished. This part can take hours; closing the window is safe, and the next\n"
+            "  Update carries on from where it stopped.")
+        missing = {slug: left for slug, (_, left) in meaning_state(settings).items() if left} if cap else {}
+        ok(f"  {meaning_bulk(settings, missing, cap or 0.0):,} moments added.")
+        left = meaning_left(settings)
+        if left:
+            warn(f"  {left:,} left for the next Update.")
+        else:
+            ok("  Every Arabic channel is searched by meaning. Publish (p) puts it on the website.")
+    except Exception as e:
+        _meaning_trouble(e)
 
 
 def find_channel(settings, key):
@@ -9865,8 +9896,6 @@ if __name__ == "__main__":
                 spending(s)
             elif cmd == "publish":
                 publish_data(s)
-            elif cmd == "meaning":
-                meaning_cli(s, sys.argv[2:])
             elif cmd == "rename":
                 rename_channel_cli(s, sys.argv[2:])
             else:
