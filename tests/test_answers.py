@@ -1,5 +1,4 @@
 """How the terminal's and the website's answers are built and checked, with a stand-in for Claude."""
-import io
 import json
 import sys
 import threading
