@@ -110,7 +110,7 @@ const TOOLS = [
     name: "check_quotes",
     title: "Check quotes against the transcript",
     description:
-      "Check whether quotes are word for word what a video's transcript says. For each one: whether it is exact, differs (with the transcript's own words) or isn't in that video, and a YouTube link that opens on the words; then the transcript from two minutes before to three minutes after each. Spelling variants and harakat don't matter; the (t=SECONDS) marks are ignored. It checks the words, not who says them.",
+      "Check whether quotes are word for word what a video's transcript says. For each one: whether it is exact, differs (with the transcript's own words) or isn't in that video, and a YouTube link that opens on the words; then the transcript from two minutes before to three minutes after each. Where another upload of the same talk is captioned with a different ruling at that line, it says so, and whether a listening model heard the quoted words. Spelling variants and harakat don't matter; the (t=SECONDS) marks are ignored. It checks the words, not who says them.",
     inputSchema: {
       type: "object",
       properties: {

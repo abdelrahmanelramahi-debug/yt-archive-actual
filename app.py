@@ -6224,6 +6224,211 @@ def _mcp_reread(ctx, spots, videos, names):
     return blocks
 
 
+def _video_words(ctx, vid, slug, allowed):
+    """Every word of a video, with the time it is said (spread over its line): (words, times, the words as
+    compared, the lines). One compared word per shown word, so a position in one is a position in the other."""
+    rows = [(sec, r.get("text") or "") for r in full_transcript(ctx, vid, slug, allowed)
+            if (sec := _ts_seconds(r.get("ts"))) is not None]
+    shown, times = [], []
+    for k, (sec, text) in enumerate(rows):
+        ws = [w for w in text.split() if _quote_words(w)]
+        span = (rows[k + 1][0] if k + 1 < len(rows) else sec + CHUNK_SECONDS) - sec
+        shown += ws
+        times += [sec + span * x / len(ws) for x in range(len(ws))]
+    return shown, times, ["".join(_quote_words(w)) for w in shown], rows
+
+
+# A caption can lose or gain a "not" and still read well, so nothing in it shows the ruling is turned round.
+# A talk uploaded twice was captioned twice, though: where the two captions of a quoted line disagree on a
+# "not" or on the verdict itself, one of them is wrong. Only there, Gemini listens to the few seconds around
+# it in both uploads (it opens a public YouTube link itself). It is a second opinion, not proof: a line it
+# doesn't settle is given back as unclear.
+LISTEN_MODEL = "gemini-3.8-flash"
+LISTEN_USD = (1.5, 7.5)   # dollars per million tokens in and out: the price from January 2027, twice December's
+LISTEN_USD_CALL = 0.02    # set aside for a call until its real cost is known
+LISTEN_USD_DAY = float(os.environ.get("LISTEN_USD_DAY", "0.50"))  # listening stops for the day (UTC) here; 0 turns it off
+LISTEN_WAIT = 20          # seconds one check_quotes call waits for all its listening
+LISTEN_MAX = 3            # lines listened to in one call, each in two uploads
+LISTEN_BEFORE, LISTEN_AFTER = 9, 8  # seconds around the word
+LISTEN_PROMPT = ("Write down exactly what is said in this audio, word for word, in Arabic. Don't correct, summarise, "
+                 "translate or explain. Where a word can't be made out, write [غير واضح]. Give only the words.")
+_listen = {"lock": Lock(), "day": "", "usd": 0.0, "heard": {}}
+_RULING = {w: g for g, ws in {
+    "allowed": "يجوز تجوز جايز جايزه جاز حلال يحل تحل مشروع يشرع", "forbidden": "حرام محرم يحرم تحرم",
+    "required": "واجب واجبه يجب تجب يلزم تلزم يلزمه يلزمك", "valid": "يصح تصح صحيح صحيحه يجزي تجزي يجزيه يقبل تقبل",
+    "void": "باطل باطله تبطل يبطل", "disliked": "مكروه يكره", "recommended": "مستحب يستحب", "innovation": "بدعه",
+    "pure": "طاهر", "impure": "نجس"}.items() for w in ws.split()}
+_RULING_NEAR = set(_RULING) | set("باس حرج ينبغي يشترط يفطر ينقض تيمم يتيمم تتيمم يقع اثم ياثم كفاره".split())
+_NOT = set("لا ما لم لن ليس ليست غير مو مب بلا".split())
+
+
+def _bare_word(w):
+    """A compared word without a leading "and" or "so"."""
+    return w[1:] if w[:1] in ("و", "ف") and (w[1:] in _NOT or w[1:] == "الا" or w[1:] in _RULING_NEAR) else w
+
+
+def _ruling_sense(words):
+    """What a few words do to a ruling: whether they negate it, make an exception, and which verdict they give."""
+    ws = [_bare_word(w) for w in words]
+    ws = [x for w in ws for x in ((w[:2], w[2:]) if w[:2] in ("لا", "ما") and w[2:] in _RULING_NEAR else (w,))]
+    return any(w in _NOT for w in ws), "الا" in ws, frozenset(_RULING[w] for w in ws if w in _RULING)
+
+
+def _word_diffs(x, y):
+    """Where the words x differ from the words y, a longer stretch that holds them somewhere, with the fewest
+    changes: [from, to, from, to] each; differences one word apart count as one."""
+    cost, step = [[0] * (len(y) + 1)], []  # starting anywhere in y costs nothing
+    for i, w in enumerate(x):
+        row, how = [i + 1], [1]
+        for j, v in enumerate(y):
+            best = min((cost[i][j] + (w != v), 0), (cost[i][j + 1] + 1, 1), (row[j] + 1, 2))
+            row.append(best[0])
+            how.append(best[1])
+        cost.append(row)
+        step.append(how)
+    i, j, out = len(x), min(range(len(y) + 1), key=cost[-1].__getitem__), []  # and so does ending anywhere
+    while i:
+        how = step[i - 1][j]
+        i2, j2 = i, j
+        i, j = i - (how != 2), j - (how != 1)
+        if how or x[i] != y[j]:
+            if out and out[-1][0] - i2 <= 1:
+                out[-1][0], out[-1][2] = i, j
+            else:
+                out.append([i, i2, j, j2])
+    return out[::-1]
+
+
+def _copy_clashes(ctx, videos, vid, a, b, allowed):
+    """Where words a to b of a video are captioned with another ruling in a second upload of the same talk:
+    [((video, second), (video, second), this caption's words, the other's, place of the word in each)], one per place."""
+    shown, times, said, _ = videos[vid]
+    out, done = [], set()
+    lo, hi = max(0, a - 15), min(len(said), b + 15)
+    for start, end, far, other in (ctx.get("copies") or {}).get(vid, ()):
+        if not (start <= times[a] and times[b - 1] <= end):
+            continue
+        entry = _mcp_catalog(ctx).get(other)
+        if entry is None or (allowed is not None and entry[2] not in allowed):
+            continue
+        if other not in videos:
+            videos[other] = _video_words(ctx, other, entry[2], allowed)
+        o_shown, o_times, o_said, _ = videos[other]
+        at = [k for k, t in enumerate(o_times) if times[lo] + far - 20 <= t <= times[hi - 1] + far + 20]
+        if not at:
+            continue
+        x, y, base = said[lo:hi], o_said[at[0]:at[-1] + 1], at[0]
+        diffs = _word_diffs(x, y)
+        same = set(range(len(x))) - {k for i, i2, _, _ in diffs for k in range(i, i2)}
+        for i, i2, j, j2 in diffs:
+            if lo + i2 < a or lo + i >= b or i2 - i > 5 or j2 - j > 5 or (lo + i) in done:
+                continue
+            # the words on both sides must agree, or the two captions aren't lined up here
+            if sum(k in same for k in (*range(i - 6, i), *range(i2, i2 + 6))) < 9:
+                continue
+            near = x[max(0, i - 3):i2 + 3] + y[max(0, j - 3):j2 + 3]
+            if "".join(x[i:i2]) == "".join(y[j:j2]) or not any(_bare_word(w) in _RULING_NEAR for w in near):
+                continue
+            # with the word on each side, so a stuttered "not" beside an equal one is no difference
+            mine, theirs = _ruling_sense(x[max(0, i - 1):i2 + 1]), _ruling_sense(y[max(0, j - 1):j2 + 1])
+            if mine[:2] == theirs[:2] and (mine[2] == theirs[2] or not (mine[2] and theirs[2])):
+                continue
+            done.add(lo + i)
+            k = min(lo + i, len(times) - 1)
+            o = min(base + j, len(o_times) - 1)
+            p, q = max(0, i - 6), i2 + 6
+            out.append(((vid, times[k]), (other, o_times[o]), x[p:q], y[max(0, j - 6):j2 + 6], (i - p, i2 - p),
+                        " ".join(o_shown[base + max(0, j - 6):base + j2 + 6])))
+    return out
+
+
+def _listen_to(vid, second):
+    """What Gemini hears around one second of a public YouTube video, or None (no key, no money left today, or
+    no answer). Only the link and the times are sent."""
+    key = (vid, round(second))
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    with _listen["lock"]:
+        if key in _listen["heard"]:
+            return _listen["heard"][key]
+        if _listen["day"] != today:
+            _listen.update(day=today, usd=0.0)
+        if not os.environ.get("GEMINI_API_KEY", "").strip() or _listen["usd"] + LISTEN_USD_CALL > LISTEN_USD_DAY:
+            return None
+        _listen["usd"] += LISTEN_USD_CALL
+    body = {"contents": [{"parts": [
+        {"fileData": {"fileUri": "https://www.youtube.com/watch?v=" + vid},
+         "videoMetadata": {"startOffset": f"{max(0, int(second) - LISTEN_BEFORE)}s", "endOffset": f"{int(second) + LISTEN_AFTER}s"}},
+        {"text": LISTEN_PROMPT}]}],
+        "generationConfig": {"temperature": 0, "mediaResolution": "MEDIA_RESOLUTION_LOW", "maxOutputTokens": 4000}}
+    try:
+        req = urllib.request.Request(
+            f"https://generativelanguage.googleapis.com/v1beta/models/{LISTEN_MODEL}:generateContent",
+            json.dumps(body).encode("utf-8"),
+            {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"].strip()})
+        with urllib.request.urlopen(req, timeout=LISTEN_WAIT) as r:
+            d = json.load(r)
+        u = d.get("usageMetadata") or {}
+        usd = (u.get("promptTokenCount", 0) * LISTEN_USD[0]
+               + (u.get("candidatesTokenCount", 0) + u.get("thoughtsTokenCount", 0)) * LISTEN_USD[1]) / 1e6
+        text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"]).strip()
+    except Exception as e:  # what it cost isn't known, so what was set aside stays counted
+        print(f"[listen] skipped: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
+        return None
+    with _listen["lock"]:
+        _listen["usd"] += usd - LISTEN_USD_CALL
+        if len(_listen["heard"]) > 2000:
+            _listen["heard"].clear()
+        _listen["heard"][key] = text
+    return text
+
+
+def _heard_at(caption, place, heard):
+    """The words heard where `caption` (a few compared words) has the ones at `place`, with the agreeing word on
+    each side, beside the caption's own: (caption's, heard), or None when the hearing can't be lined up there."""
+    from difflib import SequenceMatcher
+    pairs = {b.a + k: b.b + k for b in SequenceMatcher(None, caption, heard, autojunk=False).get_matching_blocks()
+             for k in range(b.size)}
+    left = [k for k in pairs if place[0] - 4 <= k < place[0]]
+    right = [k for k in pairs if place[1] <= k < place[1] + 4]
+    if not left and place[1] in right:  # what came before was heard differently: as many words, back from the next one
+        p, q = max(0, place[0] - 1), place[1]
+        return caption[p:q + 1], heard[max(0, pairs[q] - (q - p)):pairs[q] + 1]
+    if not left or not right:
+        return None
+    p, q = max(left), min(right)
+    return caption[p:q + 1], heard[pairs[p]:pairs[q] + 1]
+
+
+def _hear_clashes(clashes):
+    """{quote number: [what to say of it]} for the places _copy_clashes found. The hearings run side by side, and
+    the call waits LISTEN_WAIT seconds at most."""
+    if not clashes:
+        return {}
+    todo = list(dict.fromkeys(spot for c in clashes[:LISTEN_MAX] for spot in c[1:3]))
+    pool = ThreadPoolExecutor(len(todo))
+    jobs = {spot: pool.submit(_listen_to, *spot) for spot in todo}
+    wait_any(list(jobs.values()), timeout=LISTEN_WAIT)
+    pool.shutdown(wait=False, cancel_futures=True)
+    out = {}
+    for n, one, two, mine, theirs, place, words in clashes:
+        backs = []  # for each upload, whether what was heard there gives the quoted ruling
+        for spot in (one, two):
+            text = jobs[spot].result() if spot in jobs and jobs[spot].done() else None
+            at = _heard_at(mine, place, _quote_words(text)) if text else None
+            backs.append(at is not None and _ruling_sense(at[0]) == _ruling_sense(at[1]))
+        where = link(two[0], max(0, int(two[1]) - LISTEN_BEFORE))
+        said = f'Another upload of this talk is captioned differently here: "{words}" ({where}).'
+        if all(backs):
+            said += " A listening model heard the quoted wording in both uploads, so it is probably right."
+        else:
+            said = ("UNCLEAR: " + said + " One of the two captions is wrong, and listening didn't confirm the quoted one. "
+                    "Don't state this line as his ruling: give the link and say the recording's captions disagree there, "
+                    "or use another place where he says it clearly.")
+        if n not in out or (said.startswith("UNCLEAR") and not out[n][0].startswith("UNCLEAR")):
+            out[n] = [said]  # one note a quote, the doubtful one first
+    return out
+
+
 def _mcp_quotes(ctx, args, channels, names):
     """Check that quotes are really in the transcript, and give each a link that opens on its words."""
     asked = args.get("quotes")
@@ -6232,24 +6437,15 @@ def _mcp_quotes(ctx, args, channels, names):
         return 'Give quotes: a list of {"video_id": ..., "quote": ...}.', True
     by_vid = _mcp_catalog(ctx)
     allowed = set(channels) if channels is not None else None
-    videos, blocks, places = {}, [], []
+    videos, blocks, places, clashes = {}, [], [], []
     for i, q in enumerate(asked, 1):
         vid, quote = _mcp_video_id(q.get("video_id")), str(q.get("quote") or "").strip()[:2000]
         entry = by_vid.get(vid)
         if entry is None or (allowed is not None and entry[2] not in allowed):
             blocks.append(f"[{i}] NOT CHECKED: that video isn't in the archive.")
             continue
-        if vid not in videos:  # every word of the video, with the time it is said (spread over its line)
-            rows = [(sec, r.get("text") or "") for r in full_transcript(ctx, vid, entry[2], allowed)
-                    if (sec := _ts_seconds(r.get("ts"))) is not None]
-            shown, times = [], []
-            for k, (sec, text) in enumerate(rows):
-                ws = [w for w in text.split() if _quote_words(w)]
-                span = (rows[k + 1][0] if k + 1 < len(rows) else sec + CHUNK_SECONDS) - sec
-                shown += ws
-                times += [sec + span * x / len(ws) for x in range(len(ws))]
-            # one matching word per shown word, so a position in one is a position in the other
-            videos[vid] = (shown, times, ["".join(_quote_words(w)) for w in shown], rows)
+        if vid not in videos:
+            videos[vid] = _video_words(ctx, vid, entry[2], allowed)
         shown, times, said, _ = videos[vid]
         parts = [p for p in ([x for x in ("".join(_quote_words(w)) for w in seg.split()) if x]
                              for seg in re.split(r"…|\.\.\.", re.sub(r"\(t=\d+\)", " ", quote))) if p]
@@ -6263,6 +6459,7 @@ def _mcp_quotes(ctx, args, channels, names):
             if share >= MCP_QUOTE_CLOSE:
                 spots.append(times[a])
                 places.append((i, vid, times[a]))
+                clashes += [(i, *x) for x in _copy_clashes(ctx, videos, vid, a, b, allowed)]
                 at = max(0, int(times[a]) - MCP_QUOTE_LEAD)
                 lines.append(f"{link(vid, at)}" + ("" if share == 1 else "\nThe transcript says: " + " ".join(shown[a:b])))
         if worst == 1:
@@ -6275,6 +6472,8 @@ def _mcp_quotes(ctx, args, channels, names):
         if len(spots) > 1 and (max(spots) - min(spots) > 120 or spots != sorted(spots)):
             verdict += " Its parts are said far apart or in another order: quote them separately, each with its own link."
         blocks.append(f"[{i}] {verdict}" + "".join("\n" + x for x in lines))
+    notes = _hear_clashes(clashes)
+    blocks = [b + "".join("\n" + x for x in notes.get(i, [])) for i, b in enumerate(blocks, 1)]
     intro = ("Each quote checked against the transcript (made from speech, so its spelling can be off). Each link opens "
              "a few seconds before those words. This checks the words only, not who says them or whether he agrees with them:")
     if len(args["quotes"]) > len(asked) and isinstance(args["quotes"], list):
