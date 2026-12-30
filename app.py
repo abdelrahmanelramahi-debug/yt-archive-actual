@@ -6957,20 +6957,29 @@ def _head_find(ctx, q, desk, timing, each=False):
     pool in which the scholars who speak most crowd out the rest; `theirs` is then {scholar: places in the pool}."""
     anth, model, usd = ctx["anth"].with_options(timeout=HEAD_TIMEOUT, max_retries=0), ctx["settings"]["tag_model"], 0.0
     t = time.monotonic()
-    plan, cost = call_claude_tool(anth, model, HEAD_PLAN_PROMPT.format(
+    plan, cost = call_claude_tool(anth.with_options(max_retries=1), model, HEAD_PLAN_PROMPT.format(
         q=q, n=HEAD_SEARCHES, people="\n".join(f"{i} | {name}" for i, name in desk.people.items())),
         HEAD_PLAN_TOOL, 1500, **_no_thinking(model))
     usd += cost
     who = [i for i in _mcp_strs(plan.get("scholars"), 5, 120) if i in desk.people]
+    asked = plan.get("searches")
+    if isinstance(asked, str):  # the list written out as text
+        try:
+            asked = json.loads(asked)
+        except ValueError:
+            asked = None
     searches = [{"query": s["query"], "arabic_terms": s["arabic_terms"], "scholars": who}
-                for s in (plan.get("searches") or [])[:HEAD_SEARCHES]
+                for s in (asked if isinstance(asked, list) else [])[:HEAD_SEARCHES]
                 if isinstance(s, dict) and s.get("query") and _mcp_strs(s.get("arabic_terms"), 12, 80)]
-    timing.append(("plan" + "".join(f" ({', '.join(_mcp_strs(g, 12, 40))})" for g in (plan.get("things") or [])[:4] if isinstance(g, list)), time.monotonic() - t))
+    words = [g for g in ([w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)) if g]
+    lost = not searches and words
+    if lost:  # it happens that only the things come back: searches made of them are far better than no head start
+        searches = [{"query": q, "arabic_terms": terms[:12], "scholars": who} for terms in (list(dict.fromkeys(w for g in words for w in g[k::2])) for k in range(2)) if terms]
+    timing.append(("plan" + (", no searches" if lost else "") + "".join(f" ({', '.join(_mcp_strs(g, 12, 40))})" for g in (plan.get("things") or [])[:4] if isinstance(g, list)), time.monotonic() - t))
     if not searches:
         return None, usd
     # A passage that speaks of the object, the act and the situation together is far likelier to be about this
     # question than one that has a single word of it, however rare, so those are looked at first.
-    words = [g for g in ([w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)) if g]
     each = each and not who and len(words) > 1
     t = time.monotonic()
     with ThreadPoolExecutor(max_workers=HEAD_SEARCHES + 1) as ex:
@@ -7292,10 +7301,10 @@ def _panel_position(part):
     return " ".join(map(trim, kept))
 
 
-def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=None):
+def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=None, retries=1):
     """The answer model's reply, "" when it was cut short, and its cost. `calls` gets what it wrote, thinking included, and why it stopped."""
     model = ctx["settings"].get("scholar_model") or AGENT_MODEL
-    msg = ctx["anth"].with_options(timeout=timeout, max_retries=1).messages.create(
+    msg = ctx["anth"].with_options(timeout=timeout, max_retries=retries).messages.create(
         model=model, max_tokens=6000, messages=[{"role": "user", "content": prompt}],
         extra_body={"output_config": {"effort": effort, **({"format": shape} if shape else {})}})
     text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
@@ -7591,7 +7600,7 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     named = set(_cited_numbers(verdict, len(desk.shown)))
     verdict = check.feed(verdict, last=True, also=[n for ns in theirs if named & set(ns) for n in ns] or [ns[0] for ns in theirs]).strip()
     usd += check.usd
-    timing.append((f"check, {check.changed} changed ${check.usd:.3f}", time.monotonic() - t))
+    timing.append((f"check, {check.changed} changed{f', {check.missed} unchecked' if check.missed else ''} ${check.usd:.3f}", time.monotonic() - t))
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
     main = main or list(range(1, len(parts) + 1))
     lead = [i for p, _ in written[:len(first)] if p and p["fit"] and p["fit"] > 1 for i, x in enumerate(parts, 1) if x is p]
@@ -7707,7 +7716,7 @@ class _SourceCheck:
     def __init__(self, ctx, q, desk):
         self.ctx, self.q, self.desk = ctx, q, desk
         self.pool, self.queue, self.at = ThreadPoolExecutor(max_workers=8), [], 0
-        self.usd, self.changed, self.began = 0.0, 0, False
+        self.usd, self.changed, self.missed, self.began = 0.0, 0, 0, False
 
     def _passages(self, cited):
         """The cited passages with the minutes around them, each minute once, by video."""
@@ -7770,13 +7779,20 @@ class _SourceCheck:
             lines += said
         if not lines:
             return text, 0.0
-        usd = 0.0
+        usd, reply = 0.0, ""
         try:
-            for effort in ("medium", "low"):  # no usable reply: once more, with less thinking to run out of room on
-                reply, cost = _panel_ask(self.ctx, CHECK_PROMPT.format(
-                    q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
-                    lines="\n".join(f"{i}: {'(quote) ' if i - 1 in quotes else ''}{x}" for i, x in enumerate(lines, 1)),
-                    passages=self._passages(cited)), effort, CHECK_TIMEOUT, CHECK_FORMAT)
+            prompt = CHECK_PROMPT.format(
+                q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
+                lines="\n".join(f"{i}: {'(quote) ' if i - 1 in quotes else ''}{x}" for i, x in enumerate(lines, 1)),
+                passages=self._passages(cited))
+            for effort in ("medium", "low"):  # no usable reply in time: once more, with less thinking to run out of time or room on
+                try:
+                    reply, cost = _panel_ask(self.ctx, prompt, effort, CHECK_TIMEOUT, CHECK_FORMAT, None, 0)
+                except Exception as e:
+                    if effort == "low" or is_credit_error(e):
+                        raise
+                    print(f"agent check: once more: {type(e).__name__}: {str(e)[:200]}", flush=True)
+                    continue
                 usd += cost
                 if reply:
                     break
@@ -7784,9 +7800,11 @@ class _SourceCheck:
         except Exception as e:  # shown as it was written
             if is_credit_error(e):
                 raise
+            self.missed += 1
             print(f"agent check: a part went unchecked: {type(e).__name__}: {str(e)[:200]}", flush=True)
             return text, usd
         if not reply:
+            self.missed += 1
             print("agent check: a part went unchecked: no reply", flush=True)
         new = list(lines)
         for x in found:
@@ -8155,6 +8173,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         if is_credit_error(e):
             raise
         print(f"agent head start skipped: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        timing.append((f"no head start: {type(e).__name__}", 0.0))
         found, clips = None, []
     if clips:
         yield ("clips", clips)
@@ -8238,7 +8257,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                     t = time.monotonic()
                     new = check.feed(_agent_body(ctx, q, body) or body, last=True)
                     usd += check.usd
-                    timing.append((f"check, {check.changed} changed", time.monotonic() - t))
+                    timing.append((f"check, {check.changed} changed{f', {check.missed} unchecked' if check.missed else ''}", time.monotonic() - t))
                     answer += new
                     yield ("delta", new)
                     if also and answer:

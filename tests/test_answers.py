@@ -228,6 +228,34 @@ class ByScholar(unittest.TestCase):
             reply = json.dumps({"lines": [{"line": 2, "words": "", "speaker": who, "limit": "", "do": "leave", "text": ""}]})
             self.assertEqual(self.checked(part, reply)[0], out)
 
+    def test_a_check_that_runs_out_of_time_is_tried_with_less_thinking(self):
+        efforts = []
+
+        def ask(_ctx, _prompt, effort, *_a):
+            efforts.append(effort)
+            if effort == "medium" or not works:
+                raise TimeoutError("slow")
+            return self.said((1, "cut", "")), 0.01
+        for works, missed in ((True, 0), (False, 1)):
+            efforts.clear()
+            with mock.patch.object(app, "_panel_ask", ask):
+                c = app._SourceCheck(CTX, "q", mock.Mock(shown=[LINES[2], OTHER]))
+                out = c.feed(self.PART, last=True)
+            self.assertEqual((efforts, c.missed, "Sheikh One" in out), (["medium", "low"], missed, not works))
+
+    def test_searches_are_made_of_the_things_when_the_plan_has_none(self):
+        things = [["جورب", "جوارب"], ["مسح", "يمسح"]]
+        for given, count in ((None, 2), ("not a list", 2), (json.dumps([{"query": "socks", "arabic_terms": ["جورب"]}]), 1)):
+            run, timing = [], []
+            desk = mock.Mock(people={"1": "Sheikh One"}, prefer=[])
+            desk.run = lambda _tool, s, _n, run=run: (run.append(s), ("", []))[1]
+            with mock.patch.object(app, "call_claude_tool", lambda *_a, **_k: ({"searches": given, "things": things, "scholars": []}, 0.0)):
+                found, _ = app._head_find({"anth": mock.Mock(), "settings": {"tag_model": "m"}}, "may I wipe over socks", desk, timing)
+            self.assertIsNone(found)  # nothing in this archive
+            self.assertEqual(len(run), count)
+            self.assertTrue(all(s["arabic_terms"] for s in run))
+            self.assertEqual("no searches" in timing[0][0], count == 2)
+
     def test_an_opening_without_numbers_is_checked_against_the_sections(self):
         text = "Sheikh One says valid.\n\n## Sheikh One\nValid.\n\n> the stronger view [1]\n\n## Sheikh Two\nValid.\n\n> صلاته صحيحة [2]"
         out, asked, c = self.checked(text, self.said((1, "change", "Sheikh One leans to valid.")), pieces=True)
