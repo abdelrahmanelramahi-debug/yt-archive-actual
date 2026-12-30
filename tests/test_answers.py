@@ -62,7 +62,7 @@ class Near(unittest.TestCase):
     def mark(prompt):  # the piece with the word "valid", or the one on standing; or a quote
         if "HIS WORDS:" in prompt:
             w = prompt.split("HIS WORDS: ")[1].split()
-            return "Here:" + json.dumps({"first": " ".join(w[:2]), "last": " ".join(w[2:4]), "translation": "what he says"})
+            return "Here:" + json.dumps({"quote": " ".join(w[:4]), "translation": "what he says"})
         n = [m[1] for m in app.re.finditer(r"(?m)^\[(\d+)\] (.*)", prompt.split("QUESTION: ")[-1]) if "valid" in m[2] and "asks" not in m[2] or "standing" in m[2]][0]
         return json.dumps({"case": 3, "asked": [], "ruling": [f"[{n}]"], "ruling2": [], "limits": [], "against": [], "sure": True})
 
@@ -135,14 +135,16 @@ class Near(unittest.TestCase):
         self.assertAlmostEqual(usd, 0.066)
 
     def test_a_quote_and_its_translation(self):
-        words = "he said yes it is valid if he can not stand and then he went on"
-        for reply, said in (({"first": "it is valid", "last": "can not stand", "translation": "T"}, ("it is valid if he can not stand", "T")),
-                            ({"first": "it is void", "last": "can not stand", "translation": "T"}, ("", "-")),  # not his words
-                            ({"first": "it is valid", "last": "he said", "translation": "T"}, ("", "-")), ("none", ("", "-"))):
-            self.picks(reply if isinstance(reply, str) else json.dumps(reply))
+        words = "he said yes it is valid if he can not stand and then he went on " + "word " * 60
+        good = ("it is valid if he can not stand", "T")
+        reply = lambda quote, more="": json.dumps({"quote": quote, "translation": "T"}) + more
+        for text, said in ((reply(good[0]), good), (reply(good[0], ' {"quote": 1}'), good),
+                           (reply("it is valld if he can not stand"), good),  # copied with a slip: his own words are shown
+                           (reply("they must all repeat it later"), ("", "-")), (reply(words), ("", "-")), ("none", ("", "-"))):
+            self.picks(text)
             with mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch("builtins.print"):
                 self.assertEqual(app._near_quote(self.ctx, "R [1]", words, "English")[:2], said)
-                self.assertEqual(app._near_quote(self.ctx, "R [1]", words, "Arabic")[1], "-")
+                self.assertEqual(app._near_quote(self.ctx, "R [1]", words, "Arabic")[:2], (said[0], "-"))
 
     def test_a_dropped_scholar_stays_out(self):
         text, _ = self.answer(write=lambda c, p, *a, **k: (self.write(c, p)[0].split("## 2")[0] + "## 2\nDROP\n## 3" + self.write(c, p)[0].split("## 3")[1], .03))
