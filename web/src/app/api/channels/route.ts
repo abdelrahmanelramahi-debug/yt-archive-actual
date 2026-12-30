@@ -2,11 +2,10 @@ import { NextRequest, NextResponse } from "next/server";
 import { favouritesOrNone, verifyIdToken } from "../../../lib/firebase-admin";
 import { effectiveHidden, channelNameOverrides } from "../../../lib/channels";
 import { stripCost } from "../../../lib/no-cost";
+import { brainFetch } from "../../../lib/brain";
 
 // Server-side only: fetch the channel list + depth modes from the brain for the pickers.
 // Non-admins don't see channels an admin has hidden (actual access is enforced in /api/ask/stream too).
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
-const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
 type BrainSpeaker = {
   id: string;
@@ -20,10 +19,7 @@ type BrainSpeaker = {
 export async function GET(req: NextRequest) {
   const auth = await verifyIdToken(req.headers.get("authorization"));
   try {
-    const r = await fetch(`${BRAIN_URL}/channels`, {
-      headers: { ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}) },
-      cache: "no-store",
-    });
+    const r = await brainFetch("/channels", { cache: "no-store" });
     const data = await r.json().catch(() => ({ channels: [], modes: [] }));
     if (!auth?.admin && data && Array.isArray(data.channels)) {
       // Fail open here (the picker only lists names); real content access is gated in /api/ask/stream.

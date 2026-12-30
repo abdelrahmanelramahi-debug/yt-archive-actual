@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyIdToken } from "../../../lib/firebase-admin";
 import { allowedChannels } from "../../../lib/channels";
+import { brainFetch } from "../../../lib/brain";
 
 // Server-side only: fetch one source video's full transcript from the brain for the download button.
 // Any signed-in visitor (guests included) may download; the brain reads only its stored captions.
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
-const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
 export async function GET(req: NextRequest) {
   const auth = await verifyIdToken(req.headers.get("authorization"));
@@ -26,10 +25,7 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: "Could not load transcript." }, { status: 503 });
   }
   try {
-    const r = await fetch(`${BRAIN_URL}/transcript?${qs}`, {
-      headers: { ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}) },
-      cache: "no-store",
-    });
+    const r = await brainFetch(`/transcript?${qs}`, { cache: "no-store" });
     const data = await r.json().catch(() => ({ lines: [] }));
     return NextResponse.json(data, { status: r.status });
   } catch {

@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import { verifyIdToken } from "../../../lib/firebase-admin";
 import { allowedChannels } from "../../../lib/channels";
+import { brainFetch } from "../../../lib/brain";
 
 // Server-side only: fetch the text of an answer's relevant moments (cited or not) from the brain, for
 // the "download all relevant moments" button. Stored captions only, so no spend and no daily allowance.
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
-const BRAIN_KEY = process.env.BRAIN_KEY || "";
 const MAX_REFS = 5000;
 
 export async function POST(req: NextRequest) {
@@ -39,9 +38,9 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const r = await fetch(`${BRAIN_URL}/moments`, {
+    const r = await brainFetch("/moments", {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}) },
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(channels ? { refs, channels } : { refs }),
       cache: "no-store",
     });
