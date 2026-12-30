@@ -6259,7 +6259,9 @@ _RULING = {w: g for g, ws in {
     "required": "واجب واجبه يجب تجب يلزم تلزم يلزمه يلزمك", "valid": "يصح تصح صحيح صحيحه يجزي تجزي يجزيه يقبل تقبل",
     "void": "باطل باطله تبطل يبطل", "disliked": "مكروه يكره", "recommended": "مستحب يستحب", "innovation": "بدعه",
     "pure": "طاهر", "impure": "نجس"}.items() for w in ws.split()}
-_RULING_NEAR = set(_RULING) | set("باس حرج ينبغي يشترط يفطر ينقض تيمم يتيمم تتيمم يقع اثم ياثم كفاره".split())
+_RULING_NEAR = set(_RULING) | set("باس حرج اشكال ينبغي يشترط يفطر ينقض تيمم يتيمم تتيمم يقع اثم ياثم كفاره".split())
+_RULING_THAT = set("يجب تجب واجب يلزم يلزمه يلزمك ينبغي يشترط يجوز تجوز يشرع يستحب".split())  # "must that he (not)..."
+_OPPOSITE = [{"allowed", "forbidden"}, {"valid", "void"}, {"recommended", "disliked"}, {"pure", "impure"}]
 _NOT = set("لا ما لم لن ليس ليست غير مو مب بلا".split())
 
 
@@ -6268,11 +6270,43 @@ def _bare_word(w):
     return w[1:] if w[:1] in ("و", "ف") and (w[1:] in _NOT or w[1:] == "الا" or w[1:] in _RULING_NEAR) else w
 
 
-def _ruling_sense(words):
-    """What a few words do to a ruling: whether they negate it, make an exception, and which verdict they give."""
-    ws = [_bare_word(w) for w in words]
-    ws = [x for w in ws for x in ((w[:2], w[2:]) if w[:2] in ("لا", "ما") and w[2:] in _RULING_NEAR else (w,))]
-    return any(w in _NOT for w in ws), "الا" in ws, frozenset(_RULING[w] for w in ws if w in _RULING)
+def _ruling_states(words):
+    """For each ruling word in a few compared words: whether a "not" stands right before it, and whether one
+    opens what it is about ("he should that he not..."). A caption's split words are joined first."""
+    ws, parts = [], []
+    for w in words:
+        if w in ("هو", "هي", "فهو", "فهي", "ماهو", "ماهي", "ماو", "ماه"):  # "it is"; ما هو is "it isn't" or "what is": no telling
+            if parts and (w[0] == "م" or parts[-1] in ("ما", "وما", "فما")):
+                parts[len(parts) - (w[0] != "م"):] = ["؟"]
+        else:
+            parts.append("غير" if w == "الغير" else w)
+    for k, w in enumerate(parts):
+        if len(w) == 1 and w not in "و؟" and k + 1 < len(parts):
+            parts[k + 1] = w + parts[k + 1]
+            continue
+        w = w if w == "والا" else _bare_word(w)
+        ws += [w[:2], w[2:]] if w[:2] in ("لا", "ما") and w[2:] in _RULING_NEAR else ["ان", "لا"] if w == "انلا" else [w]
+    before, after = {}, {}
+    for k, w in enumerate(ws):
+        if w in _RULING_NEAR and k and ws[k - 1] not in ("الا", "؟"):  # ألا, "that not", is written like إلا, "except": it can't tell
+            before.setdefault(w, set()).add(ws[k - 1] in _NOT)
+        if w in _RULING_THAT:
+            for q in range(k + 1, min(k + 4, len(ws))):
+                if ws[q] == "الا" or (ws[q] == "ان" and q + 1 < len(ws)):
+                    after.setdefault(w, set()).add(ws[q] == "الا" or ws[q + 1] in _NOT)
+                    break
+    return before, after
+
+
+def _ruling_turned(x, y, dx=(), dy=()):
+    """Whether two captions of the same few words, x and y, give opposite rulings: the same ruling word with a
+    "not" in one and none in the other, or opposite verdicts among the words that differ (dx, dy). Any other
+    stray "not" is mostly a split word or a sentence begun again: of 150 such places only 19 turned a ruling round."""
+    for a, b in zip(_ruling_states(x), _ruling_states(y)):
+        if any(w in b and a[w].isdisjoint(b[w]) for w in a):
+            return True
+    vx, vy = ({_RULING.get(_bare_word(w)) for w in d} for d in (dx, dy))
+    return any(len(o & vx) == 1 and len(o & vy) == 1 and o & vx != o & vy for o in _OPPOSITE)
 
 
 def _word_diffs(x, y):
@@ -6298,17 +6332,6 @@ def _word_diffs(x, y):
             else:
                 out.append([i, i2, j, j2])
     return out[::-1]
-
-
-def _said_twice(words, i, i2, others):
-    """Whether what words i to i2 add to `others` is a ruling said again, "not" and all, right beside itself:
-    a caption that drops the repeat has lost nothing."""
-    cut = [_bare_word(w) for w in words[i:i2]]
-    pairs = [cut[k:k + 2] for k in range(len(cut) - 1) if cut[k] in _NOT and cut[k + 1] in _RULING_NEAR]
-    if not pairs or any(_bare_word(w) in _NOT or _bare_word(w) in _RULING_NEAR for w in others):
-        return False
-    beside = [[_bare_word(w) for w in part] for part in (words[max(0, i - 4):i], words[i2:i2 + 4])]
-    return all(any(p == part[k:k + 2] for part in beside for k in range(len(part) - 1)) for p in pairs)
 
 
 def _copy_clashes(ctx, videos, vid, a, b, allowed):
@@ -6340,14 +6363,7 @@ def _copy_clashes(ctx, videos, vid, a, b, allowed):
             # the words on both sides must agree, or the two captions aren't lined up here
             if sum(k in same for k in (*range(i - 6, i), *range(i2, i2 + 6))) < 9:
                 continue
-            near = x[max(0, i - 3):i2 + 3] + y[max(0, j - 3):j2 + 3]
-            if "".join(x[i:i2]) == "".join(y[j:j2]) or not any(_bare_word(w) in _RULING_NEAR for w in near):
-                continue
-            # with the word on each side, so a stuttered "not" beside an equal one is no difference
-            mine, theirs = _ruling_sense(x[max(0, i - 1):i2 + 1]), _ruling_sense(y[max(0, j - 1):j2 + 1])
-            if mine[:2] == theirs[:2] and (mine[2] == theirs[2] or not (mine[2] and theirs[2])):
-                continue
-            if _said_twice(x, i, i2, y[j:j2]) or _said_twice(y, j, j2, x[i:i2]):
+            if not _ruling_turned(x[max(0, i - 4):i2 + 5], y[max(0, j - 4):j2 + 5], x[i:i2], y[j:j2]):
                 continue
             done.add(lo + i)
             k = min(lo + i, len(times) - 1)
@@ -6399,20 +6415,19 @@ def _listen_to(vid, second):
 
 
 def _heard_at(caption, place, heard):
-    """The words heard where `caption` (a few compared words) has the ones at `place`, with the agreeing word on
-    each side, beside the caption's own: (caption's, heard), or None when the hearing can't be lined up there."""
+    """The words heard where `caption` (a few compared words) has the ones at `place`, beside the caption's own,
+    each with a few words around: (caption's, heard), or None when the hearing can't be lined up there."""
     from difflib import SequenceMatcher
     pairs = {b.a + k: b.b + k for b in SequenceMatcher(None, caption, heard, autojunk=False).get_matching_blocks()
              for k in range(b.size)}
     left = [k for k in pairs if place[0] - 4 <= k < place[0]]
     right = [k for k in pairs if place[1] <= k < place[1] + 4]
-    if not left and place[1] in right:  # what came before was heard differently: as many words, back from the next one
-        p, q = place
-        return caption[p:q + 1], heard[max(0, pairs[q] - (q - p)):pairs[q] + 1]
-    if not left or not right:
+    if not right or (not left and place[1] not in right):
         return None
-    p, q = max(left), min(right)
-    return caption[p:q + 1], heard[pairs[p]:pairs[q] + 1]
+    q = min(right)
+    p = max(left) if left else place[0]  # what came before was heard differently: as many words, back from the next one
+    a = pairs[p] if left else pairs[q] - (q - p)
+    return caption[max(0, p - 3):q + 4], heard[max(0, a - 3):pairs[q] + 4]
 
 
 def _hear_clashes(clashes):
@@ -6427,16 +6442,17 @@ def _hear_clashes(clashes):
     pool.shutdown(wait=False, cancel_futures=True)
     out = {}
     for n, one, two, mine, theirs, place, words in clashes:
-        backs, words_heard = [], []  # for each upload: whether what was heard there gives the quoted ruling, and the words
+        backs, words_heard = [], []  # for each upload: whether what was heard there keeps the quoted ruling (None: can't tell)
         for spot in (one, two):
             text = jobs[spot].result() if spot in jobs and jobs[spot].done() else None
             at = _heard_at(mine, place, _quote_words(text)) if text else None
-            backs.append(at is not None and _ruling_sense(at[0]) == _ruling_sense(at[1]))
+            same = at and any(a.keys() & b.keys() for a, b in zip(_ruling_states(at[0]), _ruling_states(at[1])))
+            backs.append(False if at and _ruling_turned(*at, *at) else True if same else None)
             words_heard += [" ".join(at[1])] if at else []
         where = link(two[0], max(0, int(two[1]) - LISTEN_BEFORE))
         said = f'Another upload of this talk is captioned differently here: "{words}" ({where}).'
-        if all(backs):
-            said += " A listening model heard the quoted wording in both uploads, so it is probably right."
+        if True in backs and False not in backs:
+            said += " A listening model heard the quoted ruling, so it is probably right."
         else:
             heard = " and ".join(f'"{w}"' for w in dict.fromkeys(words_heard))
             said = ("UNCLEAR: " + said + (f" A listening model heard {heard} there: a second opinion, not to be quoted as his words." if heard else "")

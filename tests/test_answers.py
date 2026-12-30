@@ -494,17 +494,16 @@ class Listening(unittest.TestCase):
             text, calls = self.ask("", **case)
             self.assertEqual((calls, "captioned differently" in text), (0, False), case)
 
-    def test_a_ruling_said_twice_is_no_clash(self):
-        text, calls = self.ask("", two=self.ONE.replace("يجوز له", "يجوز يجوز له"))
-        self.assertEqual(calls, 0)
-        words = "يعني لا يلزم ذلك لا يلزم ان يصلي".split()
-        self.assertTrue(app._said_twice(words, 4, 6, []))
-        self.assertFalse(app._said_twice("يعني يلزم ذلك لا يلزم ان يصلي".split(), 3, 5, []))
-
-    def test_other_word_for_the_same_no(self):
-        self.assertEqual(app._ruling_sense(["ما", "يجوز"]), app._ruling_sense(["فلا", "يجوز"]))
-        self.assertEqual(app._ruling_sense(["لايجوز"]), app._ruling_sense(["لا", "يجوز"]))
-        self.assertNotEqual(app._ruling_sense(["والا", "صحيح"]), app._ruling_sense(["ولا", "صحيح"]))
+    def test_which_differences_turn_a_ruling_round(self):
+        turned = lambda x, y, *d: app._ruling_turned(x.split(), y.split(), *(w.split() for w in d))
+        for x, y in (("المسموعه هل يجوز للانسان", "المسموعه لا يجوز للانسان"), ("فانه يلزمه القضاء", "فانه لايلزمه القضاء"),
+                     ("والا فلا والا فهو صحيح", "والا فلا ولا هو صحيح"), ("ينبغي له ان يحمل نفسه", "ينبغي له الا يحمل نفسه")):
+            self.assertTrue(turned(x, y) and turned(y, x), x)
+        for x, y in (("فانه ما يجوز له", "فانه لا يجوز له"), ("يعني لا يلزم ذلك ان", "يعني لا يلزم ذلك لا يلزم ان"),
+                     ("اكثر م ما يشترط في", "اكثر مما يشترط في"), ("يجب عليه ان لا يدخلها", "يجب عليه الا يدخلها"),
+                     ("فامر مستحب لم وجود الدليل", "فامر مستحب بعدم وجود الدليل")):
+            self.assertFalse(turned(x, y) or turned(y, x), x)
+        self.assertTrue(turned("هذا حلال", "هذا حرام", "حلال", "حرام"))
 
     def test_daily_cap_and_failures(self):
         body = json.dumps({"candidates": [{"content": {"parts": [{"text": "نعم"}]}}],
