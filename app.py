@@ -7189,7 +7189,7 @@ def _panel_write(ctx, q, job, language, why, effort="medium"):
 # first reads widely around every place that was picked, one call for each scholar, and only marks lines: his ruling,
 # each condition, whatever speaks against it. The writer then gets those lines alone, all scholars together, so
 # opening and parts are written, and gone over once more, in one go. It points at quotes by line, and they are copied here.
-PANEL_ONE = True
+PANEL_ONE = False  # off since 30 Dec 2026: live it took over two minutes. False: a writer each
 ONE_AROUND = (1, 4)      # lines read before and after each picked place
 ONE_MORE = 6             # scholars beyond the places a writer each allowed: seen to rule on it too, and given to the one writer with fewer lines
 ONE_TIMEOUT = 100        # the writer needs about 45 seconds
