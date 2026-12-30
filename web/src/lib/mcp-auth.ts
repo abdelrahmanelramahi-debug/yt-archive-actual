@@ -11,7 +11,7 @@ import { SignJWT, jwtVerify, type JWTPayload } from "jose";
 import { createHash, createHmac, randomUUID } from "node:crypto";
 
 export const MCP_SCOPE = "search";
-export const ACCESS_TTL = 3600; // seconds
+const ACCESS_TTL = 3600; // seconds
 const REFRESH_TTL = 90 * 24 * 3600;
 const CODE_TTL = 300;
 

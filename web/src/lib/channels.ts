@@ -27,7 +27,7 @@ export async function brainChannelList(): Promise<{ slug: string; name: string }
 }
 
 // Just the slugs (used to expand a "search everything" request into an explicit non-hidden list).
-export async function allChannelSlugs(): Promise<string[]> {
+async function allChannelSlugs(): Promise<string[]> {
   return (await brainChannelList()).map((c) => c.slug);
 }
 

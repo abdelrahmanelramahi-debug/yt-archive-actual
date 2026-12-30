@@ -4,14 +4,12 @@ import { keep, watch } from "../../../../lib/keep-answer";
 import { withoutCost } from "../../../../lib/no-cost";
 import { allowedChannels, channelNameOverrides } from "../../../../lib/channels";
 import { ASK_STYLE, SAVED_STYLE } from "../../../../lib/answer-style";
+import { brainFetch } from "../../../../lib/brain";
 
 // Streams the brain's Server-Sent Events straight through to the browser. Runs server-side only,
 // so the brain URL + key never reach the client.
 // (A POST handler is always dynamic, so no route-segment config is needed — and this Next build
 // rejects `runtime`/`dynamic` exports under cacheComponents.)
-
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
-const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
 // The brain couldn't take the question (it restarts for a few minutes after each update): give the
 // use back and tell the page, which shows its "updating" notice.
@@ -93,11 +91,10 @@ export async function POST(req: NextRequest) {
   const [names, prefer] = await Promise.all([channelNameOverrides(), favouritesOrNone(uid, auth.admin)]);
   const clientIp = (req.headers.get("x-forwarded-for") || "").split(",")[0].trim();
   try {
-    const r = await fetch(`${BRAIN_URL}/ask/stream`, {
+    const r = await brainFetch("/ask/stream", {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}),
         ...(clientIp ? { "X-Client-IP": clientIp } : {}),
         ...(auth.admin ? { "X-Admin": "1" } : {}), // no hourly limit on Research questions
         "X-User-Id": uid, // the answer job is theirs alone to reconnect to (/api/ask/job)

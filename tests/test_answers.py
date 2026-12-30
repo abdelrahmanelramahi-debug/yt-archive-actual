@@ -1,4 +1,4 @@
-"""How Topical and Verbatim answers are built and checked, with a stand-in for Claude."""
+"""How the terminal's and the website's answers are built and checked, with a stand-in for Claude."""
 import json
 import sys
 import unittest
@@ -50,7 +50,7 @@ class Opening(unittest.TestCase):
 
 
 class Checking(unittest.TestCase):
-    def check(self, answer, style="topical", reply="WHOLE"):
+    def check(self, answer):
         cands = [LINES[1], OTHER]
         opened = app._open_passages(CTX, cands, {1: 3, 2: 3})
 
@@ -58,9 +58,8 @@ class Checking(unittest.TestCase):
             for i in range(0, len(answer), 7):  # numbers and quotes arrive in pieces
                 yield "delta", answer[i:i + 7]
             yield "done", (answer, 0.01)
-        with mock.patch.object(app, "call_claude_stream", stream), \
-             mock.patch.object(app, "call_claude", reply if callable(reply) else lambda *_a, **_k: (reply, 0.001)):
-            events = list(app._write_checked(None, CTX["settings"], "", 100, cands, opened, style))
+        with mock.patch.object(app, "call_claude_stream", stream):
+            events = list(app._write_checked(None, CTX["settings"], "", 100, cands, opened))
         self.assertEqual("".join(x for k, x in events if k == "delta"), events[-1][1][0])
         return events[-1][1][0]
 
@@ -71,54 +70,18 @@ class Checking(unittest.TestCase):
 
     def test_passage_shared_by_two_scholars(self):
         both = {**LINES[1], "channel": "Sheikh One & Sheikh Two"}
-        check = app._LineCheck([both, OTHER], {1: "x\n" + both["text"], 2: "x\n" + OTHER["text"]}, "topical")
+        check = app._LineCheck([both, OTHER], {1: "x\n" + both["text"], 2: "x\n" + OTHER["text"]})
         self.assertEqual(check.line("## Sheikh Two\n") + check.line("- Valid [1, 2]\n"), "## Sheikh Two\n- Valid [1, 2]\n")
 
-    def test_verbatim_words_must_be_there(self):
-        out = self.check("## Sheikh Two\n- “صلاته صحيحة إن شاء الله” [2]\n- “صلاته باطلة ويجب أن يعيد” [2]\n- a note\n\n"
-                         "## Sheikh One\n- on trousers: “the stronger view is that the prayer is valid” [2]", "verbatim")
-        self.assertEqual(out, "## Sheikh Two\n- “صلاته صحيحة إن شاء الله” [2]\n\n"
-                              "## Sheikh One\n- on trousers: “the stronger view is that the prayer is valid” [1]")
-
-    def test_quote_cut_short_is_made_whole(self):
-        cut = "## Sheikh One\n- “the stronger view is that the prayer” [1]\n"
-        whole = "## Sheikh One\n- “%s” [1]\n"
-        for reply, quote in (
-                ("AFTER: is valid", "the stronger view is that the prayer is valid"),
-                ("BEFORE: scholars differ on this\nAFTER: is valid", "scholars differ on this and some say it is void but the stronger view is that the prayer is valid"),
-                ("AFTER: is void by consensus of everyone", "the stronger view is that the prayer"),  # not his words
-                ("WHOLE", "the stronger view is that the prayer")):
-            self.assertEqual(self.check(cut, "verbatim", reply), whole % quote)
-
-    def test_quote_stands_when_the_check_fails(self):
-        def broken(*_a, **_k):
-            raise RuntimeError("busy")
-        cut = "## Sheikh One\n- “the stronger view is that the prayer” [1]\n"
-        self.assertEqual(self.check(cut, "verbatim", broken), cut)
-
-    def test_quotes_keep_their_order_and_dont_repeat(self):
-        import time
-
-        def slow_first(_c, _m, prompt, *_a, **_k):
-            first = "“" not in prompt and "Quotation:\nsome say it is void" in prompt
-            time.sleep(0.05 if first else 0)
-            return ("AFTER: but the stronger view is that the prayer is valid" if first else "WHOLE"), 0.001
-        out = self.check("## Sheikh One\n- “some say it is void” [1]\n- “the prayer is valid” [1]\n\n## Sheikh Two\n- “ولا يعيد الصلاة” [2]\n",
-                         "verbatim", slow_first)
-        self.assertEqual(out, "## Sheikh One\n- “some say it is void but the stronger view is that the prayer is valid” [1]\n\n"
-                              "## Sheikh Two\n- “ولا يعيد الصلاة” [2]\n")
-
-    def test_topical_loses_marks_on_words_he_did_not_say(self):
+    def test_loses_marks_on_words_he_did_not_say(self):
         self.assertEqual(self.check("## Sheikh Two\n- He says “الصلاة باطلة قطعا” [2]\n"), "## Sheikh Two\n- He says الصلاة باطلة قطعا [2]\n")
 
     def test_no_verdict_without_a_source(self):
         self.assertEqual(self.check("It is void.\n\n## Sheikh One\n- Void [2]\n"), app.NOTHING_LEFT[0])
-        self.assertEqual(self.check("## Sheikh Two\n- “الصلاة باطلة قطعا بلا خلاف” [2]\n", "verbatim"), app.NOTHING_LEFT[0])
 
     def test_no_answer_is_left_alone(self):
         text = "I couldn't find an answer to this in the videos searched this time."
         self.assertEqual(self.check(text), text)
-        self.assertEqual(self.check(text, "verbatim"), text)
 
 
 class WholeAnswer(unittest.TestCase):
@@ -129,14 +92,13 @@ class WholeAnswer(unittest.TestCase):
             seen["prompt"] = prompt
             yield "delta", "Valid.\n\n## Sheikh One\n- Valid [1]\n"
             yield "done", ("", 0.02)
-        for style in ("topical", "verbatim"):
-            with mock.patch.object(app, "call_claude_stream", stream), \
-                 mock.patch.object(app, "call_claude", lambda *_a, **_k: ("3 | (Sheikh One) valid [1]", 0.01)):
-                res = app.synthesize(CTX, "q", [LINES[1], OTHER], style)
-            self.assertIn("the stronger view is that the prayer is valid", seen["prompt"])
-            self.assertNotIn("{", seen["prompt"])
-            self.assertAlmostEqual(res["usd"], 0.03)
-        self.assertEqual(res["cited"], [])  # Verbatim: a line under a name with no quote in it
+        with mock.patch.object(app, "call_claude_stream", stream), \
+             mock.patch.object(app, "call_claude", lambda *_a, **_k: ("3 | (Sheikh One) valid [1]", 0.01)):
+            res = app.synthesize(CTX, "q", [LINES[1], OTHER])
+        self.assertIn("the stronger view is that the prayer is valid", seen["prompt"])
+        self.assertNotIn("{", seen["prompt"])
+        self.assertAlmostEqual(res["usd"], 0.03)
+        self.assertEqual(res["cited"], [1])
 
 
 class ByScholar(unittest.TestCase):

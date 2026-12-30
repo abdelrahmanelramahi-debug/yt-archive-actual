@@ -41,12 +41,10 @@ function scrubEvent(block: string): string {
   });
 }
 
-// A one-shot answer, or the depth modes list, without their cost figures.
+// The channel list, without what each depth costs.
 export function stripCost<T>(data: T): T {
   if (!data || typeof data !== "object") return data;
   const o = { ...(data as Record<string, unknown>) };
-  delete o.cost_usd;
-  delete o.timing;
   if (Array.isArray(o.modes)) {
     o.modes = (o.modes as Record<string, unknown>[]).map((m) => {
       const { usd: _usd, ...rest } = m; // eslint-disable-line @typescript-eslint/no-unused-vars

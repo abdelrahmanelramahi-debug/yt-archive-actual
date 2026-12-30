@@ -4,7 +4,7 @@ Build the browsable archive as a small single-page app + sharded data.
 Reads the already-built output (output/ALL/videos.json, chunks.jsonl, topics.json,
 stats.json) and writes a self-contained app into output/ALL/app/.
 
-- Works over http: run a local server (serve_app.py) or upload the app/ folder to Vercel.
+- Works over http: app.py's menu serves it (serve_app), or upload the app/ folder to Vercel.
 - Loads data in pieces, so it stays fast from 1k videos to 150k+.
 - Touches nothing in raw/ , tags/ , spend.json , settings.json or .env.
 

@@ -6,11 +6,11 @@ import { createHmac } from "node:crypto";
 import { jwtVerify, createRemoteJWKSet, importPKCS8, SignJWT } from "jose";
 
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "latafti";
-export const DAILY_CAP = Number(process.env.DAILY_CAP || 20);
-export const GUEST_CAP = Number(process.env.GUEST_CAP || 2); // free questions before guests must sign up
+const DAILY_CAP = Number(process.env.DAILY_CAP || 20);
+const GUEST_CAP = Number(process.env.GUEST_CAP || 2); // free questions before guests must sign up
 // Searches an account's own Claude may run through the connector (latafti.com/mcp) per day. They make
 // no Claude call of ours, so the allowance is roomy; an admin-set `mcpCap` on the account overrides it.
-export const MCP_CAP = Number(process.env.MCP_CAP || 200);
+const MCP_CAP = Number(process.env.MCP_CAP || 200);
 
 // Bootstrap admins by email (comma-separated), set in the environment. Anyone signed in with one
 // of these emails is treated as an admin — no custom-claim plumbing needed to get started.

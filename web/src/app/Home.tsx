@@ -14,6 +14,7 @@ import { EarlyClips, LeadCard, MomentCard, MoreScholars, NameContext, TimeLinks,
 import { leadQuote, scholarNames, splitScholars } from "../lib/scholar-fold";
 import { placeQuotes, type Place } from "../lib/said-at";
 import { useDialog } from "../lib/use-dialog";
+import { useClickAway } from "../lib/use-click-away";
 import { accountId } from "../lib/account-id";
 
 const DAILY_CAP = 20; // free answers per user per day (keep in sync with the server's cap)
@@ -208,7 +209,7 @@ const openId = () => new URLSearchParams(window.location.search).get("a");
 
 // A source as saved in history: the transcript window + cited line stay (so a reopened chat shows its
 // transcripts); the whole hadith and its English stay out.
-function lightSource(s: Source, withContext = true) {
+function lightSource(s: Source) {
   return {
     n: s.n,
     timestamp: s.timestamp,
@@ -219,7 +220,7 @@ function lightSource(s: Source, withContext = true) {
     url: s.url,
     video_id: s.video_id ?? null,
     slug: s.slug ?? null,
-    context: withContext ? (s.context ?? []).map((l) => ({ ts: l.ts ?? null, text: l.text })) : [],
+    context: (s.context ?? []).map((l) => ({ ts: l.ts ?? null, text: l.text })),
     citedIdx: s.citedIdx ?? 0,
     ...(s.quotes?.length ? { quotes: s.quotes.map((q) => (q.kind === "hadith" ? { ...q, ar_full: "", en: "" } : q)) } : {}),
   };
@@ -265,9 +266,6 @@ function normNames(n: NameMap): string {
   for (const k of Object.keys(c).sort()) sorted[k] = c[k];
   return JSON.stringify(sorted);
 }
-
-// Typical cost of one deluxe answer, shown up front so nobody is surprised by the bill.
-
 
 // Prices are shown to visitors in AED (UAE dirham), converted from the USD the brain reports.
 const AED_PER_USD = 3.6725; // fixed USD peg
@@ -354,21 +352,7 @@ function ThemeSelector() {
   useEffect(() => {
     setChoice(document.documentElement.getAttribute("data-theme-choice") || "system");
   }, []);
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useClickAway(open, ref, () => setOpen(false));
   useEffect(() => {
     if (choice !== "system") return;
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
@@ -479,21 +463,7 @@ function SpeakerPicker({
         ? channelName(only, lang)
         : t("speakers.some", { n: selected.size, total: speakers.length });
 
-  useEffect(() => {
-    if (!open) return;
-    function onDoc(e: MouseEvent) {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    }
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useClickAway(open, ref, () => setOpen(false));
 
   // the list opens from the button's left edge, shifted as needed to stay on a phone's screen
   function openOrClose() {
@@ -686,21 +656,7 @@ function ModeDropup({
   const ref = useRef<HTMLDivElement>(null);
   const current = modes.find((m) => m.id === mode) ?? modes.find((m) => m.id === "deep");
 
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDoc);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  useClickAway(open, ref, () => setOpen(false));
 
   if (!modes.length) return null;
   return (
@@ -801,7 +757,6 @@ export default function Home() {
   const [status, setStatus] = useState<"idle" | "loading" | "streaming" | "done" | "error">("idle");
   const [result, setResult] = useState<Answer | null>(null);
   const [streamText, setStreamText] = useState(""); // the answer so far, while it streams
-  const [live, setLive] = useState(false); // a stream is in flight (so the stage copy follows events)
   const [error, setError] = useState<string>("");
   const [stage, setStage] = useState(0);
   const inputRef = useRef<HTMLTextAreaElement>(null);
@@ -997,7 +952,7 @@ export default function Home() {
         q,
         answer,
         // keep the transcript window + cited line so a reopened chat shows its transcripts
-        sources: sources.map((s) => lightSource(s)),
+        sources: sources.map(lightSource),
         coverage,
         cost_usd: cost ?? null,
         // the relevant moments as compact refs (~50 bytes each), so a reopened chat can still download them
@@ -1049,7 +1004,6 @@ export default function Home() {
     if (from === "tap") address(c.id);
     if (c.heading) return void openAddress();
     answerRun.current++;
-    setLive(false);
     setReconnecting(false);
     setStreamText("");
     setError("");
@@ -1244,15 +1198,6 @@ export default function Home() {
     })();
   }, [user]);
 
-  // cycle the loading stage copy while we wait — only for the non-streaming fallback; when a stream
-  // is live the real status events drive the stage instead.
-  useEffect(() => {
-    if (status !== "loading" || live) return;
-    setStage(0);
-    const id = setInterval(() => setStage((s) => Math.min(s + 1, STAGE_KEYS.length - 1)), 2600);
-    return () => clearInterval(id);
-  }, [status, live]);
-
   async function ask(question: string) {
     const text = question.trim();
     if (!text || status === "loading" || status === "streaming") return;
@@ -1292,14 +1237,12 @@ export default function Home() {
     }
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
     const payload = { question: text, mode, speakers: useSubset ? [...selected] : undefined, searched };
-    setLive(true);
     try {
       await streamAnswer(run, text, payload, headers, searched);
     } catch {
       if (run !== answerRun.current) return;
       setError(t("err.server"));
       setStatus("error");
-      setLive(false);
     }
   }
 
@@ -1314,21 +1257,19 @@ export default function Home() {
     if (!r.ok || !r.body) {
       // sign-in, daily cap, brain error: shown as it is
       const data = await r.json().catch(() => ({}));
-        if (run !== answerRun.current) return;
-        if ((data as { guest?: boolean }).guest) {
-          setGuestOpen(true);
-          setStatus("idle");
-          setQ(text);
-          setLive(false);
-          return;
-        }
-        const d = data as { error?: string; updating?: boolean; limit?: number };
-        if (d.updating) archive.markUpdating();
-        setLimitHit(!!d.limit);
-        setError(d.updating ? t("status.askLater") : d.limit ? t("err.limit", { n: d.limit, time: resetTime(lang) }) : d.error || t("err.generic"));
-        setStatus("error");
-        setLive(false);
+      if (run !== answerRun.current) return;
+      if ((data as { guest?: boolean }).guest) {
+        setGuestOpen(true);
+        setStatus("idle");
+        setQ(text);
         return;
+      }
+      const d = data as { error?: string; updating?: boolean; limit?: number };
+      if (d.updating) archive.markUpdating();
+      setLimitHit(!!d.limit);
+      setError(d.updating ? t("status.askLater") : d.limit ? t("err.limit", { n: d.limit, time: resetTime(lang) }) : d.error || t("err.generic"));
+      setStatus("error");
+      return;
     }
     await followAnswer({ run, text, style: NEW, acc: "", srcs: [], gotDelta: false, seen: 0, jobId: null, searched }, r.body);
   }
@@ -1376,7 +1317,6 @@ export default function Home() {
       if (st.run !== answerRun.current) return;
       setError(t("err.interrupted"));
       setStatus("error");
-      setLive(false);
       return;
     }
     throw new Error("no data"); // nothing started: ask() says so
@@ -1449,7 +1389,6 @@ export default function Home() {
           if (!shown()) return "terminal";
           setResult({ q: st.text, empty: true, answer: null, sources: [], coverage: EMPTY_COV });
           setStatus("done");
-          setLive(false);
           return "terminal";
         } else if (ev === "done") {
           clearPending(st.jobId);
@@ -1462,7 +1401,6 @@ export default function Home() {
           setError(t("err.failed")); // the brain's own wording is for its log
           console.warn("answer:", obj.error);
           setStatus("error");
-          setLive(false);
           return "terminal";
         }
       }
@@ -1473,7 +1411,6 @@ export default function Home() {
     if (st.run === answerRun.current) {
       setResult({ q: st.text, empty: false, answer: st.acc, sources: st.srcs, coverage, cost_usd: cost, cached, relevant, partial });
       setStatus("done");
-      setLive(false);
     }
     const id = await saveChat(st.text, st.style, st.acc, st.srcs, coverage, cost, relevant, { searched: st.searched, partial, id: st.jobId });
     if (id && st.run === answerRun.current) {
@@ -1506,12 +1443,10 @@ export default function Home() {
     setClips([]);
     setResult(null);
     setError("");
-    setLive(true);
     followAnswer({ run, text: p.q, style: asStyle(p.style), acc: "", srcs: [], gotDelta: false, seen: 0, jobId: p.id, searched: p.searched ?? null }, null).catch(() => {
       if (run !== answerRun.current) return;
       setError(t("err.interrupted"));
       setStatus("error");
-      setLive(false);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user]);
@@ -1532,7 +1467,6 @@ export default function Home() {
     if (!atAddress) address(null, quiet);
     answerRun.current++;
     setReconnecting(false);
-    setLive(false);
     setAsked(null);
     setResult(null);
     setStatus("idle");
@@ -3052,12 +2986,12 @@ function ShareAnswer({ id }: { id: string }) {
   );
 }
 
-/* Save text as a .txt download, named after the question. */
-function saveText(name: string, text: string) {
+/* Save text as a .txt download. */
+function saveText(name: string, text: string, most = 100) {
   const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
   const a = document.createElement("a");
   a.href = URL.createObjectURL(blob);
-  a.download = `${name.replace(/[\\/:*?"<>|\n\r]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100) || "La Tafti"}.txt`;
+  a.download = `${name.replace(/[\\/:*?"<>|\n\r]+/g, " ").replace(/\s+/g, " ").trim().slice(0, most) || "La Tafti"}.txt`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -3150,20 +3084,7 @@ function buildTranscriptFile(s: Source, lines: Line[]) {
     s.url || "",
   ].filter(Boolean).join("\n");
   const body = lines.map((l) => (l.ts ? `[${l.ts}] ${l.text}` : l.text)).join("\n");
-  const blob = new Blob([`${head}\n\n${body}\n`], { type: "text/plain;charset=utf-8" });
-  const name =
-    `${s.channel ? s.channel + " - " : ""}${s.title || s.url || "transcript"}`
-      .replace(/[\\/:*?"<>|\n\r]+/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-      .slice(0, 120) || "transcript";
-  const a = document.createElement("a");
-  a.href = URL.createObjectURL(blob);
-  a.download = `${name}.txt`;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  saveText(`${s.channel ? s.channel + " - " : ""}${s.title || s.url || "transcript"}`, `${head}\n\n${body}\n`, 120);
 }
 
 /* A cited source. The title + timestamp (and the arrow icon) link out to the moment on YouTube;

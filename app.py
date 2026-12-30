@@ -30,7 +30,7 @@ import warnings
 from urllib.parse import quote, unquote
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import combinations
 from pathlib import Path
 from threading import Lock, Thread, local
@@ -61,7 +61,6 @@ TRANSCRIPT_ACTOR = "codepoetry/youtube-transcript-ai-scraper"
 
 # rough Apify prices per item, used only for estimates (real cost is read from each run)
 EST_LIST = 0.0003
-EST_STREAM_LIST = 0.004
 EST_TRANSCRIPT = 0.0009       # codepoetry: ~$0.0009 per successfully transcribed video (failures free)
 
 # Claude prices, USD per million tokens: (input, output, input_over_100k, output_over_100k)
@@ -88,7 +87,6 @@ TRANSCRIPT_BATCH = 50          # max videos per batch
 MIN_BATCH = 10
 PARALLEL_BATCHES = 8          # live download parallelism: seeded then auto-tuned (AIMD) each run
 PARALLEL_CEILING = 24         # hard ceiling for the auto-tuner (YouTube blocks before Apify's run limit)
-MINUTES_PER_BATCH = 4         # observed: one batch of 50 takes ~4 min on Apify
 MAX_FAIL_ATTEMPTS = 3
 CAPTION_WAIT_DAYS = 30        # YouTube can add captions days after an upload: a "no captions" newer than this is tried again
 DEEP_THRESHOLD = 19500        # the YouTube Data API only exposes ~20k uploads; above this, list the full history with yt-dlp
@@ -417,7 +415,6 @@ def slug_for(handle):
     s = re.sub(r"[^A-Za-z0-9_-]", "", s)
     s = re.sub(r"[_-]{2,}", "_", s).strip("_-")
     if not s:
-        import hashlib
         s = "ch_" + hashlib.md5(handle.encode("utf-8")).hexdigest()[:8]
     return s[:60] or "channel"
 
@@ -1527,7 +1524,7 @@ def download_many(client, jobs, on_saved=None, status_fn=None, feed=None):
              if not (cpaths(ctx[slug]["ch"])["raw"] / f"{vid}.json").exists()]
     if still:
         say(f"    {plural(len(still), 'video')} still failed (not charged), retried next update. "
-            f"If this keeps happening, lower parallel downloads in Settings.")
+            f"If this keeps happening, leave it a few hours before the next Update.")
     return {slug: c["saved"] for slug, c in ctx.items()}
 
 
@@ -1675,6 +1672,15 @@ def untagged_ids(ch, rt=None):
     return out
 
 
+def ids_to_tag(ch, rt=None):
+    """untagged_ids, less the videos in a batch that is paid for and still to be collected: sent again, they
+    would be paid for twice."""
+    batches = [rec.get("videos") for rec in read_list(PENDING_TAG_BATCHES)]
+    waiting = {vid for b in batches if isinstance(b, dict) for vid, v in b.items()
+               if isinstance(v, dict) and v.get("slug") == ch["slug"]}
+    return untagged_ids(ch, rt) - waiting
+
+
 def video_word_counts(ch):
     """{video id: words} from the channel's last build, to price tagging without opening transcripts."""
     return {v.get("videoId"): int(v.get("words") or 0) for v in read_list(cpaths(ch)["data"] / "videos.json")
@@ -1691,12 +1697,8 @@ def load_videos(ch, only=None):
     else:
         files = sorted(p["raw"].glob("*.json"))
     for f in files:
-        v = read_json(f)
-        if not isinstance(v, dict) or not v.get("segments"):
-            continue
-        v["segments"] = norm_segments(v["segments"], v.get("durationSeconds"))
-        v.setdefault("type", "video")
-        if v["segments"]:
+        v = _load_one_video(ch, f.stem)
+        if v:
             vids.append(v)
     vids.sort(key=lambda v: v.get("date") or "", reverse=True)
     return vids
@@ -1810,14 +1812,12 @@ def call_claude(client, model, prompt, max_tokens):
     return text, claude_cost(model, msg.usage)
 
 
-def call_claude_stream(client, model, prompt, max_tokens, system=None, messages=None):
+def call_claude_stream(client, model, prompt, max_tokens):
     """Like call_claude, but yields the answer as it is generated: ('delta', text) for each chunk,
-    then ('done', (full_text, usd)) once. Lets the website show the answer as it writes.
-    `messages` (a whole conversation) replaces the single-prompt turn; `system` sets the rules."""
+    then ('done', (full_text, usd)) once. Lets the website show the answer as it writes."""
     parts = []
-    extra = {"system": system} if system else {}
-    with client.messages.stream(model=model, max_tokens=max_tokens, **extra,
-                                 messages=messages or [{"role": "user", "content": prompt}]) as stream:
+    with client.messages.stream(model=model, max_tokens=max_tokens,
+                                messages=[{"role": "user", "content": prompt}]) as stream:
         for text in stream.text_stream:
             parts.append(text)
             yield ("delta", text)
@@ -1875,10 +1875,6 @@ def call_claude_tool(client, model, prompt, tool, max_tokens, **extra):
                     return b.input, usd
         max_tokens *= 2  # reply was cut off: try once more with more room
     raise RuntimeError("Claude's reply was cut off twice")
-
-
-def parse_json_obj(text):
-    return json.loads(text[text.index("{"): text.rindex("}") + 1])
 
 
 def to_n(x, limit):
@@ -1992,8 +1988,14 @@ def _drop_pending_batch(batch_id):
     write_json(PENDING_TAG_BATCHES, pend)
 
 
+def _lasting_error(e):
+    """Whether asking Claude's servers again would get the same refusal: a batch they no longer have, a wrong key."""
+    return 400 <= (getattr(e, "status_code", None) or 0) < 500 and e.status_code not in (408, 409, 429)
+
+
 def _collect_tag_batch(anth, model, channels, rec, status_fn=None):
-    """Poll one submitted tag batch to completion and save the tags it produced. (done, failed, usd)."""
+    """Poll one submitted tag batch to completion and save the tags it produced. (done, failed, usd).
+    Raises when it can't be read (see _keep_batch)."""
     bid = rec["batch_id"]
     by_slug = {c["slug"]: c for c in channels}
     total = len(rec.get("windows", {}))
@@ -2001,7 +2003,9 @@ def _collect_tag_batch(anth, model, channels, rec, status_fn=None):
     while True:
         try:
             b = anth.messages.batches.retrieve(bid)
-        except Exception:
+        except Exception as e:
+            if _lasting_error(e):
+                raise
             time.sleep(10)
             continue
         rc = getattr(b, "request_counts", None)
@@ -2013,27 +2017,32 @@ def _collect_tag_batch(anth, model, channels, rec, status_fn=None):
             break
         time.sleep(10)
     status_done()
-    collected, usd = {}, 0.0
-    try:
-        for res in anth.messages.batches.results(bid):
-            info = rec["windows"].get(res.custom_id)
-            if not info:
-                continue
-            vid, wi = info[0], int(info[1])
-            r = res.result
-            data = None
-            if getattr(r, "type", "") == "succeeded":
-                m = r.message
-                usd += claude_cost(model, m.usage) * 0.5
-                for blk in m.content:
-                    if getattr(blk, "type", "") == "tool_use" and isinstance(getattr(blk, "input", None), dict):
-                        if getattr(m, "stop_reason", "") != "max_tokens":
-                            data = blk.input
-                        break
-            collected.setdefault(vid, {})[wi] = data
-    except Exception as e:
-        err(f"    couldn't read batch results: {str(e)[:120]}")
-        return 0, 0, usd
+    if not getattr(b, "results_url", True):
+        raise LookupError("its results are no longer kept")
+    for left in (4, 3, 2, 1, 0):  # it is paid for by now, so a dropped connection isn't the end of it
+        collected, usd = {}, 0.0
+        try:
+            for res in anth.messages.batches.results(bid):
+                info = rec["windows"].get(res.custom_id)
+                if not info:
+                    continue
+                vid, wi = info[0], int(info[1])
+                r = res.result
+                data = None
+                if getattr(r, "type", "") == "succeeded":
+                    m = r.message
+                    usd += claude_cost(model, m.usage) * 0.5
+                    for blk in m.content:
+                        if getattr(blk, "type", "") == "tool_use" and isinstance(getattr(blk, "input", None), dict):
+                            if getattr(m, "stop_reason", "") != "max_tokens":
+                                data = blk.input
+                            break
+                collected.setdefault(vid, {})[wi] = data
+            break
+        except Exception as e:
+            if _lasting_error(e) or not left:
+                raise
+            time.sleep(10)
     done = failed = 0
     rec_videos = rec.get("videos") if isinstance(rec.get("videos"), dict) else {}
     for vid, pmap in collected.items():
@@ -2113,17 +2122,39 @@ def submit_tag_batch(anth, model, jobs, channels):
     return recs, out_of_credit
 
 
+def _keep_batch(rec, e):
+    """After a tag batch couldn't be read: its record stays for the next run and its videos aren't
+    sent again meanwhile (ids_to_tag), unless Claude no longer has it (results are kept for 29 days) or the record
+    itself is unreadable."""
+    status_done()
+    old = str(rec.get("when") or "") < (datetime.now() - timedelta(days=29)).isoformat()
+    gone = old or getattr(e, "status_code", None) == 404 or isinstance(e, (LookupError, TypeError, AttributeError))
+    if gone:
+        _drop_pending_batch(rec.get("batch_id"))
+    warn(f"  couldn't collect a batch tag job ({str(e)[:100]}); "
+         + ("those videos get tagged again" if gone else "the next Update tries it again"))
+
+
 def collect_tag_batches(anth, model, channels, recs, status_fn=None):
     """Collect a list of already-submitted tag batches to completion, saving their tags. (done, failed, usd)."""
     done = failed = 0
     usd = 0.0
     for rec in recs:
-        d, f, u = _collect_tag_batch(anth, model, channels, rec, status_fn)
+        try:
+            d, f, u = _collect_tag_batch(anth, model, channels, rec, status_fn)
+        except Exception as e:
+            _keep_batch(rec, e)
+            continue
         _drop_pending_batch(rec["batch_id"])
         done += d
         failed += f
         usd += u
     return done, failed, usd
+
+
+def _tag_cost(v, price):
+    """What tagging one video is likely to cost, live (a batch is half of it)."""
+    return video_words(v) * 1.4 / 1e6 * price[0] + 800 / 1e6 * price[1]
 
 
 def tag_batch(anth, model, jobs, channels, status_fn=None):
@@ -2135,7 +2166,7 @@ def tag_batch(anth, model, jobs, channels, status_fn=None):
         price = PRICES.get(model, (1.0, 5.0))
         kept, est = [], 0.0
         for ch, v in jobs:
-            c = (video_words(v) * 1.4 / 1e6 * price[0] + 800 / 1e6 * price[1]) * 0.5
+            c = _tag_cost(v, price) * 0.5
             if est + c > left:
                 break
             kept.append((ch, v))
@@ -2164,8 +2195,8 @@ def recover_tag_batches(anth, model, channels):
             d, f, u = _collect_tag_batch(clients[kind], model, channels, rec)
             total += d
         except Exception as e:
-            warn(f"  couldn't collect an earlier batch tag job ({str(e)[:100]}); "
-                 f"those videos get tagged again on this or the next run")
+            _keep_batch(rec, e)
+            continue
         _drop_pending_batch(rec.get("batch_id"))
     return total
 
@@ -2258,7 +2289,7 @@ class Tagger:
             return
         self.seen.add(key)
         if self.left is not None:
-            est = video_words(v) * 1.4 / 1e6 * self.price[0] + 800 / 1e6 * self.price[1]
+            est = _tag_cost(v, self.price)
             if self.committed + est > self.left:
                 self.skipped_budget += 1
                 return
@@ -2270,10 +2301,8 @@ class Tagger:
 
     def submit_ids(self, ch, ids):
         for vid in ids:
-            v = read_json(cpaths(ch)["raw"] / f"{vid}.json")
-            if isinstance(v, dict) and v.get("segments"):
-                v["segments"] = norm_segments(v["segments"], v.get("durationSeconds"))
-                v.setdefault("type", "video")
+            v = _load_one_video(ch, vid)
+            if v:
                 self.submit(ch, v)
 
     def _work(self, ch, v):
@@ -2366,7 +2395,7 @@ class BatchPump:
     def submit_pre_existing(self):
         """Queue already-downloaded-but-untagged videos (belt-first), cheaply by listing files."""
         for ch in self.channels:
-            for vid in sorted(untagged_ids(ch, self.retag)):
+            for vid in sorted(ids_to_tag(ch, self.retag)):
                 self._enqueue(ch, vid)
 
     def _run(self):
@@ -2378,13 +2407,11 @@ class BatchPump:
                 if self._stop:
                     break
                 continue
-            v = read_json(cpaths(ch)["raw"] / f"{vid}.json")
-            if isinstance(v, dict) and v.get("segments"):
-                v["segments"] = norm_segments(v["segments"], v.get("durationSeconds"))
-                v.setdefault("type", "video")
+            v = _load_one_video(ch, vid)
+            if v:
                 keep = True
                 if self.left is not None:
-                    est = (video_words(v) * 1.4 / 1e6 * self.price[0] + 800 / 1e6 * self.price[1]) * 0.5
+                    est = _tag_cost(v, self.price) * 0.5
                     with self.lock:
                         if self.committed + est > self.left:
                             keep = False
@@ -2429,62 +2456,6 @@ class BatchPump:
         with self.lock:
             recs = list(self.recs)
         return collect_tag_batches(self.anth, self.model, self.channels, recs, status_fn)
-
-
-def tag_channel(client, model, ch, workers=TAG_WORKERS):
-    p = cpaths(ch)
-    p["tags"].mkdir(parents=True, exist_ok=True)
-    todo = [v for v in load_videos(ch) if not (p["tags"] / f"{v['videoId']}.json").exists()]
-    left = budget_left("claude")
-    if left is not None and todo:
-        price = PRICES.get(model, (1.0, 5.0))
-        keep, est = [], 0.0
-        for v in todo:
-            c = video_words(v) * 1.4 / 1e6 * price[0] + 800 / 1e6 * price[1]
-            if est + c > left:
-                break
-            keep.append(v)
-            est += c
-        if len(keep) < len(todo):
-            warn(f"    {channel_label(ch)}: {len(todo) - len(keep)} left untagged to stay within the Claude budget")
-        todo = keep
-    if not todo:
-        return 0, 0, False
-    done, failed, total_usd = 0, 0, 0.0
-    lock = Lock()
-
-    def work(v):
-        return v, *tag_video(client, model, ch, v)
-
-    out_of_credit = False
-    with ThreadPoolExecutor(max_workers=workers) as ex:
-        futs = [ex.submit(work, v) for v in todo]
-        for f in as_completed(futs):
-            if out_of_credit:
-                f.cancel()
-                continue
-            try:
-                v, data, usd = f.result()
-                write_json(p["tags"] / f"{v['videoId']}.json", data)
-                add_spend("claude", usd, "tag video", ch["slug"])
-                with lock:
-                    done += 1
-                    total_usd += usd
-            except Exception as e:
-                if is_credit_error(e):
-                    out_of_credit = True
-                    for other in futs:
-                        other.cancel()
-                    say(f"\n    {Y}Claude credit is used up. Stopping tagging here; the rest gets tagged next update "
-                        f"after you add credit at console.anthropic.com/settings/billing.{X}")
-                    continue
-                with lock:
-                    failed += 1
-                say(f"\n    {Y}skipped one video ({str(e)[:120]}){X}")
-            status(f"    {channel_label(ch)}: {bar(done + failed, len(todo))}  tagged {done}/{len(todo)}"
-                   f"{f', {failed} skipped' if failed else ''} · {money(total_usd)}")
-    status_done()
-    return done, failed, out_of_credit
 
 
 TOPIC_MERGE_PROMPT = """Below are topic labels used to tag YouTube videos (debates, lectures and streams, mostly about religion), with how many videos use each.
@@ -2544,57 +2515,21 @@ def h(text):
 
 
 HTML_STYLE = """
-:root{--bg:#eef1f4;--panel:#f8fafb;--fg:#18212b;--mut:#5e6b78;--line:#d3dae1;--acc:#1f5f8b;--live:#b9770e;--hit:#fff1c2}
-@media (prefers-color-scheme:dark){:root{--bg:#12171d;--panel:#171e25;--fg:#e6ebf0;--mut:#8c99a6;--line:#25313c;--acc:#6fb3e0;--live:#e0a84a;--hit:#4a3d12}}
+:root{--bg:#eef1f4;--fg:#18212b;--mut:#5e6b78;--line:#d3dae1;--acc:#1f5f8b}
+@media (prefers-color-scheme:dark){:root{--bg:#12171d;--fg:#e6ebf0;--mut:#8c99a6;--line:#25313c;--acc:#6fb3e0}}
 *{box-sizing:border-box}
 body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
 main{max-width:980px;margin:0 auto;padding:20px 16px 96px}
 a{color:var(--acc);text-decoration-thickness:1px;text-underline-offset:2px}
-a:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
-nav{display:flex;gap:20px;align-items:baseline;padding:4px 0 18px;border-bottom:1px solid var(--line);margin-bottom:22px}
-nav a{text-decoration:none;color:var(--mut);font-weight:600}nav a.on{color:var(--fg)}
-nav .sp{flex:1}nav .stamp{color:var(--mut);font-size:.85rem}
+a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
 h1{font-size:1.75rem;line-height:1.2;margin:0 0 6px;letter-spacing:-.01em}
 h2{font-size:1.1rem;margin:28px 0 8px}
-.lede{color:var(--mut);margin:0 0 18px}
-.tag{display:inline-block;border:1px solid var(--line);border-radius:4px;padding:0 7px;margin:2px 6px 2px 0;font-size:.82rem;color:var(--mut);text-decoration:none;background:var(--panel)}
-a.tag:hover{border-color:var(--acc);color:var(--acc)}
-.live{color:var(--live);border-color:var(--live);font-weight:600}
-.shelf{margin:4px 0 26px;display:grid;gap:10px}
-.shelf button{all:unset;cursor:pointer;display:grid;grid-template-columns:minmax(150px,230px) 1fr;gap:14px;align-items:center;padding:6px 8px;border-radius:6px}
-.shelf button:hover,.shelf button.on{background:var(--panel)}
-.shelf .nm{font-weight:600}.shelf .nm small{display:block;font-weight:400;color:var(--mut);font-size:.82rem}
-.shelf .track{height:14px;background:var(--line);border-radius:3px;overflow:hidden;display:flex}
-.shelf .vid{background:var(--acc)}.shelf .lv{background:var(--live)}
-.controls{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 6px}
-.controls input{flex:1 1 260px}
-input,select,button.more{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:var(--panel);color:var(--fg)}
-.count{color:var(--mut);font-size:.9rem;margin:8px 0 4px}
-.row{display:grid;grid-template-columns:104px 1fr auto;gap:4px 16px;padding:14px 0;border-top:1px solid var(--line)}
-.row .d{color:var(--mut);font-size:.88rem;font-variant-numeric:tabular-nums;padding-top:2px;white-space:nowrap}
-.row .t{font-weight:600;line-height:1.3;text-decoration:none}.row .t:hover{text-decoration:underline}
-.lede,.row .s,.seg>div,.moment>div,main>p,ul.claims{max-width:72ch}
-.controls select{flex:1 1 150px}
-.tbar a{text-decoration:none}.tbar a:hover{text-decoration:underline}
-.row .s{color:var(--mut);font-size:.9rem;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.row .c{color:var(--mut);font-size:.85rem;text-align:right;white-space:nowrap}
-button.more{cursor:pointer;margin-top:16px}
+.seg>div,main>p{max-width:72ch}
 .meta{color:var(--mut);font-size:.92rem;margin:0 0 10px}
 .meta span{white-space:nowrap}.meta span+span::before{content:"/";margin:0 8px;color:var(--line)}
-ul.claims{padding-left:20px}ul.claims li{margin:6px 0}
-.find{position:sticky;top:0;background:var(--bg);padding:10px 0;z-index:2;display:flex;gap:10px;align-items:center;border-bottom:1px solid var(--line)}
-.find input{flex:1}
 .seg{display:grid;grid-template-columns:86px 1fr;gap:16px;padding:10px 0;border-top:1px solid var(--line)}
 .ts{font-variant-numeric:tabular-nums;font-weight:700;font-size:1.05rem;text-decoration:none;text-align:right;padding-top:1px}
-.seg.hidden{display:none}.seg mark{background:var(--hit);color:inherit;border-radius:2px}
-.turn{display:block}.turn+.turn{margin-top:4px}
-.note{color:var(--mut);font-size:.88rem}
-.tbar{display:grid;grid-template-columns:minmax(160px,280px) 1fr 52px;gap:12px;align-items:center;padding:6px 0;border-top:1px solid var(--line)}
-.tbar .track{height:10px;background:var(--line);border-radius:3px;overflow:hidden}.tbar .fill{height:100%;background:var(--acc)}
-.tbar .n{text-align:right;color:var(--mut);font-variant-numeric:tabular-nums}
-.moment{display:grid;grid-template-columns:86px 1fr;gap:16px;padding:6px 0}
-@media (max-width:640px){.row{grid-template-columns:1fr}.row .c{text-align:left}.seg,.moment{grid-template-columns:64px 1fr;gap:10px}
-.shelf button{grid-template-columns:1fr}.tbar{grid-template-columns:1fr 44px}.tbar .track{display:none}}
+@media (max-width:640px){.seg{grid-template-columns:64px 1fr;gap:10px}}
 @media (prefers-reduced-motion:reduce){*{scroll-behavior:auto}}
 """
 
@@ -2623,7 +2558,6 @@ def _key(path):
 
 def write_if_changed(path, text):
     """Only touch files whose content changed: rebuilds stay fast as the archive grows."""
-    import hashlib
     path = Path(path)
     key = _key(path)
     digest = hashlib.md5(text.encode("utf-8")).hexdigest()
@@ -2654,68 +2588,10 @@ def build_end(folders):
     return removed
 
 
-def topic_slug(topic):
-    return safe_name(topic, 60).lower()
-
-
-def html_page(title, body, depth=0, active="", stamp=False):
-    up = "../" * depth
-    nav = (f"<nav><a href='{up}index.html' class='{'on' if active == 'archive' else ''}'>Archive</a>"
-           f"<a href='{up}topics.html' class='{'on' if active == 'topics' else ''}'>Topics</a><span class='sp'></span>"
-           + (f"<span class='stamp'>Updated {datetime.now().strftime('%d %b %Y')}</span>" if stamp else "") + "</nav>")
+def html_page(title, body):
     return (f"<!doctype html><html lang='en'><head><meta charset='utf-8'><meta name='viewport' "
             f"content='width=device-width,initial-scale=1'><title>{h(title)}</title><style>{HTML_STYLE}</style>"
-            f"</head><body><main>{nav}{body}</main></body></html>")
-
-
-def video_html(ch, v, chunks, tags, topics):
-    vid = v["videoId"]
-    kind = {"live": "<span class='tag live'>Live stream</span>", "short": "<span class='tag'>Short</span>"}.get(
-        v.get("type"), "")
-    meta = [f"<span dir='auto'>{h(full_name(ch))}</span>", f"<span>{h(nice_date(v.get('date')))}</span>"]
-    dur = v.get("durationSeconds")
-    if dur:
-        meta.append(f"<span>{fmt_ts(dur)}</span>")
-    if v.get("views") is not None:
-        meta.append(f"<span>{int(v['views']):,} views</span>")
-    meta.append(f"<span><a href='{h(v.get('url') or link(vid))}'>Watch on YouTube</a></span>")
-    parts = [f"<h1 dir='auto'>{h(v.get('title'))}</h1>", f"<p class='meta'>{''.join(meta)}</p>"]
-    chips = kind + "".join(f"<a class='tag' href='../t/{h(topic_slug(t))}.html'>{h(t)}</a>" for t in topics)
-    if chips:
-        parts.append(f"<p>{chips}</p>")
-    if tags.get("summary"):
-        parts.append(f"<p dir='auto'>{h(tags['summary'])}</p>")
-    if tags.get("counterpart"):
-        parts.append(f"<p class='note'>With: {h(tags['counterpart'])}</p>")
-    if tags.get("key_claims"):
-        lis = []
-        for c in tags["key_claims"]:
-            if c.get("chunk") is not None:
-                ck = chunks[c["chunk"]]
-                lis.append(f"<li>{h(c['claim'])} <a href='{h(ck['url'])}'>{ck['timestamp']}</a></li>")
-            else:
-                lis.append(f"<li>{h(c['claim'])}</li>")
-        parts.append("<h2>Key claims</h2><ul class='claims'>" + "".join(lis) + "</ul>")
-    parts.append("<h2>Transcript</h2><p class='note'>Auto-generated captions, so names and Arabic terms may be "
-                 "misspelled. Each time opens the video at that moment. » marks a new speaker.</p>")
-    parts.append("<div class='find'><input id='f' type='search' placeholder='Find in transcript, e.g. Paul'>"
-                 "<span class='note' id='fc'></span></div><div id='tx'>")
-    for c in chunks:
-        turns = [t for t in re.split(r"\s*>>\s*", c["text"]) if t]
-        body = "".join(f"<span class='turn'>{'» ' if i else ''}{h(t)}</span>" for i, t in enumerate(turns))
-        parts.append(f"<div class='seg'><a class='ts' href='{h(c['url'])}'>{c['timestamp']}</a><div dir='auto'>{body}</div></div>")
-    parts.append("</div>")
-    parts.append("""<script>
-const segs=[...document.querySelectorAll('.seg')].map(s=>({el:s,box:s.children[1],html:s.children[1].innerHTML,txt:s.children[1].textContent.toLowerCase()}));
-const f=document.getElementById('f'),fc=document.getElementById('fc');
-const esc=s=>s.replace(/[.*+?^${}()|[\\]\\\\]/g,'\\\\$&');
-f.addEventListener('input',()=>{const q=f.value.trim().toLowerCase();let n=0;
-segs.forEach(s=>{if(!q){s.el.classList.remove('hidden');s.box.innerHTML=s.html;return}
-const hit=s.txt.includes(q);s.el.classList.toggle('hidden',!hit);
-s.box.innerHTML=hit?s.html.replace(new RegExp('('+esc(q)+')(?![^<]*>)','gi'),'<mark>$1</mark>'):s.html;if(hit)n++});
-fc.textContent=q?(n+' of '+segs.length+' moments'):'';});
-</script>""")
-    return html_page(v.get("title") or vid, "".join(parts), depth=1)
+            f"</head><body><main>{body}</main></body></html>")
 
 
 def _tag_labels(path):
@@ -2733,7 +2609,6 @@ def _video_sigs(ch, mapping, label_cache=None):
     rebuild of the whole archive. label_cache {vid: [tag stat, labels]} is the last build's record of
     each video's labels, so a tag file is only opened again when it changed.
     Returns (sigs, label_cache for this build)."""
-    import hashlib
     p = cpaths(ch)
     nm = full_name(ch)
     old = label_cache if isinstance(label_cache, dict) else {}
@@ -2976,14 +2851,6 @@ def write_csv(path, rows):
         w.writerows(rows)
 
 
-def write_jsonl(path, items):
-    tmp = Path(str(path) + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        for it in items:
-            f.write(json.dumps(it, ensure_ascii=False) + "\n")
-    replace_file(tmp, path)
-
-
 def write_topic_pages(folder, topic_map):
     folder.mkdir(parents=True, exist_ok=True)
     for topic, items in sorted(topic_map.items()):
@@ -3075,89 +2942,6 @@ def build_all(channels, mapping):
     build_end(managed)
     write_json(all_stamp, all_src)
     return counts
-
-
-def write_site_index(videos, stats):
-    data = [{"c": v["channel"], "i": v["videoId"], "y": v.get("type", "video"), "t": v.get("title") or "",
-             "d": v.get("date") or "", "s": v.get("summary") or "", "w": v.get("views") or 0,
-             "p": [t["topic"] for t in v.get("topics") or []],
-             "g": [topic_slug(t["topic"]) for t in v.get("topics") or []],
-             "m": round((v.get("durationSeconds") or 0) / 60)} for v in videos]
-    data.sort(key=lambda x: x["d"], reverse=True)
-    chans = sorted(stats.get("channels", {}).values(), key=lambda c: -c.get("seconds", 0))
-    tot = stats.get("total", {})
-    most = max((c.get("seconds", 0) for c in chans), default=1) or 1
-    shelf = []
-    for c in chans:
-        secs = c.get("seconds", 0)
-        lsecs = min(c.get("live_seconds", 0), secs)
-        shelf.append(
-            f"<button data-ch=\"{h(c['name'])}\"><span class='nm'><bdi>{h(c['name'])}</bdi>"
-            f"<small>{c.get('videos', 0):,} videos, {c.get('lives', 0):,} lives, {fmt_hours(secs)}</small></span>"
-            f"<span class='track' style='width:{max(4, secs / most * 100):.1f}%' title='Blue: videos. Gold: live streams.'>"
-            f"<span class='vid' style='flex:{max(secs - lsecs, 0):.0f}'></span>"
-            f"<span class='lv' style='flex:{lsecs:.0f}'></span></span></button>")
-    lede = (f"{tot.get('videos', 0):,} transcripts, {fmt_hours(tot.get('seconds', 0))} of video across "
-            f"{plural(len(chans), 'channel')}. Pick a channel below to narrow the list.")
-    body = f"""<h1>Archive</h1><p class='lede'>{h(lede)}</p>
-<div class='shelf'>{''.join(shelf)}</div>
-<div class='controls'><input id='q' type='search' placeholder='Search titles and summaries'>
-<select id='ty'><option value=''>Videos and lives</option><option value='video'>Videos only</option><option value='live'>Lives only</option><option value='short'>Shorts only</option></select>
-<select id='tp'><option value=''>Any topic</option></select>
-<select id='so'><option value='new'>Newest first</option><option value='old'>Oldest first</option><option value='long'>Longest first</option><option value='views'>Most viewed</option></select></div>
-<p class='count' id='count'></p><div id='rows'></div><button class='more' id='more' hidden>Show more</button>
-<script>
-const D=__DATA__;let ch='',shown=150;
-const $=id=>document.getElementById(id);
-const esc=s=>String(s).replace(/[&<>"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}}[c]));
-const tops={{}};D.forEach(d=>d.p.forEach(t=>tops[t]=(tops[t]||0)+1));
-Object.entries(tops).sort((a,b)=>b[1]-a[1]).forEach(([t,n])=>$('tp').insertAdjacentHTML('beforeend',`<option value="${{esc(t)}}">${{esc(t)}} (${{n}})</option>`));
-const MON=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
-const day=d=>{{const p=d.split('-');return p.length==3?(+p[2])+' '+MON[+p[1]-1]+' '+p[0]:d;}};
-const dur=m=>m>=60?(Math.floor(m/60)+' h '+(m%60)+' min'):(m+' min');
-function list(){{const q=$('q').value.toLowerCase(),y=$('ty').value,t=$('tp').value,so=$('so').value;
-let r=D.filter(d=>(!ch||d.c==ch)&&(!y||d.y==y)&&(!t||d.p.includes(t))&&(!q||(d.t+' '+d.s).toLowerCase().includes(q)));
-if(so=='old')r.sort((a,b)=>a.d.localeCompare(b.d));else if(so=='long')r.sort((a,b)=>b.m-a.m);else if(so=='views')r.sort((a,b)=>b.w-a.w);
-const hrs=r.reduce((a,d)=>a+d.m,0)/60;
-$('count').textContent=r.length.toLocaleString()+' of '+D.length.toLocaleString()+' videos, '+(hrs>=10?Math.round(hrs).toLocaleString():hrs.toFixed(1))+' hours';
-$('rows').innerHTML=r.slice(0,shown).map(d=>`<div class='row'><div class='d'>${{esc(day(d.d))}}</div><div><a class='t' dir='auto' href='v/${{esc(d.i)}}.html'>${{esc(d.t)}}</a>
-<div class='s' dir='auto'>${{esc(d.s)}}</div><div>${{d.y=='live'?"<span class='tag live'>Live</span>":''}}${{d.p.slice(0,4).map((p,i)=>`<a class='tag' href='t/${{esc(d.g[i])}}.html'>${{esc(p)}}</a>`).join('')}}</div></div>
-<div class='c'>${{d.m?dur(d.m):''}}<br>${{esc(d.c)}}</div></div>`).join('');
-$('more').hidden=r.length<=shown;}}
-document.querySelectorAll('.shelf button').forEach(b=>b.addEventListener('click',()=>{{ch=ch==b.dataset.ch?'':b.dataset.ch;
-document.querySelectorAll('.shelf button').forEach(x=>x.classList.toggle('on',x.dataset.ch==ch));shown=150;list();}}));
-['q','ty','tp','so'].forEach(id=>$(id).addEventListener('input',()=>{{shown=150;list();}}));
-$('more').addEventListener('click',()=>{{shown+=300;list();}});list();
-</script>"""
-    body = body.replace("__DATA__", json.dumps(data, ensure_ascii=False).replace("</", "<\\/"))
-    (ALL / "site").mkdir(parents=True, exist_ok=True)
-    write_if_changed(ALL / "site" / "index.html", html_page("Archive", body, 0, "archive", stamp=True))
-
-
-def write_site_topics(topic_map):
-    site = ALL / "site"
-    tdir = site / "t"
-    tdir.mkdir(parents=True, exist_ok=True)
-    items = sorted(topic_map.items(), key=lambda kv: -len(kv[1]))
-    most = max((len(v) for _, v in items), default=1) or 1
-    rows = [f"<div class='tbar'><a href='t/{h(topic_slug(t))}.html'>{h(t[:1].upper() + t[1:])}</a>"
-            f"<span class='track'><span class='fill' style='display:block;width:{len(v) / most * 100:.1f}%'></span></span>"
-            f"<span class='n'>{len(v):,}</span></div>" for t, v in items]
-    body = (f"<h1>Topics</h1><p class='lede'>{len(items):,} topics, by how many videos discuss them. "
-            f"Each topic page lists the exact moments, so you can jump straight to them.</p>" + "".join(rows))
-    write_if_changed(site / "topics.html", html_page("Topics", body, 0, "topics"))
-    for t, vids in items:
-        parts = [f"<h1>{h(t[:1].upper() + t[1:])}</h1><p class='lede'>Discussed in {plural(len(vids), 'video')}. "
-                 f"Times open the video at that moment.</p>"]
-        for it in sorted(vids, key=lambda x: x["date"] or "", reverse=True):
-            live = " <span class='tag live'>Live</span>" if it.get("type") == "live" else ""
-            parts.append(f"<h2 dir='auto'><a href='../v/{h(it['video_id'])}.html'>{h(it['title'])}</a>{live}</h2>"
-                         f"<p class='meta'><span>{h(it['channel'])}</span><span>{h(nice_date(it['date']))}</span></p>")
-            for m in it["moments"]:
-                prev = re.sub(r"\s*>>\s*", " » ", m["preview"]).rstrip(" .,")
-                parts.append(f"<div class='moment'><a class='ts' href='{h(m['url'])}'>{m['timestamp']}</a>"
-                             f"<div dir='auto'>{h(prev)}…</div></div>")
-        write_if_changed(tdir / f"{topic_slug(t)}.html", html_page(t, "".join(parts), 1, "topics"))
 
 
 # ---------------------------------------------------------------- search index
@@ -3254,7 +3038,8 @@ def nested_clip_ids():
     return set((nests.get("parent") or {}).keys())
 
 
-def index_channel(ch, model_name, status_fn=None, quiet=False):
+def index_channel(ch, model_name, status_fn=None, quiet=False, stop=lambda: False):
+    """`stop` is asked before each step: once it says so, what is done so far is kept and the rest left for later."""
     import numpy as np
     p = cpaths(ch)
     p["search"].mkdir(parents=True, exist_ok=True)
@@ -3306,6 +3091,8 @@ def index_channel(ch, model_name, status_fn=None, quiet=False):
 
         tick(force=True)
         for a in range(0, len(new), INDEX_SLICE):
+            if stop():
+                return a
             embed_into(model, model_name, new[a:a + INDEX_SLICE], vecs, tick)
             save_index(p, ids, vecs, model_name)  # checkpoint: closing the window now loses at most one step
         tick(force=True)
@@ -3330,7 +3117,6 @@ class IndexBelt:
         self.dirty = set()
         self.lock = Lock()
         self._stop = False
-        self.indexed = 0
         self.worker = Thread(target=self._run, daemon=True)
         self.worker.start()
 
@@ -3356,13 +3142,13 @@ class IndexBelt:
                 continue
             try:
                 build_channel(ch, self.mapping, None)
-                self.indexed += index_channel(ch, self.model_name, quiet=True)
+                index_channel(ch, self.model_name, quiet=True, stop=lambda: self._stop)
             except Exception:
                 pass  # best-effort accelerator; the final index pass will redo this channel
 
     def finish(self):
         self._stop = True
-        self.worker.join(timeout=600)
+        self.worker.join()  # it stops after the step it is on, so the main pass never writes the same files
 
 
 # ---------------------------------------------------------------- keyword search (Arabic and big channels)
@@ -3873,7 +3659,6 @@ def _quotes_path(ch):
 def quotes_channel(ch, pool, progress=None):
     """Match one Arabic channel's videos (only those new or changed since the last run) and save
     <channel>/quotes.json: {src, lib, videos: {vid: {h, m: [...]}}}. Returns the videos matched."""
-    import hashlib
     path = _quotes_path(ch)
     src = library_src() + "|" + index_src(ch)
     old = read_obj(path)
@@ -4296,7 +4081,7 @@ def _update(settings, unattended, only=None):
             todo_by[ch["slug"]] = todo
             # size the Claude bill from the last build's word counts; only transcripts it hasn't seen yet
             # are opened (a full re-tag would otherwise open all 27k)
-            untagged = untagged_ids(ch, retag)
+            untagged = ids_to_tag(ch, retag)
             wc = video_word_counts(ch)
             words = sum(wc[vid] for vid in untagged if vid in wc)
             words += sum(video_words(v) for v in load_videos(ch, only={vid for vid in untagged if vid not in wc}))
@@ -4373,10 +4158,10 @@ def _update(settings, unattended, only=None):
         any_work, m_how = False, "later"
 
     def tag_backlog():
-        return [(ch, v) for ch in channels for v in load_videos(ch, only=untagged_ids(ch, retag))]
+        return [(ch, v) for ch in channels for v in load_videos(ch, only=ids_to_tag(ch, retag))]
 
     def _untagged_estimate():
-        return sum(len(untagged_ids(ch)) for ch in channels)
+        return sum(len(ids_to_tag(ch)) for ch in channels)
 
     # 4. start tagging in the background: a live belt, or the half-price batch service, picked by mode
     #    (batch is preferred for big jobs and overnight). Either way it runs while downloads continue.
@@ -4390,7 +4175,7 @@ def _update(settings, unattended, only=None):
         tagger = Tagger(anth, tag_model, int(settings.get("tag_workers") or TAG_WORKERS), retag=retag)
         live["tagger"] = tagger
         for ch in channels:  # anything already downloaded but not tagged goes on the belt first
-            tagger.submit_ids(ch, sorted(untagged_ids(ch, retag)))
+            tagger.submit_ids(ch, sorted(ids_to_tag(ch, retag)))
         if tagger.submitted:
             head("Tagging with Claude")
             say(f"  {plural(tagger.submitted, 'video')} queued, tagging in the background "
@@ -4613,7 +4398,7 @@ def time_estimate(settings, channels, todo_by=None):
     todo_by = todo_by or {ch["slug"]: pending_transcripts(ch) for ch in channels}
     todo = [v for ch in channels for v in todo_by.get(ch["slug"], [])]
     rt = retag_rule(settings)
-    n_tag = sum(len(untagged_ids(ch, rt)) for ch in channels)
+    n_tag = sum(len(ids_to_tag(ch, rt)) for ch in channels)
     n_tag += len(todo)
     sem = [ch for ch in channels if ch.get("search") != "keyword"]
     new_chunks = sum((v.get("durationSeconds") or 1200) / 60 for ch in sem for v in todo_by.get(ch["slug"], [])) \
@@ -4705,22 +4490,6 @@ def update_overnight(settings):
 
 # ---------------------------------------------------------------- ask
 
-ASK_PROMPT = """You answer questions about these YouTube channels using ONLY the transcript excerpts below: {channels}
-The excerpts are auto-generated captions, so wording and names can be garbled; ">>" marks a change of speaker, so be careful about who said what.
-
-Rules:
-- Cite the excerpt number in square brackets after every claim, like [3]. Only cite excerpts that actually support the claim.
-- If the excerpts don't answer the question, say so plainly. Don't fill gaps from outside knowledge.
-- Say who is speaking when it matters (the host or the other person), and flag when it's unclear.
-- When an excerpt is in Arabic, quote the key Arabic words briefly before explaining them, so the reader can check the wording.
-- {language}
-- Plain, direct language. No em dashes.
-
-Question: {question}
-
-Excerpts:
-{excerpts}"""
-
 STOP = set("what when where which who whom whose does did have about with from that this they them their there "
            "your into than then also just some more most very been were will would could should said says talk "
            "talked talks video videos channel".split())
@@ -4755,8 +4524,7 @@ def answer_html(q, answer, picked, cited, names):
         body.append(f"<div class='seg'><a class='ts' href='{h(c['url'])}'>[{n}] {h(c['timestamp'])}</a>"
                     f"<div><b dir='auto'>{h(c['title'])}</b> <span class='meta'>(<bdi>{h(c.get('channel') or '')}</bdi>, "
                     f"<bdi>{h(nice_date(c.get('date')))}</bdi>)</span><div dir='auto' style='margin-top:4px'>{h(c['text'][:500])}…</div></div></div>")
-    page = html_page(q, "".join(body))
-    return re.sub(r"<nav>.*?</nav>", "", page, count=1)  # answer pages are standalone; the HTML site was retired
+    return html_page(q, "".join(body))
 
 
 def render_answer(text):
@@ -4789,8 +4557,6 @@ def render_answer(text):
 CAND_MAX = 500        # how many top moments to feed the deep-answer map-reduce per question
 MAP_MAX_TOKENS = 4000  # room for a batch's notes: at 1500 a busy batch was cut off mid-line (only what is written is billed)
 ANSWER_MAX_DEFAULT = 12000  # answer token ceiling when a mode/caller sets none (comprehensive answers)
-CUSTOM_MOMENTS_MAX = 10000  # admin "custom" depth ceiling (soft - the UI shows diminishing returns)
-CUSTOM_ANSWER_MAX = 32000   # answer-length ceiling, safely within the answer model's output limit
 # The answer model thinks before it writes, and thinking counts toward the same token limit: with no
 # headroom a 12k answer budget lost ~7.5k to thinking and long answers stopped mid-sentence.
 THINK_HEADROOM = 16000
@@ -4802,11 +4568,11 @@ def writer_max_tokens(answer_max):
 
 # Depth presets for the website's mode picker. More candidates = more thorough, but pricier/slower.
 # `cand_max` = moments read in; `answer_max` = how long the written answer may get (tokens).
-# `usd` is a typical estimate shown in the UI; the real cost comes back with each answer.
+# `usd` is a typical estimate; the real cost comes back with each answer.
 MODES = {
-    "quick":    {"label": "Quick",    "cand_max": 120,  "per_video": 4, "answer_max": 6000,  "usd": 0.04, "open": 16},
-    "standard": {"label": "Standard", "cand_max": 500,  "per_video": 6, "answer_max": 12000, "usd": 0.18, "route": True, "open": 32},
-    "deep":     {"label": "Deep",     "cand_max": 1000, "per_video": 8, "answer_max": 16000, "usd": 0.30, "route": True, "open": 48},
+    "quick":    {"label": "Quick",    "cand_max": 120,  "per_video": 4, "answer_max": 6000,  "usd": 0.04},
+    "standard": {"label": "Standard", "cand_max": 500,  "per_video": 6, "answer_max": 12000, "usd": 0.18, "route": True},
+    "deep":     {"label": "Deep",     "cand_max": 1000, "per_video": 8, "answer_max": 16000, "usd": 0.30, "route": True},
 }
 DEFAULT_MODE = "standard"
 
@@ -4830,7 +4596,7 @@ Below are numbered transcript excerpts from Islamic lectures and Q&A (auto-gener
 
 {batch}"""
 
-# For Topical and Verbatim the reader also says how directly each excerpt answers, so the best can be opened.
+# For the terminal's answers the reader also says how directly each excerpt answers, so the best can be opened.
 RATE_PROMPT = """Question: {q}
 
 Below are numbered transcript excerpts from Islamic lectures and Q&A (auto-generated captions, so wording and names may be garbled; ">>" marks a change of speaker). Each excerpt begins with its number and who is speaking, like "[12] Name | ...". For EACH excerpt that could help answer the question, write ONE line in this shape:
@@ -4882,25 +4648,6 @@ Question: {question}
 
 Passages:
 {findings}"""
-
-
-VERBATIM_PROMPT = """You answer a question by QUOTING scholars word for word, in their original language, from passages of their talks.
-
-""" + _OPENED_NOTE + """
-
-- Give each scholar who answers the question a heading on its own line, "## " and his name exactly as it stands at the start of his passages, the most direct answer first. If the question asks about particular scholars, quote them alone.
-- Under it, one bullet per quote: “his words, copied exactly” [3]. Quote the ruling whole, from one stretch of one passage: start where he begins to rule and go on until he has finished, with the verdict itself and any condition, exception or opposite case he sets beside it, however long that makes it. Never paraphrase, translate, correct or join words from two places; never leave words out of the middle.
-- When the quote alone could be misread, because it answers a caller's particular case, begin the bullet with that case in a few words and a colon, before the quote.
-- Quote every passage that answers this very question. When he says the same thing in several places, quote the clearest once and put the other numbers beside it, like [3, 7]. Leave out what is only on the same topic.
-- Everything outside the quote marks is yours: keep it to the names and those few words, in the question's language. {language}
-- No ruling of your own, no harmonising. Never mention passages, excerpts, captions, or how the material was gathered.
-- """ + GAP_RULE + """
-- If no passage answers the question, """ + NOT_FOUND_RULE + """.
-
-Question: {question}
-
-Passages:
-{quotes}"""
 
 
 MOMENTS_PROMPT = """You are given numbered transcript excerpts from Islamic lectures and Q&A - the speakers' own words (auto-generated captions, so wording and names may be garbled; ">>" marks a change of speaker). Each excerpt begins with its number, who is speaking (or the channel, when that isn't known), and the video title, like: [3] Name | "Video title ..." (2020-10-17) at 11:42
@@ -4987,8 +4734,6 @@ def _numbered_excerpts(candidates):
             for n, c in enumerate(candidates, 1)]
 
 
-# styles written from the raw excerpts (so quotes are exact) rather than from the reader's notes
-QUOTING_STYLES = ("verbatim", "moments")
 
 _CITE_RE = re.compile(r"\[\d+(?:\s*,\s*\d+)*\]")
 
@@ -5008,7 +4753,7 @@ def _cited_numbers(text, upper):
 def _uncited_quotes(answer, candidates):
     """The excerpt numbers of a 'moments' answer's quotes that the writer left without one, found by
     their words. Their sources are sent all the same, and the page matches each quote to its source."""
-    squeeze = lambda s: " ".join(re.findall(r"\w+", _AR_DIAC.sub("", s or "").translate(_AR_TR).lower()))
+    squeeze = lambda s: " ".join(_quote_words(s))
     texts, out = None, []
     for block in re.findall(r"(?:^[ \t]*>.*(?:\n|$))+", answer, re.M):
         if _CITE_RE.search(block):
@@ -5024,7 +4769,7 @@ def _uncited_quotes(answer, candidates):
 
 
 def _reduce_prompt(q, candidates, findings, style, names, lang, opened=None):
-    """Build the answer-model prompt. 'topical' (default) and 'verbatim' write from the opened passages
+    """Build the answer-model prompt. The terminal's answer is written from the opened passages
     (_open_passages); 'moments' goes scholar by scholar from the excerpts the reader noted."""
     if style == "moments":
         numbered = _numbered_excerpts(candidates)
@@ -5033,12 +4778,10 @@ def _reduce_prompt(q, candidates, findings, style, names, lang, opened=None):
         return MOMENTS_PROMPT.format(question=q, quotes=block, language=lang)
     names = ", ".join(dict.fromkeys(candidates[n - 1].get("channel") or "" for n in opened)) or names
     block = "\n\n".join(opened.values()) or "(none)"
-    if style == "verbatim":
-        return VERBATIM_PROMPT.format(question=q, quotes=block, language=lang)
     return REDUCE_PROMPT.format(channels=names, language=lang, question=q, findings=block)
 
 
-OPEN_DEFAULT = 32       # passages opened when a caller sets no depth
+OPEN_DEFAULT = 32       # passages opened
 OPEN_CHARS = 130_000    # and never more text than this
 OPEN_BEFORE, OPEN_AFTER = 1, 2  # minutes read before and after each: a ruling tends to follow the question
 OPEN_SAME = 0.5         # a passage sharing this much of its wording with an opened one is another upload of it
@@ -5116,8 +4859,8 @@ class _LineCheck:
     it stands under, and words in quote marks only if they are in that passage. A line left with no number
     is dropped, and so is a heading left with nothing under it."""
 
-    def __init__(self, candidates, opened, style):
-        self.c, self.opened, self.style = candidates, opened, style
+    def __init__(self, candidates, opened):
+        self.c, self.opened = candidates, opened
         self.said = {}
         self.names = {_name_key(candidates[n - 1].get("channel")): None for n in opened}
         self.who, self.held, self.dropped = None, "", []
@@ -5136,7 +4879,7 @@ class _LineCheck:
         if n not in self.said:
             self.said[n] = _quote_words(self.opened[n].split("\n", 1)[-1])
         want = _quote_words(quote)
-        return not want or _find_words(want, self.said[n])[2] >= (0.9 if self.style == "verbatim" else MCP_QUOTE_CLOSE)
+        return not want or _find_words(want, self.said[n])[2] >= MCP_QUOTE_CLOSE
 
     def line(self, text):
         """The line as it may be shown, or '' to leave it out."""
@@ -5154,31 +4897,15 @@ class _LineCheck:
         who = self.who or (self._person(lead.group(1)) if lead else None)
         if cites:
             good = [n for n in _cited_numbers(text, len(self.c)) if n in self.opened and self._by(n, who)]
-            quotes = [next(filter(None, m.groups())) for m in _QUOTED.finditer(text)]
-            if self.style == "verbatim":
-                if self.who and not quotes:  # under a scholar's name, but not in his words
-                    good = []
-                quotes = [x for x in quotes if len(_quote_words(x)) > 2]
-                home = [n for n in self.opened if self._by(n, who) and all(self._has(n, x) for x in quotes)]
-                if quotes:  # the number of the passage that holds the words, if the writer gave another
-                    good = ([n for n in good if n in home] or home[:1])[:1] + [n for n in good if n not in home]
-                    if not home:
-                        good = []
-            else:
-                for m in list(_QUOTED.finditer(text)):
-                    x = next(filter(None, m.groups()))
-                    if re.search(r"[؀-ۿ]", x) and good and not any(self._has(n, x) for n in good):
-                        text = text.replace(m.group(0), x)  # not his exact words: no quote marks
+            for m in list(_QUOTED.finditer(text)):
+                x = next(filter(None, m.groups()))
+                if re.search(r"[؀-ۿ]", x) and good and not any(self._has(n, x) for n in good):
+                    text = text.replace(m.group(0), x)  # not his exact words: no quote marks
             if not good:
                 self.dropped.append(bare)
                 return ""
             text = _CITE_RE.sub(lambda m: (lambda keep: "[" + ", ".join(map(str, keep)) + "]" if keep else "")(
                 [n for n in _cited_numbers(m.group(0), len(self.c)) if n in good]), text)
-            if not _CITE_RE.search(text):  # the words were in another passage than the one named
-                text = text.rstrip() + f" [{good[0]}]" + ("\n" if text.endswith("\n") else "")
-        elif self.style == "verbatim" and self.who:
-            self.dropped.append(bare)  # words under a scholar's name with nothing to check them by
-            return ""
         out, self.held = self.held + text, ""
         return out
 
@@ -5187,112 +4914,12 @@ NOTHING_LEFT = ("I couldn't find a clear answer to this in the videos searched t
                 "لم أجد جوابًا واضحًا عن هذا في المقاطع التي بُحث فيها هذه المرة، وقد يفيد السؤال بعبارة أخرى.")
 
 
-WHOLE_PROMPT = """A quotation was taken from a transcript of a scholar's talk (automatic captions, no punctuation) to answer a question. Quotations like this are sometimes cut short. Check whether the words just before or just after it belong to the same ruling, so that leaving them out hides or changes what he says:
-- the verdict itself, when the quotation only sets out the case or a condition for it
-- a condition, an exception, or an opposite case he sets beside it ("but if...", "except...")
-- words showing that this is another's view, or that he prefers a different one
-
-Reasons, evidence, repetition, prayers for the caller and the next question don't count. Most quotations are whole.
-
-Question: {q}
-
-Transcript:
-{passage}
-
-Quotation:
-{quote}
-
-If nothing is missing, reply with exactly: WHOLE
-Otherwise reply with one or both of these lines, holding only the missing words, copied exactly from the transcript:
-BEFORE: the missing words, up to where the quotation starts
-AFTER: the missing words, from where the quotation ends"""
-WHOLE_REACH = 80  # words a quote may grow by on each side
 
 
-def _widen_quote(passage, quote, reply):
-    """The quote with the words the reply names, always one unbroken stretch of the passage; the quote as it was
-    when they aren't there."""
-    text = re.sub(r"^\((?:before|after)\) ", "", passage.split("\n", 1)[-1], flags=re.M)
-    words, spans = [], []
-    for m in re.finditer(r"\S+", text):
-        for w in _quote_words(m.group()):
-            words.append(w)
-            spans.append(m.span())
-    want = _quote_words(quote)
-    if not want or not words:
-        return quote
-    a, b, share = _find_words(want, words)
-    if share < 0.9:
-        return quote
-    lo, hi = a, b
-    for side, more in re.findall(r"^\W*(BEFORE|AFTER)\W*:\s*(.+)$", reply, re.M):
-        more = _quote_words(more)[:WHOLE_REACH]
-        at = max(0, a - WHOLE_REACH) if side == "BEFORE" else b
-        near = words[at:a] if side == "BEFORE" else words[b:b + WHOLE_REACH]
-        if not more or not near:
-            continue
-        x, y, share = _find_words(more, near)
-        if share >= 0.8:
-            lo, hi = (min(lo, at + x), hi) if side == "BEFORE" else (lo, max(hi, at + y))
-    if (lo, hi) == (a, b):
-        return quote
-    return re.sub(r"[“”«»\"]", "", " ".join(text[spans[lo][0]:spans[hi - 1][1]].split()))
-
-
-class _WholeQuotes:
-    """Sends finished Verbatim lines on in their order, each once a quick reader has checked that its quote
-    isn't cut short. The checks run side by side while the answer is being written, so they add little time."""
-
-    def __init__(self, anth, model, q, opened):
-        self.anth, self.model, self.q, self.opened = anth, model, q, opened
-        self.pool, self.queue, self.shown, self.usd = ThreadPoolExecutor(max_workers=8), [], {}, 0.0
-
-    def _check(self, text):
-        n = next((int(x) for x in re.findall(r"\d+", " ".join(_CITE_RE.findall(text))) if int(x) in self.opened), None)
-        usd = 0.0
-        for m in list(_QUOTED.finditer(text)):
-            quote = next(filter(None, m.groups()))
-            if n is None or len(_quote_words(quote)) < 3:
-                continue
-            try:
-                reply, cost = call_claude(self.anth, self.model, WHOLE_PROMPT.format(q=self.q, passage=self.opened[n], quote=quote), 400)
-            except Exception as e:  # the quote stands as the writer gave it
-                print(f"[answer] quote not checked for its end: {type(e).__name__}", flush=True)
-                continue
-            usd += cost
-            text = text.replace(m.group(), "“" + _widen_quote(self.opened[n], quote, reply) + "”")
-        return text, n, usd
-
-    def add(self, text):
-        self.queue.append(self.pool.submit(self._check, text) if text.strip() else text)
-
-    def ready(self, wait=False):
-        """The text that can be shown now; `wait` for all that is left."""
-        out = ""
-        while self.queue and (wait or isinstance(self.queue[0], str) or self.queue[0].done()):
-            x = self.queue.pop(0)
-            if isinstance(x, str):
-                out += x
-                continue
-            text, n, usd = x.result()
-            self.usd += usd
-            said = " ".join(_quote_words(" ".join(next(filter(None, g)) for g in _QUOTED.findall(text))))
-            seen = self.shown.setdefault(n, [])
-            if said and not text.startswith("#") and any(said in s for s in seen):
-                continue  # grown, it only repeats the line above it
-            seen.append(said)
-            out += text
-        if wait:
-            self.pool.shutdown(wait=False)
-        return out
-
-
-def _write_checked(anth, settings, prompt, max_tokens, candidates, opened, style, ar=False, q=""):
-    """call_claude_stream, with each finished line gone over by _LineCheck before it is sent, and each Verbatim
-    quote by _WholeQuotes. The verdict on top waits for the first line that passes: when none does, NOTHING_LEFT is
-    the answer, not a verdict without a source."""
-    check, buf, shown, wait = _LineCheck(candidates, opened, style), "", "", ""
-    whole = _WholeQuotes(anth, settings["tag_model"], q, opened) if style == "verbatim" else None
+def _write_checked(anth, settings, prompt, max_tokens, candidates, opened, ar=False):
+    """call_claude_stream, with each finished line gone over by _LineCheck before it is sent. The verdict on top
+    waits for the first line that passes: when none does, NOTHING_LEFT is the answer, not a verdict without a source."""
+    check, buf, shown, wait = _LineCheck(candidates, opened), "", "", ""
     for kind, payload in call_claude_stream(anth, settings["answer_model"], prompt, max_tokens):
         if kind == "delta":
             buf += payload
@@ -5300,12 +4927,6 @@ def _write_checked(anth, settings, prompt, max_tokens, candidates, opened, style
             passed = [check.line(ln + "\n") for ln in lines]
         else:
             passed, usd = [check.line(buf)] if buf else [], payload[1]
-        if whole:
-            for x in passed:
-                whole.add(x)
-            passed = [whole.ready(wait=kind != "delta")]
-            if kind != "delta":
-                usd += whole.usd
         text = "".join(passed)
         if not shown and not _CITE_RE.search(text):
             wait, text = wait + text, ""
@@ -5358,19 +4979,19 @@ def _map_findings(anth, settings, q, candidates, rate=False):
     return findings, cost[0], relevant
 
 
-def _write_answer(ctx, q, candidates, style, names, lang, answer_max=None, most=OPEN_DEFAULT):
+def _write_answer(ctx, q, candidates, style, names, lang, answer_max=None):
     """Read the candidates, then write the answer: ('writing', None), then ('delta', text) as it is written,
-    then ('done', (answer, usd, relevant)). Topical and Verbatim are written from the passages that bear on
+    then ('done', (answer, usd, relevant)). The terminal's answer (style None) is written from the passages that bear on
     the question most, opened with the minutes around them, and checked line by line."""
     anth, settings, opened = ctx["anth"], ctx["settings"], None
     findings, cost, relevant = _map_findings(anth, settings, q, candidates, rate=style != "moments")
     if style != "moments":
-        opened = _open_passages(ctx, candidates, _ratings(findings, len(candidates)), most)
+        opened = _open_passages(ctx, candidates, _ratings(findings, len(candidates)))
     yield ("writing", None)
     prompt = _reduce_prompt(q, candidates, findings, style, names, lang, opened)
     stream = (call_claude_stream(anth, settings["answer_model"], prompt, writer_max_tokens(answer_max)) if style == "moments"
-              else _write_checked(anth, settings, prompt, writer_max_tokens(answer_max), candidates, opened, style,
-                                  ar=bool(re.search(r"[؀-ۿ]", q)), q=q))
+              else _write_checked(anth, settings, prompt, writer_max_tokens(answer_max), candidates, opened,
+                                  ar=bool(re.search(r"[؀-ۿ]", q))))
     for kind, payload in stream:  # streamed for every caller: the SDK refuses a long non-streamed request at this limit
         yield (kind, payload) if kind == "delta" else ("done", (payload[0], cost + payload[1], relevant))
 
@@ -5482,7 +5103,8 @@ def _gemini_embed(texts, timeout=60, usage=None):
 def _ar_query_vecs(queries):
     """The questions' vectors, or None when Google can't be reached (the word search then goes on alone)."""
     import numpy as np
-    new = [q for q in dict.fromkeys(queries) if q not in _ar_seen]
+    seen = {q: _ar_seen.get(q) for q in queries}  # (our own copy: another question may empty _ar_seen meanwhile)
+    new = [q for q, v in seen.items() if v is None]
     try:
         if new:
             vecs = _gemini_embed([f"task: search result | query: {q}" for q in new], timeout=AR_TIMEOUT)
@@ -5490,7 +5112,8 @@ def _ar_query_vecs(queries):
                 if len(_ar_seen) > 2000:
                     _ar_seen.clear()
                 _ar_seen.update(zip(new, vecs))
-        return np.stack([_ar_seen[q] for q in queries])
+            seen.update(zip(new, vecs))
+        return np.stack([seen[q] for q in queries])
     except Exception as e:
         print(f"[meaning] Arabic meaning search skipped: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
         return None
@@ -5668,7 +5291,7 @@ def load_search(settings, scope):
         vid_cid = np.array([row_cid[rows_by_vid[v][0]] for v in vid_ids], dtype=np.int32)
         vid_rows = {v: np.array(r, dtype=np.int64) for v, r in rows_by_vid.items()}
     lowered = [(c["title"] + " " + c["text"]).lower() for c in chunks]
-    # every video's title, for Chat's "which videos / series / lessons exist" questions (the moment
+    # every video's title, for "which videos / series / lessons exist" questions (the moment
     # search reads what was said, never the titles): (normalised title, title, slug, channel, date, id)
     catalog, seen_v = [], set()
     for c in chunks:
@@ -5700,8 +5323,8 @@ def load_search(settings, scope):
             kw_count += n
             kw_videos += len(vid_no)
             counts[ch["slug"]] = (n, len(vid_no))
-        except Exception:
-            pass
+        except Exception as e:
+            warn(f"{channel_label(ch)} can't be searched: its index didn't open ({type(e).__name__}: {str(e)[:100]})")
     if mat is None and not kw_count:
         return None
     lang = {"auto": "Answer in the same language as the question.",
@@ -5720,7 +5343,8 @@ def load_search(settings, scope):
                                "main": s["channels"][0] if s["channels"] else None, "covers": covers[i]}
                               for i, s in speakers.items() if i in covers],
             "chunks": chunks, "mat": mat, "lowered": lowered, "embedder": embedder,
-            "by_id": {c["chunk_id"]: c for c in chunks},  # chunk lookup for transcript windows
+            # chunk lookup for transcript windows. A video on two channels goes by the first, as in `catalog`
+            "by_id": {c["chunk_id"]: c for c in reversed(chunks)},
             "model_name": model_name, "lang": lang,
             "names": ", ".join(channel_label(c) for c in scope),
             "meaning": _load_meaning(kw_scope),
@@ -6003,16 +5627,14 @@ def retrieve(ctx, q, channels=None, cand_max=None, per_vid=6, route=False, angle
     return merge_adjacent(candidates), queries
 
 
-def synthesize(ctx, q, candidates, style=None, answer_max=None, note="", most=OPEN_DEFAULT):
-    """Write the cited answer from the candidate moments (the deep map-reduce). `answer_max` caps the
-    written answer's length. Returns {answer, usd, cited, coverage}. Raises on a Claude error
-    (callers handle credit/billing). `note`: more to tell the writer (_favourites_note)."""
-    for kind, payload in _write_answer(ctx, q, candidates, style, _names_in(candidates), ctx["lang"] + note, answer_max, most):
+def synthesize(ctx, q, candidates):
+    """The terminal's answer, written from the candidate moments. Returns {answer, usd, cited, coverage}.
+    Raises on a Claude error (callers handle credit/billing)."""
+    for kind, payload in _write_answer(ctx, q, candidates, None, _names_in(candidates), ctx["lang"]):
         if kind == "done":
             answer, usd, relevant = payload
     cited = sorted({int(n) for grp in re.findall(r"\[(\d+(?:\s*,\s*\d+)*)\]", answer)
-                    for n in re.findall(r"\d+", grp) if 0 < int(n) <= len(candidates)}
-                   | set(_uncited_quotes(answer, candidates) if style == "moments" else ()))
+                    for n in re.findall(r"\d+", grp) if 0 < int(n) <= len(candidates)})
     cov_c = len({candidates[n - 1].get("_slug") for n in cited}) or len(ctx["scope"])
     return {"answer": answer, "usd": usd, "cited": cited,
             "relevant": relevant_refs(candidates, relevant if relevant is not None else cited),
@@ -6026,7 +5648,7 @@ def _apply_channel_names(ctx, q, candidates, channel_names):
     the channel's name when it isn't his own. channel_names is {slug: {"en":.., "ar":..}}, the admin's
     names sent by the web (from Firestore); speakers.json and the terminal-set names are the fallback.
     Candidates are COPIED so the shared in-memory chunks are never mutated. Applying it here lets the name
-    flow through the excerpt headers, the findings, the verbatim grouping and the source cards."""
+    flow through the excerpt headers, the findings and the source cards."""
     ar = bool(re.search(r"[؀-ۿ]", q))  # the question's language
     out = []
     for c in candidates:
@@ -6080,49 +5702,23 @@ def _who_shown(ctx, q, i, names=None):
     return (o.get("ar") or s["ar"]) if re.search(r"[؀-ۿ]", q) else (o.get("en") or s["en"])
 
 
-def answer_question(ctx, q, channels=None, mode=None, style=None, channel_names=None,
-                    cand_max=None, answer_max=None, speakers=None, prefer=None):
-    """Retrieve + synthesize in one call: the whole deluxe answer as plain data (empty=True if nothing
-    matched). `channels` (slugs) and `speakers` (ids) limit the search; `mode` (quick/standard/deep) sets the depth;
-    `style` (topical/verbatim/moments) sets how the answer is written; `channel_names` (slug -> {en, ar}) is the
-    admin name override; `prefer` (ids) are the scholars this reader starred, searched for as well and shown first. `cand_max`/`answer_max` override the mode's moment and answer-length budgets
-    (the admin 'custom' depth), clamped. No printing or file I/O - callers format and persist it.
-    'agent' only streams: here it gives the 'moments' answer it falls back to."""
-    style = "moments" if style == "agent" else style
-    m = MODES.get(mode or DEFAULT_MODE, MODES[DEFAULT_MODE])
-    cmax = max(1, min(int(cand_max), CUSTOM_MOMENTS_MAX)) if cand_max else m["cand_max"]
-    amax = max(1000, min(int(answer_max), CUSTOM_ANSWER_MAX)) if answer_max else m.get("answer_max")
-    prefer = favourites(ctx, prefer, speakers)
-    candidates, queries = retrieve(ctx, q, channels=channels, cand_max=cmax,
-                                   per_vid=m["per_video"], route=m.get("route", False), speakers=speakers, prefer=prefer)
-    if not candidates:
-        return {"q": q, "empty": True, "answer": None, "candidates": [], "cited": [], "queries": queries,
-                "coverage": {"moments": 0, "videos": 0, "channels": 0}, "usd": 0.0}
-    candidates = _apply_channel_names(ctx, q, candidates, channel_names)
-    res = synthesize(ctx, q, candidates, style, amax, _favourites_note(ctx, q, prefer, channel_names), m.get("open", OPEN_DEFAULT))
-    return {"q": q, "empty": False, "candidates": candidates, "queries": queries, **res}
-
-
-def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel_names=None,
-                           cand_max=None, answer_max=None, speakers=None, prefer=None):
-    """Streaming deluxe answer: a generator of (kind, payload) events for the website's live answer.
-    Yields ('status', stage) as it searches then reads, many ('delta', text) as the answer writes,
-    then one ('done', {...}) with the final answer, candidates and cited numbers - or ('empty', None)
-    when nothing matched. `style` (topical/verbatim/moments) sets how the answer is written; `channel_names`
-    (slug -> {en, ar}) applies the admin name override; `cand_max`/`answer_max` override the mode's
-    moment and answer-length budgets (the admin 'custom' depth), clamped. Same retrieval and
-    map-reduce as answer_question; only the final write streams. For 'moments' each source follows its
-    citation as soon as it is ready, so the page can link the moment while the answer is still writing.
-    'agent' (on trial) writes the 'moments' answer by searching and reading in turns: _agent_answer_stream."""
+def answer_question_stream(ctx, q, channels=None, mode=None, style="agent", channel_names=None, speakers=None, prefer=None):
+    """The website's and the connector's answer: a generator of (kind, payload) events.
+    Yields ('status', stage) as it searches then reads, many ('delta', text) as the answer writes, a
+    ('source', ...) for each cited moment as soon as it is ready, so the page can link it while the answer is
+    still writing, then one ('done', {...}) with the coverage and cost - or ('empty', None) when nothing
+    matched. `channels` (slugs) and `speakers` (ids) limit the search; `mode` (quick/standard/deep) sets the
+    depth; `channel_names` (slug -> {en, ar}) is the admin name override; `prefer` (ids) are the scholars this
+    reader starred, searched for as well and shown first.
+    'agent' searches and reads in turns (_agent_answer_stream). 'moments', what it falls back to, searches once
+    and writes the same format from what came back."""
     if style == "agent":
         yield from _agent_answer_stream(ctx, q, channels, mode, channel_names, speakers, prefer)
         return
     m = MODES.get(mode or DEFAULT_MODE, MODES[DEFAULT_MODE])
-    cmax = max(1, min(int(cand_max), CUSTOM_MOMENTS_MAX)) if cand_max else m["cand_max"]
-    amax = max(1000, min(int(answer_max), CUSTOM_ANSWER_MAX)) if answer_max else m.get("answer_max")
     yield ("status", "searching")
     prefer = favourites(ctx, prefer, speakers)
-    candidates, _ = retrieve(ctx, q, channels=channels, cand_max=cmax,
+    candidates, _ = retrieve(ctx, q, channels=channels, cand_max=m["cand_max"],
                              per_vid=m["per_video"], route=m.get("route", False), speakers=speakers, prefer=prefer)
     if not candidates:
         yield ("empty", None)
@@ -6149,8 +5745,7 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
     pending, scanned = deque(), 0
     try:
         for kind, payload in _write_answer(ctx, q, candidates, style, _names_in(candidates),
-                                           ctx["lang"] + _favourites_note(ctx, q, prefer, channel_names), amax,
-                                           m.get("open", OPEN_DEFAULT)):
+                                           ctx["lang"] + _favourites_note(ctx, q, prefer, channel_names), m["answer_max"]):
             if kind == "writing":
                 yield ("status", "writing")
             elif kind == "delta":
@@ -6182,88 +5777,7 @@ def answer_question_stream(ctx, q, channels=None, mode=None, style=None, channel
                                  "videos": len({c["video_id"] for c in candidates}), "channels": cov_c}})
 
 
-# ---- Chat mode --------------------------------------------------------------------------------
-# A back-and-forth conversation instead of one long briefing. Each message is searched like a
-# Research question (several angles, Arabic terms, the keyword channels), the cheap reader sifts the
-# moments for what addresses it, and the answer model replies conversationally, citing them. It never
-# gives a ruling of its own: rulings come only from what the channels said in those moments.
-# (moments kept, per video, reply length in tokens) per depth.
-CHAT_MODES = {"quick": (60, 3, 1500), "standard": (150, 5, 2500), "deep": (300, 6, 4000)}
-CHAT_FULL_TEXT = 20  # after the reader sifts the moments, the writer also gets this many in full, to quote
-CHAT_HISTORY_MAX = 12       # earlier messages sent along (6 exchanges)
-CHAT_TURN_CHARS = 6000      # each earlier message is clipped to this
-
-CHAT_SYSTEM = """You are the chat assistant of La Tafti, an archive of Islamic lectures and Q&A from YouTube channels. You talk with the user conversationally, but you are NOT a mufti and you hold no religious positions of your own.
-
-Rules:
-- Any ruling, fatwa or religious verdict (halal/haram, valid/invalid, obligatory/recommended/disliked, a position on creed, what someone should do religiously) must come ONLY from the numbered archive excerpts sent with the user's newest message. Attribute it to the channel that said it (and the speaker only when the excerpt makes it clear), and put the excerpt number in square brackets right after it, like [3] or [3, 7].
-- NEVER give a ruling from your own knowledge or training, even when you know the common answer, and never fill gaps with it. Quran verses and hadith may be mentioned only as the channels themselves cite them in the excerpts.
-- If the excerpts don't address what was asked, say that you couldn't find an answer to it this time, and suggest running a full Research search on it. Never say that the scholars, the channels or the archive don't cover it. Don't guess.
-- """ + GAP_RULE + """
-- Your earlier replies in this conversation were grounded in the excerpts sent with those earlier messages, which are not shown again. Treat what they reported as established - never retract or second-guess them just because the newest excerpts don't repeat it - and you may refer back to them (without citation numbers).
-- Where channels or speakers differ, say so and give each position; don't pick a side, harmonise them, or add your own verdict.
-- Questions about which videos, lessons or series exist (how many, how they are numbered, which channel) are answered from the list of archive videos whose TITLES match, when one is sent. State its counts and numbering exactly as listed, name the series by its title, and don't put excerpt numbers on those facts. If no titles match, say you couldn't find it by its title - never infer a series from lesson numbers that happen to appear inside other videos. When asked to list the videos, list their titles from it - but if the titles differ only by lesson number, don't write each one out: give the series title and which lesson numbers are there. The user also gets every video as a tappable link in a list below your reply, so say so and don't paste links.
-- Never point the user to pages, features or details that weren't given to you here - there is no "series page", and you don't know video durations, view counts or anything not in this conversation.
-- Things that are not rulings are fine to help with directly: clarifying or rephrasing an earlier reply, defining a term, summarising, a greeting - briefly, and without adding religious claims beyond the excerpts.
-- Be conversational and to the point: a few short paragraphs at most, bullets only when listing. No headings unless asked for a breakdown. No introduction or sign-off.
-- Write only about what the channels said. Never mention "excerpts", "clips", numbering, searching, captions being cut off, or how the material was gathered - if a speaker's conclusion isn't there, say you couldn't find where he concludes, never that he didn't state one. The captions are auto-generated, so names and Arabic terms can be garbled.
-- {language}"""
-
-CHAT_QUERY_PROMPT = """You prepare archive searches for a chat about Islamic topics. The archive is YouTube lectures and Q&A; it can be searched two ways: by what was SAID in the videos, and by video TITLES.
-Given the conversation so far and the user's newest message, reply with JSON only, in this shape:
-{{"search": "...", "titles": ["...", "..."]}}
-- "search": ONE standalone search question for what was said, capturing what the newest message asks (resolve "it", "that", "what about..." from the conversation; keep the message's language). Use null if no search is needed (a greeting, thanks, or a request to reword, shorten, translate or explain the previous reply).
-- "titles": if the message is about which videos, lessons, series, lectures or book explanations (sharh) exist, or a speaker's lessons on a book or subject, give 1-4 short distinctive phrases likely to appear in those video titles, in Arabic and in English spelling (e.g. a book's name: "الآجرومية", "Ajurrumiyyah"). No generic words alone (lesson, explanation, sheikh) and not the speaker's name alone. Otherwise [].
-
-Conversation:
-{history}
-
-Newest message: {q}"""
-
-CATALOG_GROUPS = 12  # title-search results shown to Chat: series (or single videos), most videos first
-
-
-def _chat_history(history):
-    """Clean the conversation the page sent: alternating user/assistant turns (oldest first), each
-    clipped, the last CHAT_HISTORY_MAX kept, starting on a user turn. Citation numbers are dropped
-    from earlier replies - they pointed at that turn's own moments, not this one's."""
-    out = []
-    for h in (history or [])[-CHAT_HISTORY_MAX:]:
-        role, text = (h or {}).get("role"), str((h or {}).get("content") or "").strip()
-        if role not in ("user", "assistant") or not text:
-            continue
-        if role == "assistant":
-            text = _CITE_RE.sub("", text)
-        text = text[:CHAT_TURN_CHARS]
-        if out and out[-1]["role"] == role:
-            out[-1]["content"] += "\n\n" + text  # two in a row (a failed turn): merge them
-        else:
-            out.append({"role": role, "content": text})
-    while out and out[0]["role"] != "user":
-        out.pop(0)
-    if out and out[-1]["role"] == "user":
-        out.pop()  # an unanswered message: the new one replaces it
-    return out
-
-
-def _chat_search_query(anth, model, q, history):
-    """What to look up for the newest message: (search question or '' for none, title phrases, cost)."""
-    convo = "\n".join(f"{h['role'].upper()}: {h['content'][:1500]}" for h in history[-6:]) or "(none)"
-    try:
-        txt, usd = call_claude(anth, model, CHAT_QUERY_PROMPT.format(history=convo, q=q), 300)
-    except Exception:
-        return q, [], 0.0
-    m = re.search(r"\{.*\}", txt, re.S)
-    try:
-        d = json.loads(m.group(0)) if m else {}
-    except ValueError:
-        d = {}
-    if not isinstance(d, dict) or not d:
-        return q, [], usd  # unreadable reply: just search the message as written
-    search, titles = d.get("search"), d.get("titles")
-    search = search.strip() if isinstance(search, str) else ""
-    titles = [t.strip() for t in titles if isinstance(t, str) and t.strip()][:4] if isinstance(titles, list) else []
-    return search, titles, usd
+CATALOG_GROUPS = 12  # title-search results shown: series (or single videos), most videos first
 
 
 def catalog_search(ctx, phrases, channels=None, speakers=None):
@@ -6305,90 +5819,6 @@ def catalog_search(ctx, phrases, channels=None, speakers=None):
     return out
 
 
-CATALOG_LIST_MAX = 150  # videos listed one by one in the Chat prompt (the page shows them all as links)
-
-
-def _catalog_block(found):
-    """The title-search results as plain lines for the Chat prompt: each series, then its videos one
-    by one while they fit."""
-    lines, listed = [], 0
-    for g in found:
-        bits = [g["channel"], f'"{g["title"]}"', f"{g['count']} video{'s' if g['count'] != 1 else ''}"]
-        if len(g["numbers"]) == 2 and g["count"] > 1:
-            bits.append(f"numbered {g['numbers'][0]} to {g['numbers'][1]}"
-                        + (f" (missing from the archive: {', '.join(map(str, g['missing']))})" if g["missing"] else ""))
-        if g["first"]:
-            bits.append(g["first"] if g["first"] == g["last"] else f"uploaded {g['first']} to {g['last']}")
-        lines.append("- " + " | ".join(bits))
-        if g["count"] > 1 and listed + g["count"] <= CATALOG_LIST_MAX:
-            listed += g["count"]
-            lines += [f"    * {v['title']}" + (f" ({v['date']})" if v["date"] else "") for v in g["videos"]]
-    return "\n".join(lines)
-
-
-def chat_answer_stream(ctx, q, history=None, channels=None, mode=None, channel_names=None, speakers=None, prefer=None):
-    """Chat mode, streamed: the same (kind, payload) events as answer_question_stream - 'status',
-    'delta's, the cited 'source's, then 'done' - for one message in a conversation. `history` is the
-    conversation so far ([{role, content}], oldest first)."""
-    cmax, per_vid, reply_max = CHAT_MODES.get(mode or DEFAULT_MODE, CHAT_MODES[DEFAULT_MODE])
-    route = MODES.get(mode or DEFAULT_MODE, MODES[DEFAULT_MODE]).get("route", False)
-    anth, settings = ctx["anth"], ctx["settings"]
-    hist = _chat_history(history)
-    yield ("status", "searching")
-    search_q, title_terms, usd = _chat_search_query(anth, settings["tag_model"], q, hist)
-    candidates, prefer = [], favourites(ctx, prefer, speakers)
-    if search_q:
-        candidates, _ = retrieve(ctx, search_q, channels=channels, cand_max=cmax, per_vid=per_vid, route=route,
-                                 speakers=speakers, prefer=prefer)
-        candidates = _apply_channel_names(ctx, q, candidates, channel_names)
-    relevant, material = None, ""
-    if candidates:
-        if len(candidates) > 40:
-            yield ("status", "reading")
-        findings, u, relevant = _map_findings(anth, settings, search_q, candidates)
-        usd += u
-        if relevant is None:  # a small set: the writer reads the moments themselves
-            material = "Archive excerpts for my newest message:\n\n" + findings
-        elif relevant:
-            numbered = _numbered_excerpts(candidates)
-            full = "\n\n".join(numbered[n - 1] for n in relevant[:CHAT_FULL_TEXT])
-            material = ("Findings from the archive for my newest message (each starts with its channel and ends "
-                        "with its excerpt number):\n" + findings + "\n\nThe fullest of those excerpts, word for word:\n\n" + full)
-    found = catalog_search(ctx, title_terms, channels, speakers) if title_terms else []
-    if found:  # the page lists these as links under the reply
-        yield ("videos", [{"channel": g["channel"], "title": g["title"], "count": g["count"],
-                           "videos": g["videos"][:200]} for g in found])
-    parts = []
-    if found:
-        parts.append("Archive videos whose TITLES match my message (grouped into series; the page also shows "
-                     "them to me below your reply as a list of links):\n" + _catalog_block(found))
-    elif title_terms:
-        parts.append("(No video titles in the archive match: " + ", ".join(title_terms) + ".)")
-    if material:
-        parts.append(material)
-    elif search_q:
-        parts.append("(The search of what was said found nothing that addresses this message.)")
-    # a short reminder right next to the message: rules stated only at the top fade in a long conversation
-    reminder = ("(Reply by the rules: rulings only from these; put the excerpt number like [3] after every point "
-                "taken from them; never mention excerpts, clips, or that anything is cut off.)")
-    newest = "\n\n".join(parts + [reminder, f"My message: {q}"]) if parts else q
-    yield ("status", "writing")
-    answer = ""
-    for kind, payload in call_claude_stream(anth, settings["answer_model"], None, writer_max_tokens(reply_max),
-                                            system=CHAT_SYSTEM.format(language=ctx["lang"] + _favourites_note(ctx, q, prefer, channel_names)),
-                                            messages=hist + [{"role": "user", "content": newest}]):
-        if kind == "delta":
-            yield ("delta", payload)
-        else:
-            answer, u = payload
-            usd += u
-    cited = _cited_numbers(answer, len(candidates))
-    for n in cited:
-        yield ("source", source_json(ctx, candidates[n - 1], n))
-    yield ("done", {"usd": usd, "relevant": relevant_refs(candidates, relevant if relevant else sorted(cited)),
-                    "coverage": {"moments": moment_count(candidates),
-                                 "videos": len({c["video_id"] for c in candidates}),
-                                 "channels": len({candidates[n - 1].get("_slug") for n in cited})}})
 
 
 # ---------------------------------------------------------------- Claude connector (MCP) tools
@@ -9404,7 +8834,7 @@ def channel_menu(settings):
             say(f"{D}Applies to transcripts downloaded from now on.{X}")
             if ch["language"] != "en" and ch.get("search") != "keyword":
                 ch["search"] = "keyword"
-                say(f"{D}Search type switched to keyword (Arabic-aware). Change it with option 8.{X}")
+                say(f"{D}Search type switched to keyword (Arabic-aware). Change it with option 9.{X}")
         elif k == "5":
             v = input("Max videos (0 = whole channel): ").strip()
             ch["max_videos"] = int(v) if v.isdigit() else 0
@@ -9650,7 +9080,6 @@ def serve_app():
         return
     import http.server
     import socketserver
-    import functools
     if not _SERVER.get("port"):
         class Quiet(http.server.SimpleHTTPRequestHandler):
             def log_message(self, *a):
@@ -10131,7 +9560,6 @@ def publish_data(settings):
         warn("Just open GitHub Desktop and push to finish (or the brain won't see new channels).")
 
 
-MEANING_FILES = ("meaning.npy", "meaning_ids.json", "meaning.json")  # in search/, so a publish carries them
 MEANING_USD = 0.20                    # per million tokens
 MEANING_TOKENS = 210                  # a minute of Arabic, measured on Sheikh Aziz's videos
 

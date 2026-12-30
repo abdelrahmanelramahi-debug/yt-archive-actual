@@ -399,7 +399,7 @@ const MOST = 3; // pages in one pop-up: the newest few, not every one they misse
 const REST = 7 * 24 * 60 * 60 * 1000; // at most one pop-up a week, however often the site changes
 
 // What to pop up for someone who last acknowledged `seen`, at time `at` (ms, 0 if not recorded).
-export function updatesToShow(seen: string, at: number, now: number): Update[] {
+function updatesToShow(seen: string, at: number, now: number): Update[] {
   // people from before the time was recorded: the day in the id they acknowledged is close enough
   const last = at || Date.parse(seen.slice(0, 10)) || 0;
   if (now - last < REST) return []; // not lost: `seen` stays put, so these wait for the next pop-up

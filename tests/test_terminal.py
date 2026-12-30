@@ -8,6 +8,7 @@ import unittest
 import urllib.error
 from datetime import datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 import app
@@ -254,6 +255,72 @@ class Meaning(Quiet):
             app.BUDGET["google"] = 1.0
             self.run_update(True)
         self.assertEqual((sum(self.left().values()), len(self.jobs)), (0, 5))
+
+
+class PaidTags(Quiet):
+    """A batch of tags is paid for before it is read back, so a dropped connection mustn't lose it."""
+    def collect(self, *answers, days=0):
+        """One batch of one video, whose results answer in turn: an error, or None for the tag itself."""
+        ch = app.new_channel("@x", "ar")
+        answers = iter(answers)
+
+        def results(_id):
+            e = next(answers)
+            if e:
+                raise e
+            block = SimpleNamespace(type="tool_use", input={"topic": "prayer"})
+            message = SimpleNamespace(content=[block], usage=None, stop_reason="end_turn")
+            return [SimpleNamespace(custom_id="r0", result=SimpleNamespace(type="succeeded", message=message))]
+        batches = SimpleNamespace(results=results, retrieve=lambda _id: SimpleNamespace(processing_status="ended"))
+        for name, new in (("PENDING_TAG_BATCHES", self.dir / "pending.json"), ("claude_cost", lambda *a: 0.02),
+                          ("_load_one_video", lambda *a: {"videoId": "v"}), ("add_spend", lambda *a: None),
+                          ("_merge_parts", lambda anth, model, v, parts, n: (parts[0], 0.0)), ("make_chunks", lambda v: [1])):
+            p = mock.patch.object(app, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        app.write_json(app.cpaths(ch)["raw"] / "v.json", {})
+        rec = {"batch_id": "b", "when": (datetime.now() - timedelta(days=days)).isoformat(), "videos": {"v": {"slug": ch["slug"], "nwin": 1, "nch": 1}}, "windows": {"r0": ["v", 0]}}
+        app._save_pending_batch(rec)
+        with mock.patch.object(app.time, "sleep", lambda s: None), mock.patch.object(app, "warn", self.said.append):
+            done, _, _ = app.collect_tag_batches(SimpleNamespace(messages=SimpleNamespace(batches=batches)), "m", [ch], [rec])
+        tag = app.cpaths(ch)["tags"] / "v.json"
+        self.assertEqual(tag.exists(), bool(done))
+        self.assertEqual(app.untagged_ids(ch), set() if done else {"v"})
+        # what a later pass would send, a re-tag of everything included
+        self.again = [app.ids_to_tag(ch), app.ids_to_tag(ch, {"mode": "all"} if not done else None)]
+        return done, len(app.read_list(app.PENDING_TAG_BATCHES))
+
+    def test_a_dropped_connection_is_tried_again(self):
+        self.assertEqual(self.collect(OSError("cut"), OSError("cut"), None), (1, 0))
+
+    def test_what_cannot_be_read_now_waits_for_the_next_update(self):
+        self.assertEqual(self.collect(*[OSError("cut")] * 5), (0, 1))
+        self.assertEqual(self.again, [set(), set()])  # paid for: not sent a second time
+
+    def test_a_batch_that_stays_unreadable_is_let_go_in_the_end(self):
+        self.assertEqual(self.collect(*[OSError("cut")] * 5, days=30), (0, 0))
+        self.assertEqual(self.again, [{"v"}, {"v"}])
+
+    def test_a_batch_claude_no_longer_has_is_let_go(self):
+        gone = OSError("gone")
+        gone.status_code = 404
+        self.assertEqual(self.collect(gone), (0, 0))
+        self.assertEqual(self.again, [{"v"}, {"v"}])
+
+
+class IndexStops(Quiet):
+    def test_after_the_step_it_is_on(self):
+        ch = app.new_channel("@x", "en")
+        ids, steps = [f"c{i}" for i in range(5)], []
+        for name, new in (("INDEX_SLICE", 2), ("load_chunks", lambda c: [{"chunk_id": i} for i in ids]),
+                          ("index_src", lambda *a: "src"), ("nested_clip_ids", set), ("get_embedder", lambda m: None),
+                          ("embed_into", lambda m, n, chunks, vecs, tick: steps.append(len(chunks))),
+                          ("save_index", lambda *a, **k: None)):
+            p = mock.patch.object(app, name, new)
+            p.start()
+            self.addCleanup(p.stop)
+        self.assertEqual(app.index_channel(ch, "m", quiet=True, stop=lambda: bool(steps)), 2)
+        self.assertEqual(steps, [2])
 
 
 class Gone(Quiet):

@@ -1,11 +1,9 @@
 import { refundUse, saveHistory } from "./firebase-admin";
 import { lightSource, type Source } from "./mcp-research";
+import { brainFetch } from "./brain";
 
 // An answer keeps being written on the brain when the page that asked for it closes. These follow it to
 // its end, so it is still in the account's history next time, or not counted if it failed.
-
-const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
-const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
 export type Seen = { job: string | null; end: "done" | "empty" | "error" | null };
 
@@ -36,9 +34,7 @@ type Asked = { q: string; style: string; searched: string | null; admin: boolean
 export async function keep(uid: string, seen: Seen, asked: Asked): Promise<void> {
   if (seen.end === "error") return refundUse(uid, "answer");
   if (seen.end || !seen.job) return;
-  const r = await fetch(`${BRAIN_URL}/ask/job?id=${seen.job}`, {
-    headers: { ...(BRAIN_KEY ? { "X-Brain-Key": BRAIN_KEY } : {}), "X-User-Id": uid },
-  });
+  const r = await brainFetch(`/ask/job?id=${seen.job}`, { headers: { "X-User-Id": uid } });
   if (!r.ok) return;
   let answer = "";
   const sources: Source[] = [];
