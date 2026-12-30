@@ -59,7 +59,10 @@ class Near(unittest.TestCase):
         return create
 
     @staticmethod
-    def mark(prompt):  # the piece with the word "valid", or the one on standing
+    def mark(prompt):  # the piece with the word "valid", or the one on standing; or a quote
+        if "HIS WORDS:" in prompt:
+            w = prompt.split("HIS WORDS: ")[1].split()
+            return "Here:" + json.dumps({"first": " ".join(w[:2]), "last": " ".join(w[2:4]), "translation": "what he says"})
         n = [m[1] for m in app.re.finditer(r"(?m)^\[(\d+)\] (.*)", prompt.split("QUESTION: ")[-1]) if "valid" in m[2] and "asks" not in m[2] or "standing" in m[2]][0]
         return json.dumps({"case": 3, "asked": [], "ruling": [f"[{n}]"], "ruling2": [], "limits": [], "against": [], "sure": True})
 
@@ -69,8 +72,8 @@ class Near(unittest.TestCase):
         out = []
         for b in app.re.split(r"(?m)^## ", prompt.split("QUESTION: ")[-1])[1:]:
             h, n, words = b.split(" |")[0], *app.re.search(r"\[(\d+)\] \(ruling\) (.*)", b).groups()
-            w = words.split()
-            out.append(f"## {h} | x\nFIT 3\n**POSITION** It is valid. [{n}, {n}]\nQUOTE [{n}]-[{n}] | {' '.join(w[:2])} ... {' '.join(w[2:4])}\nMEANING what he says\n"
+            assert words
+            out.append(f"## {h} | x\nFIT 3\n**POSITION** It is valid. [{n}, {n}]\nQUOTE [{n}]-[{n}]\n"
                        f"SHORT {h} | Sheikh {h} says it is valid [{n}]")
         return "\n".join(out), 0.03
 
@@ -83,7 +86,7 @@ class Near(unittest.TestCase):
 
     def test_the_whole_answer(self):
         text, usd = self.answer()
-        self.assertAlmostEqual(usd, 0.033)
+        self.assertAlmostEqual(usd, 0.036)  # three readers, a writer, three quotes
         self.assertEqual(text.count("\n## Sheikh "), 3)
         self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]\n\n> his prayer is valid [2]", text)
         self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
@@ -129,7 +132,17 @@ class Near(unittest.TestCase):
             return ("## " + text.split("## ")[1] if prompt.count("(ruling)") > 1 and self.ask.call_count == 1 else text), usd
         text, usd = self.answer(write=first_only)
         self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
-        self.assertAlmostEqual(usd, 0.063)
+        self.assertAlmostEqual(usd, 0.066)
+
+    def test_a_quote_and_its_translation(self):
+        words = "he said yes it is valid if he can not stand and then he went on"
+        for reply, said in (({"first": "it is valid", "last": "can not stand", "translation": "T"}, ("it is valid if he can not stand", "T")),
+                            ({"first": "it is void", "last": "can not stand", "translation": "T"}, ("", "-")),  # not his words
+                            ({"first": "it is valid", "last": "he said", "translation": "T"}, ("", "-")), ("none", ("", "-"))):
+            self.picks(reply if isinstance(reply, str) else json.dumps(reply))
+            with mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch("builtins.print"):
+                self.assertEqual(app._near_quote(self.ctx, "R [1]", words, "English")[:2], said)
+                self.assertEqual(app._near_quote(self.ctx, "R [1]", words, "Arabic")[1], "-")
 
     def test_a_dropped_scholar_stays_out(self):
         text, _ = self.answer(write=lambda c, p, *a, **k: (self.write(c, p)[0].split("## 2")[0] + "## 2\nDROP\n## 3" + self.write(c, p)[0].split("## 3")[1], .03))
