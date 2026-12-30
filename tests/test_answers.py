@@ -1,7 +1,6 @@
 """How Topical and Verbatim answers are built and checked, with a stand-in for Claude."""
 import json
 import sys
-import re
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -21,6 +20,12 @@ LINES = [moment("aaaaaaaaaaa", i, "Sheikh One", t) for i, t in enumerate([
 OTHER = moment("bbbbbbbbbbb", 0, "Sheikh Two", "صلاته صحيحة ان شاء الله ولا يعيد الصلاة")
 CTX = {"scope": [], "kw_scope": [], "by_id": {c["chunk_id"]: c for c in LINES + [OTHER]}, "anth": None, "lang": "Answer in English.",
        "settings": {"tag_model": "reader", "answer_model": "writer"}}
+
+
+class _Job(int):
+    """A writer's job that knows only its place in the pool; the timing note asks for a name."""
+    def __getitem__(self, _):
+        return str(int(self))
 
 
 class Opening(unittest.TestCase):
@@ -252,99 +257,36 @@ class ByScholar(unittest.TestCase):
             self.assertEqual(also.note(), "")  # said once
             return told, also.missing(answer, mock.Mock(part=lambda text: (text, 0.0)))
 
-    TEXT = ('One | "Lesson" (uploaded 2020-01-01, said then or years before)\n[1] 0:01 a caller asks\n[2] 1:00 no sin on him\n[3] 2:00 as the scholars said\n'
-            '[4] 3:00 other talk\n[5] 4:00 more talk\n[6] 5:00 except the father\n(End of the transcript.)\n\nSingle passages from his other talks:\n\n'
-            '[7] One | "Another" at 9:00 | video_id: x\nit is not allowed\n')
+    def test_a_writer_is_paid_for_a_doubtful_scholar_only_after_a_first_look(self):
+        names = ["Clear", "Doubt", "Empty", "Starred"]
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": name} for i, name in enumerate(names)]
+        ctx = {**CTX, "by_video": {(c["_slug"], c["video_id"]): [c] for c in pool}}
+        who = [app._head_who(ctx, c) for c in pool]
+        found = {"pool": pool, "picks": {1: "words", 2: "", 3: "", 4: ""}, "close": {1}, "theirs": {k: [i] for i, k in enumerate(who, 1)}, "first": [who[3]]}
+        looked, wrote = [], []
 
-    def job(self, name="One"):
-        return (name, [self.TEXT], {1: "a caller asks", 2: "no sin on him", 3: "as the scholars said", 6: "except the father", 7: "it is not allowed"}, '[2] ("no sin on him")', True)
-
-    def test_the_answer_model_sees_the_marked_lines_and_their_neighbours(self):
-        few = app._panel_few(self.TEXT, [2, 6, 7, 99])
-        self.assertEqual(re.findall(r"^\[(\d)\]", few, re.M), ["1", "2", "3", "5", "6", "7"])
-        self.assertIn("(...)\n[5]", few)
-        self.assertIn("it is not allowed", few)
-        self.assertEqual(few.count('"Lesson"'), 1)
-        self.assertEqual(re.findall(r"^\[(\d)\]", app._panel_few(self.TEXT, [7, 2], 2), re.M), ["2", "7"])  # the first marked are kept when there is room for a few only
-
-    def test_a_draft_is_changed_only_where_the_reply_says(self):
-        draft = "WHO [2]: no sin | his\nFIT: 3\nPOSITION: Allowed.\nQUOTE [2]: no sin on him\nMEANING: old\nPOINT [3]: a | as the scholars\nPOINT [6]: b | except the father"
-        self.assertEqual(app._panel_settled(draft, "\nFIT: 1\nKEEP\n"), draft.replace("WHO [2]: no sin | his\nFIT: 3\n", "WHO [2]: no sin | his\n").replace("POINT [3]", "FIT: 1\nPOINT [3]"))
-        self.assertEqual(app._panel_settled(draft, "FIT: 0"), "FIT: 0")
-        self.assertEqual(app._panel_settled(draft, ""), "")
-        self.assertEqual(app._panel_settled(draft, "KEEP"), "")  # not rated
-        new = app._panel_settled(draft, "FIT: 3\n- POSITION: Allowed, except the father.\nQUOTE [7]: it is not allowed\nCUT POINT [3]")
-        self.assertNotIn("old", new)  # the translation of the quote that went
-        self.assertNotIn("POINT [3]", new)
-        part = app._panel_part(new, self.job())
-        self.assertEqual((part["fit"], part["position"], part["n"], part["points"]), (3, "Allowed, except the father.", 7, [("b", "except the father", 6)]))
-
-    def parts(self, drafts, settled, names, sure=0):
-        """Each scholar's part, with the quick model's replies by scholar as (draft, marks) and the answer model's one reply."""
-        ctx, wrote, asked = {"settings": {"tag_model": "m"}, "anth": mock.Mock()}, [], []
-
-        def quick(_c, _m, prompt, _n):
-            name = next(n for n in names if f"what one speaker, {n}," in prompt or f"most likely {n}." in prompt)
-            reply = drafts[name]["what one speaker, " in prompt]
-            if isinstance(reply, Exception):
-                raise reply
-            return reply, 0.001
-
-        def ask(_c, prompt, *_a, **_k):
-            asked.append(prompt)
-            return settled, 0.02
+        def look(_c, _q, job, _l):
+            looked.append(names[job - 1])
+            return names[job - 1] != "Empty", 0.001
 
         def write(_c, _q, job, *_a):
-            wrote.append(job[0])
-            return {"fit": 3, "alone": True, "points": []}, 0.05
-        with mock.patch.object(app, "call_claude", quick), mock.patch.object(app, "_panel_ask", ask), mock.patch.object(app, "_panel_write", write):
-            parts, usd = app._panel_parts(ctx, "q", [self.job(n) for n in names], sure, "", {}, [])
-        return parts, usd, wrote, asked
+            wrote.append(names[job - 1])
+            return {"fit": 0, "points": []}, 0.01
 
-    DRAFT = "FIT: 3\nPOSITION: Allowed.\nQUOTE [2]: no sin on him\nMEANING: -"
+        with mock.patch.object(app, "_panel_jobs", lambda _c, _d, _f, given, _o: [_Job(ns[0]) for ns in given]), \
+                mock.patch.object(app, "_panel_rules", look), mock.patch.object(app, "_panel_write", write):
+            text, usd = app._panel_answer(ctx, "q", mock.Mock(shown=pool), found, [])
+        self.assertEqual((sorted(looked), sorted(wrote)), (["Doubt", "Empty"], ["Clear", "Doubt", "Starred"]))
+        self.assertAlmostEqual(usd, 0.032)
+        self.assertEqual(text, "")
+        self.assertEqual(found["off"], {1, 2, 3, 4})
 
-    def test_who_has_no_ruling_is_left_out_before_the_answer_model(self):
-        parts, usd, wrote, asked = self.parts({"Aa": (self.DRAFT, "[2] D no sin"), "Bb": ("FIT: 0", "NONE")}, "SPEAKER 1\nFIT: 3\nKEEP", ["Aa", "Bb"])
-        self.assertEqual(([p["fit"] for p in parts], wrote, len(asked)), ([3, 0], [], 1))
-        self.assertNotIn("Bb", asked[0])
-        self.assertNotIn("FIT: 3", asked[0])  # the quick model's rating isn't shown: the answer model took it over
-        self.assertAlmostEqual(usd, 0.026)
-
-    def test_one_reading_that_saw_something_is_enough_to_be_read(self):
-        parts, _, wrote, asked = self.parts({"Aa": ("FIT: 0", "[7] D it is not")}, "SPEAKER 1\nFIT: 3\nPOSITION: Not allowed.\nQUOTE [7]: it is not allowed\nMEANING: -", ["Aa"])
-        self.assertEqual((parts[0]["fit"], parts[0]["n"], wrote), (3, 7, []))
-        self.assertIn("it is not allowed", asked[0])
-
-    def test_a_scholar_whose_draft_or_settling_fails_gets_a_writer(self):
-        good = (self.DRAFT, "[2] D no sin")
-        parts, _, wrote, _ = self.parts({"Aa": good, "Bb": (RuntimeError("busy"), "[2] D no sin"), "Cc": good}, "SPEAKER 1\nFIT: 3\nKEEP\n", ["Aa", "Bb", "Cc"])
-        self.assertEqual((sorted(wrote), [bool(p.get("alone")) for p in parts]), (["Bb", "Cc"], [False, True, True]))
-        self.assertEqual(self.parts({"Aa": good}, "", ["Aa"])[2], ["Aa"])
-        self.assertEqual(self.parts({"Aa": ("FIT: 0", "NONE")}, "", ["Aa"], sure=1)[2], ["Aa"])  # a starred one is never left to the quick model
-
-    def test_the_parts_become_an_answer(self):
-        names = ["Near", "Starred", "Lost", "None", "Direct"]
-        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": name} for i, name in enumerate(names)]
-        ctx = {**CTX, "settings": {**CTX["settings"], "tag_model": "m"}, "by_video": {(c["_slug"], c["video_id"]): [c] for c in pool}}
-        who = [app._head_who(ctx, c) for c in pool]
-        found = {"pool": pool, "picks": {i: "words" for i in range(1, 6)}, "close": {1, 3, 5}, "theirs": {k: [i] for i, k in enumerate(who, 1)}, "first": [who[1]]}
-        fits, order = {"Near": 2, "Starred": 3, "None": 0, "Direct": 3}, []
-
-        def parts(_c, _q, jobs, sure, *_a):
-            order.extend([sure, *(j[0] for j in jobs)])
-            return [None if j[0] == "Lost" else {"fit": fits[j[0]], "name": j[0], "position": f"{j[0]} allows it.", "whole": "x", "quote": "words", "n": names.index(j[0]) + 1, "points": []} for j in jobs], 0.1
-        with mock.patch.object(app, "_panel_jobs", lambda _c, _d, _f, given, _o: [(names[ns[0] - 1], [], {}, f"[{ns[0]}]", True) for ns in given]), \
-                mock.patch.object(app, "_panel_parts", parts), mock.patch.object(app, "_panel_ask", lambda *_a, **_k: ("VERDICT: It is allowed [2][5].\nKIND: practical\nMAIN: 2, 3", 0.01)), \
-                mock.patch.object(app._SourceCheck, "part", lambda _s, text, also=(): (text, 0.0)):
-            timing = []
-            text, usd = app._panel_answer(ctx, "q", mock.Mock(shown=pool, number={}), found, timing)
-        self.assertEqual(order[:2], [1, "Starred"])  # the starred first, so that he always reaches the answer model
-        self.assertTrue(text.startswith("It is allowed [2] [5]."), text)
-        self.assertEqual(set(re.findall(r"^## (\w+)", text, re.M)), {"Near", "Starred", "Direct"})
-        self.assertLess(text.index("## Starred"), text.index("## Direct"))
-        self.assertAlmostEqual(usd, 0.11)
-        self.assertEqual(found["off"], {4})
-        self.assertIn("1 lost", timing[0][0])
+    def test_a_first_look_that_fails_or_is_unclear_counts_as_a_yes(self):
+        job = ("One", ["lines"], {}, "[1]", True)
+        ctx = {"settings": {"tag_model": "m"}, "anth": mock.Mock()}
+        for reply, rules in (("WHO [1]: words | his\nFIT: 0", False), ("FIT: 2", True), ("", True), (RuntimeError("busy"), True)):
+            with mock.patch.object(app, "call_claude", side_effect=[reply if isinstance(reply, Exception) else (reply, 0.001)]):
+                self.assertEqual(app._panel_rules(ctx, "q", job, "")[0], rules, reply)
 
     def test_every_place_his_reader_picked_reaches_the_writer(self):
         pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}"} for i in range(9)]
@@ -352,6 +294,22 @@ class ByScholar(unittest.TestCase):
         desk.run = lambda _n, a: (None, ([next(c for c in pool if c["video_id"] == a["video_id"])], False))
         job = app._panel_jobs({"by_video": {}}, desk, {"pool": pool, "picks": {}}, [[1, 2, 3, 4, 5]], [pool[5:]])[0]
         self.assertEqual(set(job[2]), {1, 2, 3, 4, 5, 6, 7, 8})
+
+    def seats(self, answer, first=()):
+        who = [f"s{i}" for i in range(1, 21)]
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": k} for i, k in enumerate(who)]
+        desk = mock.Mock(run=lambda _n, a: (None, ([next(c for c in pool if c["video_id"] == a["video_id"])], False)))
+        ctx = {"anth": mock.Mock(), "settings": {"tag_model": "claude-haiku-5-5"}}
+        with mock.patch.object(app, "call_claude_tool", side_effect=answer):
+            return app._panel_seats(ctx, "q", desk, {"pool": pool, "close": set(range(1, 21))}, {k: [i] for i, k in enumerate(who, 1)}, who, list(first), 12)
+
+    def test_places_go_to_the_most_direct_and_the_starred_keep_theirs(self):
+        got, usd = self.seats([({"n": [19, 17, 17, 99, 18]}, 0.01)], first=["s20"])
+        self.assertEqual((got[:5], len(got), usd), (["s20", "s19", "s17", "s18", "s1"], 12, 0.01))
+
+    def test_places_go_by_the_old_order_when_they_cant_be_chosen(self):
+        with mock.patch("builtins.print"):
+            self.assertEqual(self.seats(RuntimeError("busy")), ([f"s{i}" for i in range(1, 13)], 0.0))
 
     def test_scholars_the_writer_was_not_given_are_added(self):
         n = app.HEAD_PICKS
