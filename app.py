@@ -7107,16 +7107,11 @@ def _head_text(desk, found):
 
 
 # The panel: instead of one writer going through everything and writing scholar after scholar, each scholar
-# gets a quick writer of his own and they all write at once, so eight scholars take no longer than one. Each sees
-# only his own scholar's words, so it can't put one man's view under another's name. Its part is only a draft: the
-# answer model then gets the lines that bear on the question, marked by two more quick readings, and puts the drafts
-# right, a few scholars at a time. It reads half as much and writes a fifth of what it did when it wrote the parts
-# itself. Every quote is checked against the transcript here. A last short call writes the verdict from the parts.
+# gets a writer of his own and they all write at once, so eight scholars take no longer than one. Each sees
+# only his own scholar's words, so it can't put one man's view under another's name, and every quote is
+# checked against the transcript here. A last short call then writes the verdict from the finished parts.
 PANEL_SCHOLARS = {"quick": 10, "standard": 12}  # writers at most
-PANEL_DOUBT = 6          # scholars in whom the readers saw no clear ruling, looked at when there is room left
-PANEL_MARKS = 2          # readings of a scholar's lines that name those the answer model has to see
-PANEL_GROUP = 4          # scholars whose drafts are put right in one call
-PANEL_KEEP = 24          # lines of one scholar it gets at most
+PANEL_DOUBT = 6          # scholars in whom the readers saw no clear ruling, looked at by the quick model before a writer is paid for
 PANEL_FULL = 4           # of these, how many read widely: the starred and those closest to the question
 PANEL_READS = 2          # stretches of transcript each of them gets
 PANEL_MORE = 6           # further passages of his that mention most of the question, as they are
@@ -7154,41 +7149,6 @@ Give no POINT or up to three, only what helps the one asking and is clear in his
 {language}
 
 {lines}"""
-
-PANEL_MARK_PROMPT = """Someone asked an archive of Islamic lectures:
-{q}
-
-Below is what one speaker, {name}, said, from automatic captions, as numbered lines of about a minute each. Another reader will report his answer, but will see only the lines you name and their neighbours. So miss nothing: name EVERY line in which he
-- answers this question or part of it, however short the answer ("no, it isn't allowed"), also when only the caller's words before it show what he is answering;
-- answers nearly the same case, or gives a wider rule that settles it;
-- limits, excepts, conditions or takes back such an answer, or says the opposite for another case, also in another talk;
-- is asked this by a caller, when his answer stands in a following line (name both).
-Read every line to the end, the single passages too: a question and its answer can begin in the middle of a line about something else. Leave out lines that only speak of the same things in another matter.
-
-Write one line for each, nothing else: the number in brackets, then D (this very question), N (nearly the same case), R (a rule) or L (a limit or exception), then 3 to 6 of the words there, copied. At most 8, most direct first. If there is none, write NONE.
-
-{lines}"""
-
-PANEL_SETTLE_PROMPT = """Someone asked an archive of Islamic lectures:
-{q}
-
-Below are {k} speakers, each with some of his own words from automatic captions, as numbered lines of about a minute each, and a DRAFT that a quicker reader wrote of his answer. The drafts are often right but can't be trusted: they miss his most direct answer, take a caller's words or a view he only reports for his own, turn an exception for one person into a rule for all, leave out a condition, or say too much. Settle each one from his lines alone, never from another speaker's. You are not a mufti: add nothing of your own.
-
-For each speaker, first read all his lines for the most direct answer to this very question, without the draft. Settle whose words it is (the caller speaks first; an answer can come a line later; ">>" marks a change of speaker) and read on to where the answer ends: he may allow in the next words what he had just forbidden. Rate how close it comes to the question, then hold the draft against his words:
-- FIT, which the draft doesn't give: 3 he rules on this very question, with or without conditions; a reply to a caller who asked it counts, even when he doesn't repeat the question. 2 on nearly the same act and situation: the same act in another act of worship or another kind of dealing is not that. 1 only a wider rule from which the one asking would know what to do about what they asked. 0 nothing that settles it, or he won't or can't answer. If it could only be said that he doesn't mention what was asked, it is 1 or 0.
-- POSITION: true to him and complete: every condition, exception or person that could change the answer for the one asking is named, and a case in which he says the opposite; for FIT 1 or 2 it says what he was speaking about; it never says what he doesn't mention. If his answer to the same question changed, it gives the dates, latest first, but only dates on which he said it, never upload dates.
-- QUOTE: one or two sentences copied letter for letter from ONE line that carry his ruling on what was asked, his most direct words.
-- POINT: true, his own, and clear in the words given.
-
-Captions are garbled: report nothing that hangs on a word that makes no sense there, and never explain what it might mean.
-
-Answer for each speaker, in order, under a line "SPEAKER number", first with "FIT: " and the number, always. After 0, go on to the next speaker. Otherwise then:
-- KEEP if the draft stands as it is;
-- or only the draft's lines that have to change or are missing, written anew in the draft's form (POSITION: ..., QUOTE [number]: ..., MEANING: a faithful translation of the quote into the question's language, or - if it is already in it; "POINT [number]: point | 4 to 8 of his exact words" to put one right or add one that matters, three at most in all; "CUT POINT [number]" to take one out). A new QUOTE needs a new MEANING.
-No explanations.
-{language}
-
-{speakers}"""
 
 PANEL_VERDICT_PROMPT = """Someone asked an archive of Islamic lectures:
 {q}
@@ -7304,12 +7264,15 @@ def _panel_position(part):
     return " ".join(map(trim, kept))
 
 
-def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, room=6000):
+def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=None):
+    """The answer model's reply, "" when it was cut short, and its cost. `calls` gets what it wrote, thinking included, and why it stopped."""
     model = ctx["settings"].get("scholar_model") or AGENT_MODEL
     msg = ctx["anth"].with_options(timeout=timeout, max_retries=1).messages.create(
-        model=model, max_tokens=room, messages=[{"role": "user", "content": prompt}],
+        model=model, max_tokens=6000, messages=[{"role": "user", "content": prompt}],
         extra_body={"output_config": {"effort": effort, **({"format": shape} if shape else {})}})
     text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
+    if calls is not None:
+        calls.append((msg.usage.output_tokens, msg.stop_reason))
     return (text if msg.stop_reason == "end_turn" else ""), claude_cost(model, msg.usage)
 
 
@@ -7341,153 +7304,42 @@ def _panel_jobs(ctx, desk, found, given, others):
     return jobs
 
 
-def _panel_text(job):
-    """A scholar's lines as the models get them. The bare date reads as the day he said it, whatever the prompt says."""
-    return re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(job[1]))
-
-
 def _panel_prompt(q, job, language):
-    return PANEL_WRITER_PROMPT.format(q=q, name=job[0], flagged=job[3], language=language, lines=_panel_text(job))
+    name, windows, _, flagged, _ = job
+    return PANEL_WRITER_PROMPT.format(
+        q=q, name=name, flagged=flagged, language=language,
+        # the bare date reads as the day he said it, whatever the prompt says
+        lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows)))
 
 
-def _panel_few(text, marked, most=PANEL_KEEP):
-    """Of a scholar's lines, the `marked` ones, each with the line before and after it where they run on, and the
-    title of the talk they are from. `marked`: numbers, most important first."""
-    blocks, talk = {}, ""  # number: (the talk it runs on in, or None for a single passage; its text)
-    n = None
-    for row in text.split("\n"):
-        m = re.match(r"\[(\d+)\] ", row)
-        if m:
-            n = int(m[1])
-            blocks[n] = (None if "| video_id:" in row else talk, [row])
-        elif ' | "' in row or row.startswith(("Single passages", "(")):
-            n, talk = None, row if ' | "' in row else talk
-        elif n is not None and row.strip():
-            blocks[n][1].append(row)
-    keep = []
-    for i in marked:
-        if i in blocks:
-            alone = blocks[i][0] is None
-            keep += [j for j in ([i] if alone else [i, i + 1, i - 1]) if j in blocks and j not in keep and (blocks[j][0] is None) == alone
-                     and blocks[j][0] == blocks[i][0]]
-    out, last, before = [], None, None
-    for i in sorted(keep[:most]):
-        talk, rows = blocks[i]
-        if talk and talk != last:
-            out.append(talk)
-        elif talk and i != before + 1:
-            out.append("(...)")
-        last, before = talk, i
-        out += rows
-    return "\n".join(out)
-
-
-def _panel_draft(ctx, q, job, language):
-    """What the quick model makes of one scholar: (its draft, the numbers to show the answer model, usd). The draft is
-    "" when it couldn't be had. No numbers: neither the draft nor any of the readings found a ruling in his lines."""
-    client, model = ctx["anth"].with_options(timeout=PANEL_TIMEOUT // 2, max_retries=1), ctx["settings"]["tag_model"]
-
-    def ask(prompt):
-        try:
-            return call_claude(client, model, prompt, 1200)
-        except Exception as e:
-            if is_credit_error(e):
-                raise
-            print(f"agent panel: no draft or marks for {job[0]}: {type(e).__name__}: {str(e)[:200]}", flush=True)
-            return None, 0.0
-
-    mark = PANEL_MARK_PROMPT.format(q=q, name=job[0], lines=_panel_text(job))
-    with ThreadPoolExecutor(max_workers=1 + PANEL_MARKS) as ex:
-        (draft, usd), *marks = ex.map(ask, [_panel_prompt(q, job, language)] + [mark] * PANEL_MARKS)
-    usd += sum(cost for _, cost in marks)
-    fields = _panel_fields(draft or "")
-    fit = next((rest[:1] for field, _, rest in fields if field == "FIT"), "")
-    named = [[int(n) for n in re.findall(r"^\W*\[(\d+)\]", text or "", re.M)] for text, _ in marks]
-    if fit == "0" and not any(named) and all(text for text, _ in marks):
-        return draft, [], usd
-    if fit not in ("0", "1", "2", "3") or not any(text for text, _ in marks):
-        return "", [], usd
-    # what the draft rests on, then what the readings named in turn, then where the first look had seen something
-    turns = [ns[i] for i in range(max(map(len, named))) for ns in named if i < len(ns)]
-    return draft, list(dict.fromkeys([*(n for field, n, _ in fields if n and field != "WHO"), *turns, *(n for _, n, _ in fields if n),
-                                      *map(int, re.findall(r"\[(\d+)\]", re.sub(r'"[^"]*"', "", job[3])))])), usd
-
-
-_PANEL_DRAFTED = ("WHO", "FIT", "NAME", "POSITION", "QUOTE", "MEANING", "POINT")
-
-
-def _panel_settled(draft, reply):
-    """The draft with the changes of the `reply` made in it, or "" when the reply can't be used. How close he comes to
-    the question is the reply's to say: the quick model rates nearly everything as an answer to it."""
-    rows = [row.strip(" *-") for row in reply.strip().split("\n") if row.strip(" *-")]
-    fit = next((m[1] for m in (re.match(r"FIT\W*([0-3])", row) for row in rows) if m), "")
-    if fit in ("", "0"):
-        return fit and "FIT: 0"
-    cut = {int(n) for row in rows for n in re.findall(r"^CUT POINT \[(\d+)\]", row)}
-    new = [f for f in _panel_fields("\n".join(row for row in rows if not row.startswith(("CUT", "KEEP")))) if f[0] in _PANEL_DRAFTED]
-    fields = {field for field, *_ in new if field != "POINT"} | ({"MEANING"} if any(field == "QUOTE" for field, *_ in new) else set())
-    points = cut | {n for field, n, _ in new if field == "POINT"}
-    old = [f for f in _panel_fields(draft) if f[0] in _PANEL_DRAFTED and f[0] not in fields and not (f[0] == "POINT" and f[1] in points)]
-    return "\n".join(f"{field}{f' [{n}]' if n else ''}: {rest}" for field, n, rest in
-                     [f for f in old if f[0] != "POINT"] + [f for f in new if f[0] != "POINT"] + ([f for f in new if f[0] == "POINT"] + [f for f in old if f[0] == "POINT"])[:3])
-
-
-def _panel_settle(ctx, q, jobs, drafts, language):
-    """The drafts of a few scholars put right against their lines by the answer model: ([a text for each, "" where it
-    gave nothing usable], usd)."""
-    speakers = []
-    for i, (job, (draft, marked, _)) in enumerate(zip(jobs, drafts), 1):
-        shown = "\n".join(f"{field}{f' [{n}]' if n else ''}: {rest}" for field, n, rest in _panel_fields(draft) if field in _PANEL_DRAFTED and field != "FIT")
-        speakers.append(f"=== SPEAKER {i}: {job[0]} ===\n{_panel_few(_panel_text(job), marked)}\n\nDRAFT:\n{shown}")
-    prompt, usd = PANEL_SETTLE_PROMPT.format(q=q, k=len(jobs), language=language, speakers="\n\n".join(speakers)), 0.0
+def _panel_rules(ctx, q, job, language):
+    """Whether the quick model, given the writer's own task, finds that this scholar rules on it at all: (bool, usd).
+    Its parts aren't good enough to show, but where it finds nothing there is nothing. In doubt, yes."""
+    model = ctx["settings"]["tag_model"]
     try:
-        for effort in ("medium", "low"):  # cut short: once more, with less thinking to run out of room on
-            text, cost = _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT * 3 // 2, room=10000)
-            usd += cost
-            if text:
-                break
+        text, cost = call_claude(ctx["anth"].with_options(timeout=PANEL_TIMEOUT // 2, max_retries=1), model, _panel_prompt(q, job, language), 1200)
     except Exception as e:
         if is_credit_error(e):
             raise
-        print(f"agent panel: drafts not settled: {type(e).__name__}: {str(e)[:200]}", flush=True)
-        text = ""
-    said = re.split(r"^\W*SPEAKER (\d+)\b.*$", text, flags=re.M)
-    replies = dict(zip(map(int, said[1::2]), said[2::2]))
-    return [_panel_settled(draft, replies.get(i, "")) for i, (draft, *_) in enumerate(drafts, 1)], usd
+        return True, 0.0
+    return next((rest[:1] != "0" for field, _, rest in _panel_fields(text) if field == "FIT"), True), cost
 
 
-def _panel_parts(ctx, q, jobs, sure, language, why, timing):
-    """Each scholar's part, as `_panel_write` gives it, in the order of `jobs`; the first `sure` (the starred) always reach
-    the answer model. Whoever's draft can't be had or settled gets a writer of his own."""
-    t = time.monotonic()
-    with ThreadPoolExecutor(max_workers=max(1, len(jobs))) as ex:
-        drafts = list(ex.map(lambda job: _panel_draft(ctx, q, job, language), jobs))
-    timing.append((f"{len(jobs)} drafts ${sum(d[2] for d in drafts):.3f}", time.monotonic() - t))
-    t, done = time.monotonic(), {i: ({"fit": 0, "points": []}, 0.0) for i, (draft, marked, _) in enumerate(drafts) if draft and not marked and i >= sure}
-    todo = [i for i, (_, marked, _) in enumerate(drafts) if marked]
-    calls = -(-len(todo) // PANEL_GROUP)
-    groups = [todo[i::calls] for i in range(calls)]
-    with ThreadPoolExecutor(max_workers=max(1, calls)) as ex:
-        settled = list(ex.map(lambda g: _panel_settle(ctx, q, [jobs[i] for i in g], [drafts[i] for i in g], language), groups))
-    usd = sum(cost for _, cost in settled)
-    for g, (texts, _) in zip(groups, settled):
-        for i, text in zip(g, texts):
-            part = _panel_part(text, jobs[i])
-            if part:
-                done[i] = part, 0.0
-    alone = [i for i in range(len(jobs)) if i not in done]
-    timing.append((f"{calls} settled {len(todo)} ${usd:.3f}", time.monotonic() - t))
-    if alone:
-        t = time.monotonic()
-        with ThreadPoolExecutor(max_workers=len(alone)) as ex:
-            done.update(zip(alone, ex.map(lambda i: _panel_write(ctx, q, jobs[i], language, why), alone)))
-        timing.append((f"{len(alone)} written alone ${sum(done[i][1] for i in alone):.3f}", time.monotonic() - t))
-    return [done[i][0] for i in range(len(jobs))], usd + sum(d[2] for d in drafts) + sum(done[i][1] for i in alone)
-
-
-def _panel_part(text, job):
-    """A writer's lines as a part, its quotes put in their place in the transcript; None when it can't be used."""
+def _panel_write(ctx, q, job, language, why, effort="medium"):
+    """One scholar's part, and what it cost: None when nothing usable came back, with the reason in `why`."""
     name, _, texts, _, known = job
+    again = effort == "medium"
+    try:
+        text, cost = _panel_ask(ctx, _panel_prompt(q, job, language), effort, calls=why.setdefault("calls", []))
+    except Exception as e:
+        if is_credit_error(e):
+            raise
+        print(f"agent panel: no part for {name}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        why[name] = type(e).__name__
+        if again and "Timeout" not in type(e).__name__:  # sixteen at once can be turned away for a moment; one that timed out has waited long enough
+            time.sleep(2)
+            return _panel_write(ctx, q, job, language, why, "low")
+        return None, 0.0
     part = {"fit": None, "points": []}
     for field, n, rest in _panel_fields(text):
         if field == "FIT":
@@ -7504,29 +7356,9 @@ def _panel_part(text, job):
             if at and point.strip():
                 part["points"].append((point.strip(), words, at))
     if part["fit"] == 0:
-        return part
-    if part["fit"] and part.get("position") and part.get("quote"):
-        return {**part, "position": _panel_position(part), "whole": part["position"], "name": name if known else part.get("name") or name}
-    return None
-
-
-def _panel_write(ctx, q, job, language, why, effort="medium"):
-    """One scholar's part, and what it cost: None when nothing usable came back, with the reason in `why`."""
-    name, again = job[0], effort == "medium"
-    try:
-        text, cost = _panel_ask(ctx, _panel_prompt(q, job, language), effort)
-    except Exception as e:
-        if is_credit_error(e):
-            raise
-        print(f"agent panel: no part for {name}: {type(e).__name__}: {str(e)[:200]}", flush=True)
-        why[name] = type(e).__name__
-        if again and "Timeout" not in type(e).__name__:  # sixteen at once can be turned away for a moment; one that timed out has waited long enough
-            time.sleep(2)
-            return _panel_write(ctx, q, job, language, why, "low")
-        return None, 0.0
-    part = _panel_part(text, job)
-    if part:
         return part, cost
+    if part["fit"] and part.get("position") and part.get("quote"):
+        return {**part, "position": _panel_position(part), "whole": part["position"], "name": name if known else part.get("name") or name}, cost
     print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
     why[name] = "cut short" if not text else "nothing usable"
     if again:  # he may have ruled on it, so an unusable part gets a second try, with less thinking to run out of room on
@@ -7612,7 +7444,8 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     first = found["first"]  # the starred: each has a writer, who sees his best passages even where his readers chose none
     groups = {**{k: groups.get(k) or found["theirs"][k][:PANEL_READS] for k in first}, **{k: v for k, v in groups.items() if k not in first}}
     most = PANEL_SCHOLARS.get(mode, PANEL_SCHOLARS["standard"])
-    # those in whom a reader saw a ruling on this or nearly the same, and the starred, come first; the rest fill the places left
+    # those in whom a reader saw a ruling on this or nearly the same, and the starred, get a writer. The rest fill the places left, once the
+    # quick model has found that they rule on it: most of them turn out not to
     clear = [k for k, ns in groups.items() if k in first or found["close"] & set(ns)][:most]
     doubt = [k for k in groups if k not in clear][:PANEL_DOUBT] if len(clear) < most else []
     given = [groups[k] for k in clear + doubt]
@@ -7621,14 +7454,26 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     others = [[found["pool"][n - 1] for n in found["theirs"].get(_head_who(ctx, found["pool"][ns[0] - 1]), []) if n not in ns] for ns in given]
     jobs, why = _panel_jobs(ctx, desk, found, given, others), {}  # why: scholar: why his writer gave nothing, for the timing note
     language = _agent_reminder(ctx, q)
-    written, usd = _panel_parts(ctx, q, jobs, len(first), language, why, timing)
-    lost = sum(p is None for p in written)
-    parts = [p for p in written if p and p["fit"] > 1]
+    def write(i):
+        if i < len(clear):
+            return _panel_write(ctx, q, jobs[i], language, why)
+        rules, seen = _panel_rules(ctx, q, jobs[i], language)
+        if not rules:
+            return {"fit": 0, "points": []}, seen
+        part, cost = _panel_write(ctx, q, jobs[i], language, why)
+        return part, seen + cost
+
+    with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
+        written = list(ex.map(write, range(len(jobs))))
+    usd = sum(cost for _, cost in written)
+    lost = sum(p is None for p, _ in written)
+    parts = [p for p, _ in written if p and p["fit"] > 1]
     if len(parts) < PANEL_DIRECT:  # a general rule comes last, and is labelled as one; beside many direct answers it only misleads
-        parts += [p for p in written if p and p["fit"] == 1]
-    found["off"] = {n for ns, p in zip(given, written) if p and p["fit"] == 0 for n in ns}
-    timing.append((f"panel of {len(jobs)}, {lost} lost (" + ", ".join(
-        f"{job[0]} {p['fit'] if p else why.get(job[0], '-')}" for job, p in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
+        parts += [p for p, _ in written if p and p["fit"] == 1]
+    found["off"] = {n for ns, (p, _) in zip(given, written) if p and p["fit"] == 0 for n in ns}
+    calls = why.get("calls", [])  # what thinking and second tries cost can't be seen in the answer
+    timing.append((f"panel of {len(jobs)}, ${usd:.3f} for {len(calls)} calls that wrote {sum(n for n, _ in calls)} tokens, {sum(x != 'end_turn' for _, x in calls)} cut short, {lost} lost (" + ", ".join(
+        f"{job[0]} {p['fit'] if p else why.get(job[0], '-')}" for job, (p, _) in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
     if sum(p["fit"] > 1 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
         return "", usd
     t = time.monotonic()
@@ -7659,7 +7504,7 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     timing.append((f"check, {check.changed} changed ${check.usd:.3f}", time.monotonic() - t))
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
     main = main or list(range(1, len(parts) + 1))
-    lead = [i for p in written[:len(first)] if p and p["fit"] and p["fit"] > 1 for i, x in enumerate(parts, 1) if x is p]
+    lead = [i for p, _ in written[:len(first)] if p and p["fit"] and p["fit"] > 1 for i, x in enumerate(parts, 1) if x is p]
     main = lead + [i for i in main if i not in lead]  # a starred scholar who rules on it opens the page
     main = main[:PANEL_MAIN]
     if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
@@ -7667,7 +7512,7 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
 
     rest = [i for i in range(1, len(parts) + 1) if i not in main]
     missing = []  # a starred scholar whose writer failed is never left out without a word
-    for p, ns, job in list(zip(written, given, jobs))[:len(first)]:
+    for (p, _), ns, job in list(zip(written, given, jobs))[:len(first)]:
         at = re.search(r"\[\d+\]", job[3])
         if p is None and at and found["picks"].keys() & set(ns):
             missing.append(f"تكلم {job[0]} في هذا أيضًا، ولم يتيسر تلخيص كلامه هذه المرة؛ فاستمع إليه هنا {at[0]}." if _agent_language(ctx, q) == "Arabic" else
