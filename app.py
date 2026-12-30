@@ -12,6 +12,7 @@ Command line (optional):
   python app.py balance    show balances / spending
 """
 import csv
+import functools
 import gzip
 import hashlib
 import html
@@ -22,6 +23,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.request
 import warnings
@@ -3446,9 +3448,23 @@ def kw_index_channel(ch, status_fn=None):
     return len(new)
 
 
+# the best rows first, then their texts: joined before the sorting, every match would have its text read
 _KW_SELECT = ("SELECT info.chunk_id, info.video_id, info.title, info.date, info.ts, info.url, "
-              "info.channel, info.type, info.text FROM fts JOIN info ON info.rowid = fts.rowid "
-              "WHERE fts MATCH ?{only} ORDER BY bm25(fts) LIMIT ?")
+              "info.channel, info.type, info.text FROM (SELECT rowid AS r, bm25(fts) AS s FROM fts "
+              "WHERE fts MATCH ?{only} ORDER BY s LIMIT ?) best CROSS JOIN info ON info.rowid = best.r ORDER BY best.s")
+# A By scholar question sends hundreds of these small searches at once. Dozens of threads then spend their time waiting
+# for one another: with two at a time the same searches took less than half as long, and three questions at once too.
+_KW_TURNS = threading.BoundedSemaphore(2)
+
+
+def _in_turn(search):
+    @functools.wraps(search)
+    def waits(*a, **k):
+        with _KW_TURNS:
+            return search(*a, **k)
+    return waits
+
+
 KW_RARE_MAX = 40  # a search term found in at most this many moments of a channel counts as rare there
 KW_RARE_PER = 8   # moments holding a rare term, taken from each channel ahead of the broad search
 KW_MEET = 400     # moments of one channel in which the things a question is about meet
@@ -3488,6 +3504,7 @@ def _kw_only(con, keep, ch):
     return " AND picked(fts.rowid)" + hide
 
 
+@_in_turn
 def kw_search(ch, terms, limit=40, keep=None):
     parts = _fts_phrases(terms)
     if not parts or not (cpaths(ch)["search"] / "keyword.db").exists():
@@ -3501,6 +3518,7 @@ def kw_search(ch, terms, limit=40, keep=None):
     return _kw_rows(rows)
 
 
+@_in_turn
 def kw_pair_search(ch, terms, limit=KW_RARE_PER, keep=None):
     """Pairs of the search terms that seldom meet in one moment of this channel, in the shape of
     kw_rare_search: [("a AND b", count, hits)]. Each word alone can be common while the two together
@@ -3533,6 +3551,7 @@ def kw_pair_search(ch, terms, limit=KW_RARE_PER, keep=None):
     return out
 
 
+@_in_turn
 def kw_meet_search(ch, groups, limit=KW_MEET, keep=None):
     """The moments of this channel that speak of all the things a question is about, or of all but one,
     best first. Each thing is a list of words for it. No ranking of single words can do this: a sheikh with
@@ -3565,6 +3584,7 @@ def _kw_video_rows(con, video_id, cols):
     return rows or con.execute(f"SELECT {cols} FROM info WHERE video_id=? ORDER BY chunk_id", (video_id,)).fetchall()
 
 
+@_in_turn
 def kw_rare_search(ch, terms, limit=KW_RARE_PER, keep=None):
     """The search terms that are rare in this channel (a technical word like سبلان), each with how many
     moments hold it here and its best moments: [(phrase, count, hits)]. In the broad search such a
@@ -6957,20 +6977,29 @@ def _head_find(ctx, q, desk, timing, each=False):
     pool in which the scholars who speak most crowd out the rest; `theirs` is then {scholar: places in the pool}."""
     anth, model, usd = ctx["anth"].with_options(timeout=HEAD_TIMEOUT, max_retries=0), ctx["settings"]["tag_model"], 0.0
     t = time.monotonic()
-    plan, cost = call_claude_tool(anth, model, HEAD_PLAN_PROMPT.format(
+    plan, cost = call_claude_tool(anth.with_options(max_retries=1), model, HEAD_PLAN_PROMPT.format(
         q=q, n=HEAD_SEARCHES, people="\n".join(f"{i} | {name}" for i, name in desk.people.items())),
         HEAD_PLAN_TOOL, 1500, **_no_thinking(model))
     usd += cost
     who = [i for i in _mcp_strs(plan.get("scholars"), 5, 120) if i in desk.people]
+    asked = plan.get("searches")
+    if isinstance(asked, str):  # the list written out as text
+        try:
+            asked = json.loads(asked)
+        except ValueError:
+            asked = None
     searches = [{"query": s["query"], "arabic_terms": s["arabic_terms"], "scholars": who}
-                for s in (plan.get("searches") or [])[:HEAD_SEARCHES]
+                for s in (asked if isinstance(asked, list) else [])[:HEAD_SEARCHES]
                 if isinstance(s, dict) and s.get("query") and _mcp_strs(s.get("arabic_terms"), 12, 80)]
-    timing.append(("plan" + "".join(f" ({', '.join(_mcp_strs(g, 12, 40))})" for g in (plan.get("things") or [])[:4] if isinstance(g, list)), time.monotonic() - t))
+    words = [g for g in ([w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)) if g]
+    lost = not searches and words
+    if lost:  # it happens that only the things come back: searches made of them are far better than no head start
+        searches = [{"query": q, "arabic_terms": terms[:12], "scholars": who} for terms in (list(dict.fromkeys(w for g in words for w in g[k::2])) for k in range(2)) if terms]
+    timing.append(("plan" + (", no searches" if lost else "") + "".join(f" ({', '.join(_mcp_strs(g, 12, 40))})" for g in (plan.get("things") or [])[:4] if isinstance(g, list)), time.monotonic() - t))
     if not searches:
         return None, usd
     # A passage that speaks of the object, the act and the situation together is far likelier to be about this
     # question than one that has a single word of it, however rare, so those are looked at first.
-    words = [g for g in ([w for w in _mcp_strs(g, 12, 40) if len(w) > 1] for g in (plan.get("things") or [])[:4] if isinstance(g, list)) if g]
     each = each and not who and len(words) > 1
     t = time.monotonic()
     with ThreadPoolExecutor(max_workers=HEAD_SEARCHES + 1) as ex:
@@ -7131,6 +7160,7 @@ PANEL_DOUBT = 6          # scholars in whom the readers saw no clear ruling, loo
 PANEL_CHOOSE = 40        # scholars at most among whom those places are given out, when more than that were seen to rule on it
 PANEL_FULL = 4           # of these, how many read widely: the starred and those closest to the question
 PANEL_READS = 2          # stretches of transcript each of them gets
+PANEL_STAR = (4, 16)     # the same for a starred scholar, whose many passages have several readers: all that they picked, or his direct answer can be past the cut
 PANEL_MORE = 6           # further passages of his that mention most of the question, as they are
 PANEL_LIGHT = (1, 2)     # the same two for the rest: the minutes around his best passage, and a few others
 PANEL_MAIN = 4           # scholars shown before the page's fold
@@ -7161,7 +7191,7 @@ NAME: his name, in the question's language
 POSITION: one plain sentence with his position on exactly what was asked, with its conditions: name each one that could change the answer for the one asking, never "on conditions" alone. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking. Where it gives a ruling, condition or exception that stands in another line than your QUOTE, put that line's [number] right after it, inside the sentence.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
-POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
+POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence, and where he forbids something there, with the exception he makes to it | 4 to 8 of his exact words for it
 Give no POINT or up to three, only what helps the one asking and is clear in his own words. If his answer to the SAME question changed over time, say so in POSITION with the dates, latest first. A year in a title, Hijri ones included, is when it was said; the date after the title is only when the video went up, which can be years later: with nothing but upload dates, give both answers without a year and call neither the later one, and likewise when the two are about different cases.
 {language}
 
@@ -7188,7 +7218,7 @@ These scholars answer it, each in his own part of the page:
 Write what goes above and around those parts, from them alone. You are not a mufti: don't add a ruling, pick a side or smooth over a difference.
 
 Write only these lines, each on one line:
-VERDICT: one to three plain sentences: what to do, or whether it is allowed or valid, and who says so, with their [numbers]. If anyone differs, say who and how. Never give someone's general rule, or his ruling on something else, as if he had spoken about this case, never set words in quotation marks, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
+VERDICT: one to three short plain sentences, 60 words at most: what to do, or whether it is allowed or valid, with the condition that matters most, and who says so, with their [numbers]. Name two or three scholars for a position, the most direct and Part 1 first, and leave the rest to their own parts, without saying that there are others. If anyone differs, say who and how. Never give someone's general rule, or his ruling on something else, as if he had spoken about this case, never set words in quotation marks, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
 KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
 MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
 Never mention parts, passages, searching or tools.
@@ -7292,10 +7322,10 @@ def _panel_position(part):
     return " ".join(map(trim, kept))
 
 
-def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=None):
+def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=None, retries=1):
     """The answer model's reply, "" when it was cut short, and its cost. `calls` gets what it wrote, thinking included, and why it stopped."""
     model = ctx["settings"].get("scholar_model") or AGENT_MODEL
-    msg = ctx["anth"].with_options(timeout=timeout, max_retries=1).messages.create(
+    msg = ctx["anth"].with_options(timeout=timeout, max_retries=retries).messages.create(
         model=model, max_tokens=6000, messages=[{"role": "user", "content": prompt}],
         extra_body={"output_config": {"effort": effort, **({"format": shape} if shape else {})}})
     text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
@@ -7350,7 +7380,8 @@ def _panel_jobs(ctx, desk, found, given, others):
     passage. Those that mention most of the question first. After the first PANEL_FULL, a writer gets less to read."""
     jobs = []
     for i, (ns, extra) in enumerate(zip(given, others)):
-        reads, further = (PANEL_READS, PANEL_MORE) if i < PANEL_FULL else PANEL_LIGHT
+        star = i < len(found.get("first") or [])
+        reads, further = PANEL_STAR if star else (PANEL_READS, PANEL_MORE) if i < PANEL_FULL else PANEL_LIGHT
         cs, lines, windows = [found["pool"][n - 1] for n in ns], {}, []
         for c in cs:
             if len(windows) < reads and c["chunk_id"] not in lines:
@@ -7359,8 +7390,8 @@ def _panel_jobs(ctx, desk, found, given, others):
                 lines.update({w["chunk_id"]: w for w in window})
         # a place his reader picked is never left out: one that isn't read around comes first among the single passages
         new = lambda c: not set(c.get("_merged") or [c["chunk_id"]]) & set(lines)
-        picked = [c for c in cs if new(c)][:PANEL_MORE]
-        extra = [c for c in extra if new(c) and c not in picked][:max(0, further - len(picked))]
+        picked = [c for c in cs if new(c)][:further if star else PANEL_MORE]
+        extra = [c for c in extra if new(c) and c not in picked][:max(0, min(further, PANEL_MORE) - len(picked))]
         # with the minute after it: a passage ends in the middle of his answer, and "if he can't, there is nothing on him" comes last
         with ThreadPoolExecutor(max_workers=PANEL_MORE) as ex:
             for part, more in ex.map(lambda c: _panel_on(desk, c), picked):
@@ -7476,7 +7507,7 @@ class _AlsoRule:
             if words and _head_who(ctx, pool[n - 1]) not in read:
                 groups.setdefault(_head_who(ctx, pool[n - 1]), []).append(n)
         self.who, given = list(groups)[:ALSO_SCHOLARS], list(groups.values())[:ALSO_SCHOLARS]
-        jobs, language, why = _panel_jobs(ctx, desk, found, given, [[] for _ in given]), _agent_reminder(ctx, q), {}
+        jobs, language, why = _panel_jobs(ctx, desk, {**found, "first": []}, given, [[] for _ in given]), _agent_reminder(ctx, q), {}
         ex = ThreadPoolExecutor(max_workers=max(1, len(jobs)))
         self.jobs = [ex.submit(_panel_write, ctx, q, job, language, why) for job in jobs]
         ex.shutdown(wait=False)
@@ -7562,7 +7593,7 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     timing.append((f"panel of {len(jobs)}, ${usd:.3f} for {len(calls)} calls that wrote {sum(n for n, _ in calls)} tokens, {sum(x != 'end_turn' for _, x in calls)} cut short, {lost} lost (" + ", ".join(
         f"{job[0]} {p['fit'] if p else why.get(job[0], '-')}" for job, (p, _) in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
     # where a ruling that is missing from the answer got lost: not picked, picked for one who got no place, or picked and not written
-    at = lambda ns: " ".join(f"{c['video_id']}@{int(_ts_seconds(c['timestamp']) or 0)}" for c in (found["pool"][n - 1] for n in ns[:PANEL_READS + PANEL_MORE]))
+    at = lambda ns: " ".join(f"{c['video_id']}@{int(_ts_seconds(c['timestamp']) or 0)}" for c in (found["pool"][n - 1] for n in ns[:sum(PANEL_STAR)]))
     timing.append(("picked (" + "; ".join(f"{k if isinstance(k, str) else k[0]}: {at(ns)}" for k, ns in groups.items() if set(ns) & found["picks"].keys()) + ")", 0.0))
     if sum(p["fit"] > 1 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
         return "", usd
@@ -7591,7 +7622,7 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     named = set(_cited_numbers(verdict, len(desk.shown)))
     verdict = check.feed(verdict, last=True, also=[n for ns in theirs if named & set(ns) for n in ns] or [ns[0] for ns in theirs]).strip()
     usd += check.usd
-    timing.append((f"check, {check.changed} changed ${check.usd:.3f}", time.monotonic() - t))
+    timing.append((f"check, {check.changed} changed{f', {check.missed} unchecked' if check.missed else ''} ${check.usd:.3f}", time.monotonic() - t))
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
     main = main or list(range(1, len(parts) + 1))
     lead = [i for p, _ in written[:len(first)] if p and p["fit"] and p["fit"] > 1 for i, x in enumerate(parts, 1) if x is p]
@@ -7707,7 +7738,7 @@ class _SourceCheck:
     def __init__(self, ctx, q, desk):
         self.ctx, self.q, self.desk = ctx, q, desk
         self.pool, self.queue, self.at = ThreadPoolExecutor(max_workers=8), [], 0
-        self.usd, self.changed, self.began = 0.0, 0, False
+        self.usd, self.changed, self.missed, self.began = 0.0, 0, 0, False
 
     def _passages(self, cited):
         """The cited passages with the minutes around them, each minute once, by video."""
@@ -7770,13 +7801,20 @@ class _SourceCheck:
             lines += said
         if not lines:
             return text, 0.0
-        usd = 0.0
+        usd, reply = 0.0, ""
         try:
-            for effort in ("medium", "low"):  # no usable reply: once more, with less thinking to run out of room on
-                reply, cost = _panel_ask(self.ctx, CHECK_PROMPT.format(
-                    q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
-                    lines="\n".join(f"{i}: {'(quote) ' if i - 1 in quotes else ''}{x}" for i, x in enumerate(lines, 1)),
-                    passages=self._passages(cited)), effort, CHECK_TIMEOUT, CHECK_FORMAT)
+            prompt = CHECK_PROMPT.format(
+                q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
+                lines="\n".join(f"{i}: {'(quote) ' if i - 1 in quotes else ''}{x}" for i, x in enumerate(lines, 1)),
+                passages=self._passages(cited))
+            for effort in ("medium", "low"):  # no usable reply in time: once more, with less thinking to run out of time or room on
+                try:
+                    reply, cost = _panel_ask(self.ctx, prompt, effort, CHECK_TIMEOUT, CHECK_FORMAT, None, 0)
+                except Exception as e:
+                    if effort == "low" or is_credit_error(e):
+                        raise
+                    print(f"agent check: once more: {type(e).__name__}: {str(e)[:200]}", flush=True)
+                    continue
                 usd += cost
                 if reply:
                     break
@@ -7784,9 +7822,11 @@ class _SourceCheck:
         except Exception as e:  # shown as it was written
             if is_credit_error(e):
                 raise
+            self.missed += 1
             print(f"agent check: a part went unchecked: {type(e).__name__}: {str(e)[:200]}", flush=True)
             return text, usd
         if not reply:
+            self.missed += 1
             print("agent check: a part went unchecked: no reply", flush=True)
         new = list(lines)
         for x in found:
@@ -8155,6 +8195,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         if is_credit_error(e):
             raise
         print(f"agent head start skipped: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        timing.append((f"no head start: {type(e).__name__}", 0.0))
         found, clips = None, []
     if clips:
         yield ("clips", clips)
@@ -8238,7 +8279,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                     t = time.monotonic()
                     new = check.feed(_agent_body(ctx, q, body) or body, last=True)
                     usd += check.usd
-                    timing.append((f"check, {check.changed} changed", time.monotonic() - t))
+                    timing.append((f"check, {check.changed} changed{f', {check.missed} unchecked' if check.missed else ''}", time.monotonic() - t))
                     answer += new
                     yield ("delta", new)
                     if also and answer:
@@ -9567,7 +9608,6 @@ def serve_app():
         return
     import http.server
     import socketserver
-    import threading
     import functools
     if not _SERVER.get("port"):
         class Quiet(http.server.SimpleHTTPRequestHandler):
