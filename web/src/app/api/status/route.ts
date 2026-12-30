@@ -13,13 +13,15 @@ export async function GET() {
   await connection(); // checked fresh on every request, never prerendered
   let up = false;
   let soon = false;
+  let moments = 0; // sent too, so whoever plans the next update can read the number here
   try {
     const r = await fetch(`${BRAIN_URL}/health`, { cache: "no-store", signal: AbortSignal.timeout(6000) });
     const d = (await r.json()) as { ready?: boolean; moments?: number };
     up = r.ok && d.ready === true;
-    soon = up && Date.now() < (Date.parse(planned.until) || 0) && d.moments === planned.moments;
+    moments = d.moments ?? 0;
+    soon = up && Date.now() < (Date.parse(planned.until) || 0) && moments === planned.moments;
   } catch {
     up = false;
   }
-  return NextResponse.json({ up, soon }, { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json({ up, soon, moments }, { headers: { "Cache-Control": "no-store" } });
 }
