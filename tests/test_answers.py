@@ -295,6 +295,15 @@ class ByScholar(unittest.TestCase):
         job = app._panel_jobs({"by_video": {}}, desk, {"pool": pool, "picks": {}}, [[1, 2, 3, 4, 5]], [pool[5:]])[0]
         self.assertEqual(set(job[2]), {1, 2, 3, 4, 5, 6, 7, 8})
 
+    def test_a_picked_place_comes_with_the_minute_after_it(self):
+        talk = {v: [{**OTHER, "chunk_id": f"{v}_{i}", "video_id": v, "timestamp": f"{i}:00", "text": f"{v} minute {i}"} for i in range(8)] for v in "abc"}
+        pool = [talk[v][3] for v in "abc"]
+        desk = mock.Mock(number={c["chunk_id"]: i for i, c in enumerate((c for cs in talk.values() for c in cs), 1)}, show=lambda _k, what: str([c["chunk_id"] for c in what[0]]))
+        desk.run = lambda _n, a: ("read", (talk[a["video_id"]][2:8], False))
+        with mock.patch.object(app, "PANEL_READS", 1):
+            job = app._panel_jobs({"by_video": {}}, desk, {"pool": pool, "picks": {}}, [[1, 2, 3]], [[]])[0]
+        self.assertEqual([t for t in job[2].values() if t[0] != "a"], ["b minute 3", "b minute 4", "c minute 3", "c minute 4"])
+
     def seats(self, answer, first=()):
         who = [f"s{i}" for i in range(1, 21)]
         pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": k} for i, k in enumerate(who)]
