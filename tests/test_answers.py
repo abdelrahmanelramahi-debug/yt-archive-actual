@@ -29,6 +29,88 @@ class _Job(int):
         return str(int(self))
 
 
+def setUpModule():
+    app.PANEL_ONE = False  # the writer each, which steps in when the one writer fails; OneWriter turns it on
+
+
+class OneWriter(unittest.TestCase):
+    """The one writer for all scholars: what is marked, what it is given, and how its answer is taken apart."""
+
+    def setUp(self):
+        two = [moment("bbbbbbbbbbb", i, "Sheikh Two", t) for i, t in enumerate(["someone asks if it is valid", "his prayer is valid he need not repeat it", "but he must cover next time", "next question"])]
+        self.pool = [LINES[2], two[1]]
+        lines = LINES + two
+        self.ctx = {**CTX, "by_id": {c["chunk_id"]: c for c in lines}, "by_video": {("ch", v): ["x"] for v in ("aaaaaaaaaaa", "bbbbbbbbbbb")},
+                    "catalog": [(0, 0, "ch", 0, 0, v) for v in ("aaaaaaaaaaa", "bbbbbbbbbbb")], "speakers_meta": [], "speakers": {}}
+        self.desk = app._ArchiveDesk(self.ctx, "q", None, None, None)
+        self.found = {"pool": self.pool, "picks": {1: "", 2: ""}, "close": {1, 2}, "theirs": {}, "first": []}
+
+    def marks(self, *replies):
+        create = mock.Mock(side_effect=[mock.Mock(content=[mock.Mock(type="text", text=r)], usage=None) for r in replies])
+        self.ctx["anth"] = mock.Mock()
+        self.ctx["anth"].with_options.return_value.messages.create = create
+        return create
+
+    def answer(self, reply, ask=None):
+        """The answer when the reader marks one ruling and one limit for each scholar and the writer replies `reply`."""
+        def one(_ctx, _q, name, lines):
+            return ({1: ["ruling"]} if name == "Sheikh One" else {1: ["ruling"], 2: ["limit"]}), 0.001
+        self.ask, timing = ask or mock.Mock(return_value=(reply, 0.1)), []
+        with mock.patch.object(app, "PANEL_ONE", True), mock.patch.object(app, "_one_marks", one), mock.patch.object(app, "_panel_ask", self.ask), \
+                mock.patch.object(app, "_panel_jobs", side_effect=RuntimeError("a writer each")):
+            text, usd = app._panel_answer(self.ctx, "q", self.desk, self.found, timing)
+        self.timing = timing
+        return text, usd
+
+    GOOD = ("Sheikh One says it is valid [2], and Sheikh Two agrees [5].\n\n## 1 | Sheikh One\nFIT 3\nHe says the prayer is valid. [2]\n"
+            "QUOTE 2 | but the stronger ... prayer is valid\nMEANING -\nPOINT He says scholars differ on it. [1]\nPOINT Not his line. [5]\n\n"
+            "## 2 | Sheikh Two\nFIT 3\nHe says it is valid, and he must cover next time. [5, 6, 2]\nQUOTE [5] | his prayer is ... need not repeat it\nMEANING -\nKIND practical")
+
+    def test_the_whole_answer(self):
+        text, usd = self.answer(self.GOOD)
+        self.assertEqual(text, "Sheikh One says it is valid [2], and Sheikh Two agrees [5].\n\n"
+                         "## Sheikh One\nHe says the prayer is valid. [2]\n\n> but the stronger view is that the prayer is valid [2]\n\n- He says scholars differ on it. [1]\n\n"
+                         "## Sheikh Two\nHe says it is valid, and he must cover next time. [5] [6]\n\n> his prayer is valid he need not repeat it [5]")
+        self.assertAlmostEqual(usd, 0.102)
+
+    def test_the_writer_gets_the_lines_before_and_after(self):
+        self.answer(self.GOOD)
+        prompt = self.ask.call_args[0][1]
+        for x in ("## 1 | Sheikh One\n", "] scholars differ", "] (ruling) but the stronger", "] the next caller", "] someone asks if", "] (ruling) his prayer", "] (limit) but he must", "] next question"):
+            self.assertIn(x, prompt)
+
+    def test_a_writer_each_when_it_fails(self):
+        for reply in ("", "nothing of use", self.GOOD.split("## 2")[0]):
+            with self.assertRaisesRegex(RuntimeError, "a writer each"):
+                self.answer(reply)
+            self.assertEqual(self.desk.shown, [])
+        with mock.patch("builtins.print"), self.assertRaisesRegex(RuntimeError, "a writer each"):
+            self.answer("", mock.Mock(side_effect=TimeoutError()))
+
+    def test_miscounted_marks_are_asked_for_again(self):
+        good = '{"ruling": [3], "limit": [4], "against": [], "evidence": [3]}'
+        with mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch("builtins.print"):
+            create = self.marks('{"ruling": [30]}', good)
+            self.assertEqual(app._one_marks(self.ctx, "q", "One", LINES), ({2: ["ruling", "evidence"], 3: ["limit"]}, 0.002))
+            self.assertEqual(create.call_count, 2)
+            self.assertIn("[w4] the next caller", create.call_args[1]["messages"][0]["content"])
+            self.marks("no", "no")
+            self.assertEqual(app._one_marks(self.ctx, "q", "One", LINES), (None, 0.002))
+
+    def test_the_picked_places_stand_in_for_lost_marks(self):
+        with mock.patch.object(app, "_one_marks", return_value=(None, 0.0)):
+            text, who, _ = app._one_packet(self.ctx, "q", self.desk, self.found, [[1], [2]])
+        self.assertIn("(ruling) but the stronger view", text)
+        self.assertEqual([bool(x[2]) for x in who], [True, True])
+
+    def test_an_opening_in_our_own_voice_is_reworded(self):
+        own = self.GOOD.replace("Sheikh One says it is valid [2], and Sheikh Two agrees [5].", "Yes, it is valid, says Sheikh One [2].", 1)
+        for fixed, start in (("Sheikh One says it is valid [2].", "Sheikh One says it is valid [2]."), ("It is valid.", "Yes, it is valid, says Sheikh One [2].")):
+            self.setUp()
+            text, _ = self.answer(None, mock.Mock(side_effect=[(own, 0.1), (fixed, 0.01)]))
+            self.assertTrue(text.startswith(start), text[:80])
+
+
 class Opening(unittest.TestCase):
     def test_ratings(self):
         notes = "3 | (Sheikh One) valid [2]\n1 | (Sheikh Two) other [1, 3]\n- 2 | (Sheikh Two) near [3]\n(no rating) x [4]"

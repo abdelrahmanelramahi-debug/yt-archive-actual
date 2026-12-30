@@ -6811,11 +6811,11 @@ def _panel_position(part):
     return " ".join(map(trim, kept))
 
 
-def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=None, retries=1):
+def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=None, retries=1, most=6000):
     """The answer model's reply, "" when it was cut short, and its cost. `calls` gets what it wrote, thinking included, and why it stopped."""
     model = ctx["settings"].get("scholar_model") or AGENT_MODEL
     msg = ctx["anth"].with_options(timeout=timeout, max_retries=retries).messages.create(
-        model=model, max_tokens=6000, messages=[{"role": "user", "content": prompt}],
+        model=model, max_tokens=most, messages=[{"role": "user", "content": prompt}],
         extra_body={"output_config": {"effort": effort, **({"format": shape} if shape else {})}})
     text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
     if calls is not None:
@@ -6967,9 +6967,240 @@ def _panel_write(ctx, q, job, language, why, effort="medium"):
     return None, cost
 
 
+# One writer for everyone, in place of a writer each: about a third of the price for the same answer. The quick model
+# first reads widely around every place that was picked, one call for each scholar, and only marks lines: his ruling,
+# each condition, whatever speaks against it. The writer then gets those lines alone, all scholars together, so
+# opening and parts are written, and gone over once more, in one go. It points at quotes by line, and they are copied here.
+PANEL_ONE = True
+ONE_AROUND = (1, 4)      # lines read before and after each picked place
+ONE_MORE = 6             # scholars beyond the places a writer each allowed: seen to rule on it too, and given to the one writer with fewer lines
+ONE_TIMEOUT = 100        # the writer needs about 45 seconds
+ONE_MARKS = ("ruling", "limit", "against", "evidence")
+
+ONE_MARK_PROMPT = """The file has a question put to an archive of Islamic lectures, and for one scholar numbered lines [w1], [w2]... of automatic captions (garbled, no speaker marks), about a minute each. Read every line and mark the ones a careful writer needs to report his answer:
+- ruling: his own ruling on this very question, or on nearly the same case (the line where he says it; up to two, the clearest first)
+- limit: EVERY line where he sets a condition, exception or limit that could change what the asker does, or says who or what the ruling doesn't cover, in whichever video (up to four)
+- against: a line where he rules otherwise on the same case, or where words around the ruling show that it was garbled or isn't his (up to two)
+- evidence: one line with his main reason or proof
+Not his: a caller's words, a view he only reports or goes on to reject. If he says nothing on the question, give empty lists. When unsure whether a line is a limit, mark it.
+Answer with one JSON object and nothing else: {{"ruling": [n, ...], "limit": [n, ...], "against": [n, ...], "evidence": [n]}}  (n = the number after w, copied exactly from the line itself).
+
+QUESTION: {q}
+
+{lines}"""
+
+ONE_WRITE_PROMPT = """You write the answer of a website that relays what Islamic scholars said. Below are a question and, for each scholar, numbered lines of transcript (automatic captions: garbled, no speaker marks), about a minute each. Write in the question's language, from these lines alone, never from your own knowledge.
+
+A quick reader marked the lines: (ruling), (limit) a condition or exception, (against) something that speaks against the ruling, (evidence). Its marks are hints and can be wrong; judge by the words. The unmarked line just before a ruling is there because the caller's question often stands in it: use it to see which case he was asked about. "(...)" means minutes left out in between: never join words across it. You can't fetch more. The date after a title is only when the video went up, which can be years after he said it.
+
+STEP 1. Go through every scholar and settle: does he rule on this very question (3), on nearly the same act and situation (2), or give only a wider rule (1) or nothing? Leave out those with nothing, and those with only a wider rule unless fewer than four rule on the case itself. A caller's or host's words, a view he only reports or goes on to reject, or the book he explains, are not his ruling.
+
+STEP 2. Write the draft:
+OPENING: one to three sentences, 60 words at most: who says what, each sentence opening with the scholar's name, with the condition that matters most, and after each scholar the [number] of the line it rests on; name anyone who differs; count the others who agree. Never "Yes", "No" or a ruling or advice of your own.
+Then for EVERY scholar who rules on it or on nearly the same case, most direct first, but where they differ with each main position among the first four:
+## his number | Name      (as in his heading below; where that says it is a channel, the speaker's name from the title or the words, or the channel's name and "(speaker not named)", never a guess)
+FIT 3, 2 or 1
+One sentence with his position, told as his ("He says..."), with each condition that could change what the asker does. For nearly the same case, say what he was speaking about. [line number(s) it rests on]
+QUOTE line | first 4 words ... last 4 words      (of the one or two sentences that carry the ruling, all in that one line, copied exactly)
+MEANING a faithful translation of that whole quote into the question's language, or - if it is already in it
+POINT one short sentence, a further condition, exception or evidence, told as his [line]      (up to two, only for the four most direct scholars)
+Last, one line: KIND survey if the question asks for the disagreement itself (who holds what, and why), otherwise KIND practical. "Is it allowed" is practical even when scholars differ.
+
+STEP 3. Go back over the draft once, ruling by ruling, as someone who doubts it, against the lines:
+1. Whose view is it: his own, or a caller's, a student's, the book's, someone he quotes, or a view he goes on to reject?
+2. Which case is it: exactly the user's, or a neighbouring one? If neighbouring, say so.
+3. Which condition, exception or "but" in these lines is missing from what you wrote? Look at every line marked (limit) or (against), and at the line after it.
+4. Do the words make sense? Captions garble words and lose small ones, above all لا and other negations. A sentence is suspect if it is broken, goes against what he says around it, or against his known view. If nothing here is clear, leave him out.
+5. Does every sentence that rules or advises name the scholar who says it?
+Correct or take out what doesn't hold. Don't drop a ruling that does hold, and leave out no scholar who rules on it. Then hold the opening against the finished parts: for each scholar it names, an "unless", "if" or "except" of his that would change what the asker does has to be in it too, in a few words.
+
+Reply with only the corrected answer. A line number may only stand in the part of the scholar whose lines it is among. Never mention lines, marks or these steps, and never write that a scholar doesn't mention something.
+{language}
+
+QUESTION: {q}
+
+{lines}"""
+
+
+def _one_marks(ctx, q, name, lines):
+    """What the quick model marks in one scholar's lines: ({place in lines: [marks]}, usd). None when it gave nothing usable."""
+    model, usd, marks, title = ctx["settings"]["tag_model"], 0.0, None, None
+    shown = [f"## {name}"]
+    for i, c in enumerate(lines, 1):
+        if (c["video_id"], c["title"]) != title:
+            title = (c["video_id"], c["title"])
+            shown.append(f'"{c["title"]}"')
+        shown.append(f"[w{i}] {' '.join((c.get('text') or '').split())}")
+    prompt = ONE_MARK_PROMPT.format(q=q, lines="\n".join(shown))
+    for _ in range(2):  # a number that isn't among his lines means they were miscounted: once more
+        try:
+            msg = ctx["anth"].with_options(timeout=PANEL_TIMEOUT, max_retries=1).messages.create(
+                model=model, max_tokens=6000, messages=[{"role": "user", "content": prompt}], extra_body={"output_config": {"effort": "medium"}})
+            usd += claude_cost(model, msg.usage)
+            text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
+            data = json.loads(text[text.index("{"):text.rindex("}") + 1])
+            said = [(kind, n) for kind in ONE_MARKS for n in data.get(kind) or []]
+        except Exception as e:
+            if is_credit_error(e):
+                raise
+            print(f"agent panel: no marks for {name}: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            continue
+        marks = {}
+        for kind, n in said:
+            if isinstance(n, int) and 0 < n <= len(lines):
+                marks.setdefault(n - 1, []).append(kind)
+        if all(isinstance(n, int) and 0 < n <= len(lines) for _, n in said):
+            break
+    return marks, usd
+
+
+def _one_packet(ctx, q, desk, found, given, full=99):
+    """The marked lines of every scholar for the one writer: (text, [(name, whether he is a known speaker, {number: line}, whether
+    he has lines at all)], usd). Beside the marked lines go the one before each ruling, where the caller's question often
+    stands, and the one after each ruling and limit, where a condition often follows. After the first `full` scholars, only the
+    clearest ruling and two limits go in."""
+    def one(ns):
+        cs, videos, wide = [found["pool"][n - 1] for n in ns], {}, {}
+        for c in cs:
+            rows, at = desk.around(c, *ONE_AROUND)
+            videos[c["video_id"]] = rows
+            wide.setdefault(c["video_id"], set()).update(at)
+        places = [(v, i) for v, at in wide.items() for i in sorted(at)]
+        marks, usd = _one_marks(ctx, q, cs[0]["channel"], [videos[v][i] for v, i in places]) if places else ({}, 0.0)
+        if marks is None:  # not marked: the places his readers picked stand in
+            marks = {}
+            for c in cs[:3]:
+                rows, at = desk.around(c, 0, 0)
+                marks.update({places.index((c["video_id"], i)): ["ruling"] for i in at if (c["video_id"], i) in places})
+        return cs[0], videos, {places[n]: kinds for n, kinds in marks.items()}, usd
+
+    with ThreadPoolExecutor(max_workers=max(1, len(given))) as ex:
+        read = list(ex.map(one, given))
+    out, who = [], []
+    for k, (c, videos, marks, _) in enumerate(read, 1):
+        name, known, texts = c["channel"], bool(ctx["by_video"].get((c["_slug"], c["video_id"]))), {}
+        if any("ruling" in kinds for kinds in marks.values()):
+            if k > full:
+                best, limits = next(x for x, kinds in marks.items() if "ruling" in kinds), [x for x, kinds in marks.items() if "limit" in kinds]
+                marks = {x: marks[x] for x in dict.fromkeys([best, *limits[:2]])}
+            need = set(marks)
+            for (v, i), kinds in marks.items():
+                need |= {(v, i - 1)} if "ruling" in kinds and i else set()
+                need |= {(v, i + 1)} if {"ruling", "limit"} & set(kinds) and i + 1 < len(videos[v]) else set()
+            out.append(f"## {k} | {name}" + ("" if known else " (a channel)"))
+            order, last = list(videos), None
+            for v, i in sorted(need, key=lambda x: (order.index(x[0]), x[1])):
+                line = videos[v][i]
+                if not last or v != last[0]:
+                    out.append(f"\"{line['title']}\" (uploaded {line['date']})")
+                elif i != last[1] + 1:
+                    out.append("(...)")
+                last, n = (v, i), desk.line(line)
+                texts[n] = " ".join((line.get("text") or "").split())
+                out.append(f"[{n}]" + (f" ({', '.join(marks[v, i])})" if (v, i) in marks else "") + f" {texts[n]}")
+        who.append((name, known, texts))
+    return "\n".join(out), who, sum(x[3] for x in read)
+
+
+def _one_quote(words, n, texts):
+    """The words a "first ... last" quote stands for, as they stand in the transcript: (number, words), or (None, "")."""
+    first, *rest = [x.strip(' "“”«»') for x in re.split(r"\s*(?:\.{3,}|…)\s*", words.strip(' "“”«»'))]
+    for i in ([n] if n in texts else []) + [i for i in texts if i != n]:  # the line it points at first
+        a = texts[i].find(first) if first and rest and rest[-1] else -1
+        b = texts[i].find(rest[-1], a + 1) if a >= 0 else -1  # in a short quote the two can overlap
+        if b >= 0 and b + len(rest[-1]) >= a + len(first):
+            return i, texts[i][a:b + len(rest[-1])]
+    at, words = _panel_place(max([first, *rest], key=len), n, texts)
+    return (at, words) if len(words.split()) > 3 else (None, "")
+
+
+def _one_parts(text, who):
+    """The one writer's answer taken apart: (opening, {place in `who`: part}, kind). A number that isn't among a scholar's
+    own lines is taken out of his part, and a part whose quote can't be found in them isn't used."""
+    text = re.sub(r"^\W*KIND\W+(\w+).*$", "", text, flags=re.M) if (kind := re.search(r"^\W*KIND\W+(\w+)", text, re.M)) else text
+    opening, *blocks = re.split(r"^## +", text.strip(), flags=re.M)
+    numbers = lambda x, texts: re.sub(r"\s*\[(\d+(?:\s*[,،]\s*\d+)*)\]", lambda m: "".join(
+        f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in texts), x).strip()
+    parts = {}
+    for block in blocks:
+        head, *lines = block.strip().splitlines()
+        m = re.match(r"(\d+)\s*\|\s*(.+)", head)
+        if not m or not 0 < int(m[1]) <= len(who) or int(m[1]) - 1 in parts:
+            continue
+        name, known, texts = who[int(m[1]) - 1]
+        part = {"fit": 2, "points": [], "meaning": "-", "name": name if known else m[2].replace("(a channel)", "").strip()}
+        for line in filter(None, map(str.strip, lines)):
+            field = re.match(r"\W*(FIT|QUOTE|MEANING|POINT)\b[\s:]*(.*)$", line)
+            if not field:
+                if "quote" not in part:
+                    part["position"] = (part.get("position", "") + " " + line).strip()
+            elif field[1] == "FIT":
+                part["fit"] = int(field[2][:1]) if field[2][:1] in ("1", "2", "3") else 2
+            elif field[1] == "MEANING":
+                part["meaning"] = field[2] or "-"
+            elif field[1] == "QUOTE" and "quote" not in part and (at := re.match(r"\[?(\d+)\]?\s*\|\s*(.+)", field[2])):
+                n, words = _one_quote(at[2], int(at[1]), texts)
+                if n:
+                    part.update(quote=words, n=n)
+            elif field[1] == "POINT" and re.search(r"\[\d", point := numbers(field[2], texts)):
+                part["points"].append((point, "", None))
+        if not part.get("position") or not part.get("quote"):
+            continue
+        part["position"] = numbers(part["position"], texts)
+        if _OWN_VOICE.match(part["position"]):
+            part["position"] = ("جوابه: " if re.search(r"[؀-ۿ]", part["position"][:20]) else "His answer: ") + part["position"]
+        parts[int(m[1]) - 1] = {**part, "position": _panel_position(part), "whole": part["position"]}
+    known = {n for p in parts.values() for n in _panel_numbers(p)}
+    opening = _panel_verdict(numbers(re.sub(r"^\W*OPENING\W*\s*", "", opening.strip()), known))
+    return opening, parts, kind[1] if kind else ""
+
+
+def _one_answer(ctx, q, desk, found, given, more, first, language, cut, groups, timing):
+    """The whole answer by one writer: (its text, usd), the text "" when it can't be used. The first `first` scholars are the starred;
+    `more` are the places of those who got none of the writers' seats."""
+    t = time.monotonic()
+    packet, who, usd = _one_packet(ctx, q, desk, found, given + more, len(given))
+    ruled = sum(bool(texts) for _, _, texts in who)
+    timing.append((f"marked, {ruled} of {len(who)} rule on it ${usd:.3f}", time.monotonic() - t))
+    if ruled < PANEL_MIN:
+        return "", usd
+    t, calls = time.monotonic(), []
+    try:
+        text, cost = _panel_ask(ctx, ONE_WRITE_PROMPT.format(q=q, language=language, lines=packet), "medium", timeout=ONE_TIMEOUT, calls=calls, retries=0, most=16000)
+    except Exception as e:
+        if is_credit_error(e):
+            raise
+        print(f"agent panel: nothing from the one writer: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        return "", usd
+    usd += cost
+    opening, parts, kind = _one_parts(text, who)
+    lost = [w[0] for i, w in enumerate(who) if w[2] and i not in parts]
+    timing.append((f"one writer, {len(parts)} parts, ${cost:.3f}, wrote {sum(n for n, _ in calls)} tokens" + (f", left out: {', '.join(lost)}" if lost else "")
+                   + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
+    _panel_picked(found, groups, timing)
+    if sum(p["fit"] > 1 for p in parts.values()) < PANEL_MIN or not re.search(r"\w", opening):
+        return "", usd
+    if _own_voice(opening):  # La Tafti has no say of its own
+        t = time.monotonic()
+        try:
+            fixed, cost = _panel_ask(ctx, f"{opening}\n\nAbove is the opening of an answer that relays what scholars said. {VOICE_RULE} Rewrite it so that each sentence "
+                                     f"does that. Change nothing else, keep the [numbers], and reply with the new opening only.\n{language}", "low")
+            usd += cost
+            if fixed.strip() and not _own_voice(fixed) and set(re.findall(r"\[\d+\]", fixed)) == set(re.findall(r"\[\d+\]", opening)):
+                opening = fixed.strip()
+        except Exception as e:
+            if is_credit_error(e):
+                raise
+            print(f"agent panel: opening not reworded: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        timing.append(("opening reworded", time.monotonic() - t))
+    order = list(parts)
+    lead = [order.index(i) + 1 for i in range(first) if i in parts and parts[i]["fit"] > 1]
+    return _panel_page(ctx, q, opening, list(parts.values()), lead, [], kind, []), usd
+
+
 def _panel_numbers(p):
     """Every number a part rests on: its quote's, those in its position, and its points'."""
-    return list(dict.fromkeys([p["n"], *(int(x) for x in re.findall(r"\[(\d+)\]", p["position"])), *(x[2] for x in p["points"])]))
+    return list(dict.fromkeys([p["n"], *(int(x) for x in re.findall(r"\[(\d+)\]", p["position"])), *(int(n) for x in p["points"] for n in ([x[2]] if x[1] else re.findall(r"\[(\d+)\]", x[0])))]))
 
 
 def _panel_section(ctx, q, p, full):
@@ -6980,7 +7211,7 @@ def _panel_section(ctx, q, p, full):
     if p.get("meaning", "-").strip() not in ("", "-") and not same:  # in the quote's own language it would be a rewording set as his words
         out.append(f"> {p['meaning']}")
     if full and p["points"]:
-        out += ["", *(f"- {point.rstrip('.')}: “{words}” [{n}]" for point, words, n in p["points"])]
+        out += ["", *(f"- {point.rstrip('.')}: “{words}” [{n}]" if words else f"- {point}" for point, words, n in p["points"])]
     return "\n".join(out)
 
 
@@ -7039,6 +7270,31 @@ class _AlsoRule:
         return "\n\n" + "\n\n".join([*fold, *late]) if late else ""
 
 
+def _panel_picked(found, groups, timing):
+    """For the timing note: where a ruling that is missing from the answer got lost: not picked, picked for one who got no place, or picked and not written."""
+    at = lambda ns: " ".join(f"{c['video_id']}@{int(_ts_seconds(c['timestamp']) or 0)}" for c in (found["pool"][n - 1] for n in ns[:sum(PANEL_STAR)]))
+    timing.append(("picked (" + "; ".join(f"{k if isinstance(k, str) else k[0]}: {at(ns)}" for k, ns in groups.items() if set(ns) & found["picks"].keys()) + ")", 0.0))
+
+
+def _panel_page(ctx, q, verdict, parts, lead, main, kind, failed):
+    """The finished answer: the opening, the scholars shown first, and the rest behind the fold."""
+    main = main or list(range(1, len(parts) + 1))
+    main = lead + [i for i in main if i not in lead]  # a starred scholar who rules on it opens the page
+    main = main[:PANEL_MAIN]
+    if kind.strip().lower().startswith("survey"):  # then every position is the answer: nothing is folded
+        main += [i for i in range(1, len(parts) + 1) if i not in main]
+    rest = [i for i in range(1, len(parts) + 1) if i not in main]
+    missing = []
+    for name, flagged in failed:
+        at = re.search(r"\[\d+\]", flagged)
+        if at:
+            missing.append(f"تكلم {name} في هذا أيضًا، ولم يتيسر تلخيص كلامه هذه المرة؛ فاستمع إليه هنا {at[0]}." if _agent_language(ctx, q) == "Arabic" else
+                           f"{name} speaks about this too, but his words couldn't be summed up this time: listen to him here {at[0]}.")
+    blocks = [*([verdict] if verdict else []), *missing, *(_panel_section(ctx, q, parts[i - 1], True) for i in main),
+              *(["---", *(_panel_section(ctx, q, parts[i - 1], False) for i in rest)] if rest else [])]
+    return "\n\n".join(blocks)
+
+
 def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     """The whole answer by the panel: (its text, usd), the text "" when too few scholars answer the question."""
     t, groups = time.monotonic(), {}
@@ -7060,9 +7316,25 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     given = [groups[k] for k in clear + doubt]
     cut = [k if isinstance(k, str) else k[0] for k in groups if k not in clear + doubt]
 
+    language = _agent_reminder(ctx, q)
+    if PANEL_ONE:
+        try:
+            more = [k for k in groups if k not in clear + doubt and found["close"] & set(groups[k])][:ONE_MORE]
+            text, cost = _one_answer(ctx, q, desk, found, given, [groups[k] for k in more], len(first), language,
+                                     [k if isinstance(k, str) else k[0] for k in groups if k not in clear + doubt + more], groups, timing)
+        except Exception as e:
+            if is_credit_error(e):
+                raise
+            print(f"agent panel: the one writer failed: {type(e).__name__}: {str(e)[:200]}", flush=True)
+            text, cost = "", 0.0
+        seats += cost
+        if text:
+            return text, seats
+        timing.append(("one writer gave nothing usable, so a writer each", time.monotonic() - t))
+        desk.shown, desk.number, t = [], {}, time.monotonic()  # the writers number their own lines
+
     others = [[found["pool"][n - 1] for n in found["theirs"].get(_head_who(ctx, found["pool"][ns[0] - 1]), []) if n not in ns] for ns in given]
     jobs, why = _panel_jobs(ctx, desk, found, given, others), {}  # why: scholar: why his writer gave nothing, for the timing note
-    language = _agent_reminder(ctx, q)
     def write(i):
         if i < len(clear):
             return _panel_write(ctx, q, jobs[i], language, why)
@@ -7083,9 +7355,7 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     calls = why.get("calls", [])  # what thinking and second tries cost can't be seen in the answer
     timing.append((f"panel of {len(jobs)}, ${usd:.3f} for {len(calls)} calls that wrote {sum(n for n, _ in calls)} tokens, {sum(x != 'end_turn' for _, x in calls)} cut short, {lost} lost (" + ", ".join(
         f"{job[0]} {p['fit'] if p else why.get(job[0], '-')}" for job, (p, _) in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
-    # where a ruling that is missing from the answer got lost: not picked, picked for one who got no place, or picked and not written
-    at = lambda ns: " ".join(f"{c['video_id']}@{int(_ts_seconds(c['timestamp']) or 0)}" for c in (found["pool"][n - 1] for n in ns[:sum(PANEL_STAR)]))
-    timing.append(("picked (" + "; ".join(f"{k if isinstance(k, str) else k[0]}: {at(ns)}" for k, ns in groups.items() if set(ns) & found["picks"].keys()) + ")", 0.0))
+    _panel_picked(found, groups, timing)
     if sum(p["fit"] > 1 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
         return "", usd
     t = time.monotonic()
@@ -7126,24 +7396,11 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     verdict = check.feed(verdict, last=True, also=[n for ns in theirs if named & set(ns) for n in ns] or [ns[0] for ns in theirs]).strip()
     usd += check.usd
     timing.append((f"check, {check.changed} changed{f', {check.missed} unchecked' if check.missed else ''} ${check.usd:.3f}", time.monotonic() - t))
-    main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
-    main = main or list(range(1, len(parts) + 1))
     lead = [i for p, _ in written[:len(first)] if p and p["fit"] and p["fit"] > 1 for i, x in enumerate(parts, 1) if x is p]
-    main = lead + [i for i in main if i not in lead]  # a starred scholar who rules on it opens the page
-    main = main[:PANEL_MAIN]
-    if said.get("KIND", "").lower().startswith("survey"):  # then every position is the answer: nothing is folded
-        main += [i for i in range(1, len(parts) + 1) if i not in main]
-
-    rest = [i for i in range(1, len(parts) + 1) if i not in main]
-    missing = []  # a starred scholar whose writer failed is never left out without a word
-    for (p, _), ns, job in list(zip(written, given, jobs))[:len(first)]:
-        at = re.search(r"\[\d+\]", job[3])
-        if p is None and at and found["picks"].keys() & set(ns):
-            missing.append(f"تكلم {job[0]} في هذا أيضًا، ولم يتيسر تلخيص كلامه هذه المرة؛ فاستمع إليه هنا {at[0]}." if _agent_language(ctx, q) == "Arabic" else
-                           f"{job[0]} speaks about this too, but his words couldn't be summed up this time: listen to him here {at[0]}.")
-    blocks = [*([verdict] if verdict else []), *missing, *(_panel_section(ctx, q, parts[i - 1], True) for i in main),
-              *(["---", *(_panel_section(ctx, q, parts[i - 1], False) for i in rest)] if rest else [])]
-    return "\n\n".join(blocks), usd
+    main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
+    # a starred scholar whose writer failed is never left out without a word
+    failed = [(job[0], job[3]) for (p, _), ns, job in list(zip(written, given, jobs))[:len(first)] if p is None and found["picks"].keys() & set(ns)]
+    return _panel_page(ctx, q, verdict, parts, lead, main, said.get("KIND", ""), failed), usd
 
 
 def _agent_language(ctx, q):
@@ -7595,6 +7852,25 @@ class _ArchiveDesk:
         with ThreadPoolExecutor(max_workers=min(8, len(chans))) as ex:
             return _apply_channel_names(ctx, self.q, [row for rows in ex.map(one, chans) for row in rows], self.names)
 
+    def _rows(self, slug, vid):
+        return [(sec, c) for c in _video_chunks(self.ctx, slug, vid) if (sec := _ts_seconds(c.get("timestamp"))) is not None]
+
+    def around(self, c, before, after):
+        """The lines of a passage's video, and the places in it from `before` lines before the passage to `after` lines after it."""
+        if not self._may_read(c["_slug"], c["video_id"]):
+            return [], []
+        rows, start = self._rows(c["_slug"], c["video_id"]), _ts_seconds(c["timestamp"]) or 0
+        at = max([i for i, (sec, _) in enumerate(rows) if sec <= start] or [0])
+        return ([x for _, x in rows], list(range(max(0, at - before), min(len(rows), at + after + 1))))
+
+    def line(self, c):
+        """The number of one line. A line inside a longer passage gets its own: citing it opens the video at that minute."""
+        n = self.number.get(c["chunk_id"])
+        if n is None or self.shown[n - 1]["chunk_id"] != c["chunk_id"] or self.shown[n - 1].get("_merged"):
+            self.shown.append(c)
+            n = self.number[c["chunk_id"]] = len(self.shown)
+        return n
+
     def _read(self, args):
         vid = str(args.get("video_id") or "").strip()
         slug = next((e[2] for e in self.ctx["catalog"] if e[5] == vid and self._may_read(e[2], vid)), None)
@@ -7608,7 +7884,7 @@ class _ArchiveDesk:
         except (TypeError, ValueError):
             minutes = AGENT_READ_MINUTES
         end = start + max(1.0, min(AGENT_READ_MAX_MINUTES, minutes)) * 60
-        rows = [(sec, c) for c in _video_chunks(self.ctx, slug, vid) if (sec := _ts_seconds(c.get("timestamp"))) is not None]
+        rows = self._rows(slug, vid)
         first = max([i for i, (sec, _) in enumerate(rows) if sec <= start] or [0])
         window = [c for sec, c in rows[max(0, first - 1):] if sec < end]
         if not window or start > rows[-1][0] + 120:
@@ -7648,12 +7924,7 @@ class _ArchiveDesk:
             c = window[0]
             lines = [f"{c['channel']} | \"{c['title']}\" ({c['date']})"]
             for c in window:
-                n = self.number.get(c["chunk_id"])
-                # a line inside a longer passage gets its own number: citing it opens the video at that minute
-                if n is None or self.shown[n - 1]["chunk_id"] != c["chunk_id"] or self.shown[n - 1].get("_merged"):
-                    self.shown.append(c)
-                    n = self.number[c["chunk_id"]] = len(self.shown)
-                lines.append(f"[{n}] {c['timestamp']} {(c.get('text') or '').strip()}")
+                lines.append(f"[{self.line(c)}] {c['timestamp']} {(c.get('text') or '').strip()}")
             lines.append("(It goes on.)" if more else "(End of the transcript.)")
             return "\n".join(lines)
         if not found:
