@@ -5,7 +5,7 @@ import { useLang } from "../lib/i18n";
 import { moment, saidAt, type Place } from "../lib/said-at";
 import { MOVED } from "../lib/scholar-fold";
 
-// The pieces of a "By scholar" answer that take the reader to the video: the quote card with its video
+// The pieces of an answer that take the reader to the video: the quote card with its video
 // underneath, and the ▶ time links that stand in for numbered citations.
 
 /* A video's title; one that is only a number ("39") says what it is. */
@@ -212,7 +212,7 @@ export function MomentCard({ lines, sources }: { lines: string[]; sources: Momen
   );
 }
 
-/* What a "By scholar" answer opens with: the first scholar's words and their video. While the answer is still
+/* What an answer opens with: the first scholar's words and their video. While the answer is still
    being written it holds the place, so the text below doesn't jump when the card arrives. */
 export function LeadCard({ lead, sources }: { lead: { name: string; quote: string[] } | null; sources: MomentSource[] }) {
   if (!lead)

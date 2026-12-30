@@ -8,9 +8,6 @@ import { jwtVerify, createRemoteJWKSet, importPKCS8, SignJWT } from "jose";
 const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "latafti";
 export const DAILY_CAP = Number(process.env.DAILY_CAP || 20);
 export const GUEST_CAP = Number(process.env.GUEST_CAP || 2); // free questions before guests must sign up
-// Chat messages are much cheaper than a Research answer, so they have their own daily allowance.
-export const CHAT_CAP = Number(process.env.CHAT_CAP || 30);
-export const GUEST_CHAT_CAP = Number(process.env.GUEST_CHAT_CAP || 5);
 // Searches an account's own Claude may run through the connector (latafti.com/mcp) per day. They make
 // no Claude call of ours, so the allowance is roomy; an admin-set `mcpCap` on the account overrides it.
 export const MCP_CAP = Number(process.env.MCP_CAP || 200);
@@ -72,12 +69,6 @@ export async function consumeDaily(uid: string, guest = false, via: Via = "websi
   return consume(uid, guest, "answer", via);
 }
 
-// The same for one chat message: its own count (chatDay/chatCount) against CHAT_CAP, or an admin-set
-// `chatCap` on the account.
-export async function consumeChat(uid: string, guest = false): Promise<{ remaining: number; cap: number }> {
-  return consume(uid, guest, "chat", "website");
-}
-
 // The same for one Claude-connector search (mcpDay/mcpCount against MCP_CAP or `mcpCap`). `gen` is the
 // connection generation the caller's token was issued under: if the account has since pressed
 // "Disconnect Claude" (which bumps `mcpGen`), the call is refused as revoked and nothing is counted.
@@ -116,10 +107,9 @@ async function countDay(uid: string, day: string, via: Via, by: 1 | -1, token: s
   }
 }
 
-export type Counter = "answer" | "chat" | "mcp";
+export type Counter = "answer" | "mcp";
 const COUNTER_FIELDS: Record<Counter, [string, string, string]> = {
   answer: ["day", "count", "cap"],
-  chat: ["chatDay", "chatCount", "chatCap"],
   mcp: ["mcpDay", "mcpCount", "mcpCap"],
 };
 
@@ -138,7 +128,7 @@ async function consume(
   const get = await fetch(`${DOC}/${uid}`, { headers: auth });
   let count = 0;
   let cap =
-    kind === "chat" ? (guest ? GUEST_CHAT_CAP : CHAT_CAP) : kind === "mcp" ? MCP_CAP : guest ? GUEST_CAP : await getDefaultCap();
+    kind === "mcp" ? MCP_CAP : guest ? GUEST_CAP : await getDefaultCap();
   if (get.ok) {
     const f = ((await get.json()) as { fields?: Record<string, { stringValue?: string; integerValue?: string }> }).fields || {};
     if (gen !== undefined && Number(f.mcpGen?.integerValue || 0) !== gen) return { remaining: -1, cap, revoked: true };

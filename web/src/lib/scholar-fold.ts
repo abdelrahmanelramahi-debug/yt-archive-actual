@@ -1,4 +1,4 @@
-// A "By scholar" answer to a practical question puts the scholars who answer it most directly first, then
+// An answer to a practical question puts the scholars who answer it most directly first, then
 // a line of only "---", then everyone else in short. The page folds that second part away (app/page.tsx);
 // the connector sends plain text, where there is nothing to fold (mcp-research.ts).
 const FOLD = /^\s*-{3,}\s*$/;

@@ -52,8 +52,8 @@ export default function PrivacyPage() {
         products, and keeps it for a limited time to detect misuse. Please
         avoid including sensitive personal information in your questions. Answers link to public YouTube
         videos at the cited moments; opening a link takes you to YouTube under its own terms and privacy
-        policy. Answers in the &ldquo;By scholar&rdquo; style also show each video&rsquo;s preview picture, which
-        your browser loads from YouTube&rsquo;s image server.
+        policy. Answers also show each video&rsquo;s preview picture, which your browser
+        loads from YouTube&rsquo;s image server.
       </p>
 
       <h2>Using La Tafti in Claude or ChatGPT</h2>

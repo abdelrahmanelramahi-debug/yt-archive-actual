@@ -1,12 +1,12 @@
 import { after, NextRequest, NextResponse } from "next/server";
-import { favouritesOrNone, verifyIdToken, consumeDaily, consumeChat, refundUse } from "../../../../lib/firebase-admin";
+import { favouritesOrNone, verifyIdToken, consumeDaily, refundUse } from "../../../../lib/firebase-admin";
 import { keep, watch } from "../../../../lib/keep-answer";
 import { withoutCost } from "../../../../lib/no-cost";
 import { allowedChannels, channelNameOverrides } from "../../../../lib/channels";
-import { trialStyle } from "../../../../lib/trial-style";
+import { ASK_STYLE, SAVED_STYLE } from "../../../../lib/answer-style";
 
 // Streams the brain's Server-Sent Events straight through to the browser. Runs server-side only,
-// so the brain URL + key never reach the client. The page falls back to /api/ask on any failure.
+// so the brain URL + key never reach the client.
 // (A POST handler is always dynamic, so no route-segment config is needed — and this Next build
 // rejects `runtime`/`dynamic` exports under cacheComponents.)
 
@@ -22,7 +22,7 @@ const updating = () =>
   );
 
 export async function POST(req: NextRequest) {
-  // only signed-in users, within their daily allowance (same rule as /api/ask)
+  // only signed-in users, within their daily allowance
   const auth = await verifyIdToken(req.headers.get("authorization"));
   if (!auth) return NextResponse.json({ error: "Please sign in to ask." }, { status: 401 });
   const uid = auth.uid;
@@ -32,12 +32,8 @@ export async function POST(req: NextRequest) {
     channels?: string[];
     speakers?: string[];
     mode?: string;
-    style?: string;
     searched?: string | null; // whose talks, in words, for the saved answer
-    cand_max?: number;
-    answer_max?: number;
     chat?: boolean;
-    history?: { role?: unknown; content?: unknown }[];
   } = {};
   try {
     body = await req.json();
@@ -51,37 +47,25 @@ export async function POST(req: NextRequest) {
   const channels = Array.isArray(body?.channels) ? body.channels : undefined;
   const speakers = Array.isArray(body?.speakers) ? body.speakers : undefined; // searched within the channels below
   const mode = typeof body?.mode === "string" ? body.mode : undefined;
-  const style = trialStyle(typeof body?.style === "string" ? body.style : undefined, auth.admin);
-  // chat mode: one message in a conversation (its own, cheaper daily allowance). The earlier turns
-  // come from the page; the brain re-checks and clips them, so this only bounds the size.
-  const chat = body?.chat === true;
-  const history = chat && Array.isArray(body?.history)
-    ? body.history
-        .slice(-12)
-        .filter((h) => (h?.role === "user" || h?.role === "assistant") && typeof h?.content === "string")
-        .map((h) => ({ role: h.role as string, content: (h.content as string).slice(0, 8000) }))
-    : undefined;
-  // the "custom" depth (admin only): moments + answer length. Honoured only for admins; the brain
-  // clamps them. Non-admins can't widen their own budget by hand-crafting a request.
-  const candMax = auth.admin && Number.isFinite(body?.cand_max) ? Math.round(body.cand_max as number) : undefined;
-  const answerMax = auth.admin && Number.isFinite(body?.answer_max) ? Math.round(body.answer_max as number) : undefined;
+  // a page left open since the site had a Chat: its messages would come out as full answers
+  if (body?.chat === true) {
+    return NextResponse.json({ error: "Chat is no longer part of La Tafti. Reload the page to ask your question." }, { status: 410 });
+  }
 
   // reserve one of today's free answers before spending on Claude (cap is per-account)
   try {
-    const res = chat ? await consumeChat(uid, auth.anon) : await consumeDaily(uid, auth.anon);
+    const res = await consumeDaily(uid, auth.anon);
     if (res.remaining < 0) {
       if (auth.anon) {
         return NextResponse.json(
-          { error: `You've used your ${res.cap} free ${chat ? "chat messages" : "questions"}. Sign in or create an account to keep going.`, guest: true },
+          { error: `You've used your ${res.cap} free questions. Sign in or create an account to keep going.`, guest: true },
           { status: 429 }
         );
       }
       return NextResponse.json(
         {
           limit: res.cap,
-          error: chat
-            ? `You've used your ${res.cap} chat messages for today. They reset at midnight (UTC) — Research still works.`
-            : `You've used your ${res.cap} free answers for today. They reset at midnight (UTC).`,
+          error: `You've used your ${res.cap} free answers for today. They reset at midnight (UTC).`,
         },
         { status: 429 }
       );
@@ -124,15 +108,12 @@ export async function POST(req: NextRequest) {
         speakers,
         prefer: prefer.length ? prefer : undefined, // the scholars this account starred
         mode,
-        style,
+        style: ASK_STYLE,
         channel_names: Object.keys(names).length ? names : undefined,
-        cand_max: chat ? undefined : candMax,
-        answer_max: chat ? undefined : answerMax,
-        ...(chat ? { chat: true, history } : {}),
       }),
     });
     if (!r.ok || !r.body) {
-      await refundUse(uid, chat ? "chat" : "answer");
+      await refundUse(uid, "answer");
       if (r.status >= 500) return updating();
       const data = await r.json().catch(() => ({ error: "The brain returned an unexpected response." }));
       return NextResponse.json(data, { status: r.status || 502 });
@@ -141,12 +122,8 @@ export async function POST(req: NextRequest) {
     // counted, and one whose page closed is still saved
     const { stream, seen } = watch(r.body);
     after(async () => {
-      if (chat) {
-        if (seen.end === "error") await refundUse(uid, "chat");
-        return;
-      }
       const searched = typeof body.searched === "string" ? body.searched.slice(0, 300) : null;
-      await keep(uid, seen, { q: question, style, searched, admin: auth.admin });
+      await keep(uid, seen, { q: question, style: SAVED_STYLE, searched, admin: auth.admin });
     });
     return new Response(auth.admin ? stream : withoutCost(stream), {
       status: 200,
@@ -157,7 +134,7 @@ export async function POST(req: NextRequest) {
       },
     });
   } catch {
-    await refundUse(uid, chat ? "chat" : "answer");
+    await refundUse(uid, "answer");
     return updating();
   }
 }

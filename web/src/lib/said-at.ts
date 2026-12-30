@@ -1,6 +1,6 @@
 // Where in a video some quoted words are said. The archive keeps speech in lines of about a minute, so
 // the time is worked out from how far into their line the words fall, less a few seconds' lead-in.
-// Used by the page's "By scholar" answers and by the connector's Research answers.
+// Used by the page's answers and by the connector's Research answers.
 
 type Line = { ts?: string | null; text?: string };
 // `at` is where the answer's own quote from it is said, once worked out (see placeQuotes)
