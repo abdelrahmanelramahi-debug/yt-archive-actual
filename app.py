@@ -6919,7 +6919,7 @@ HEAD_PLAN_PROMPT = """Someone asks an archive of Islamic lectures and Q&A, most 
 
 Write {n} searches for passages that answer it: two on the exact situation, two with it in the plain words different callers would use, and two on the general rule behind it.
 Give each 5 to 8 Arabic terms without harakat. The Arabic transcripts match exact words only, and long phrases rarely match, so make most terms one or two words: the fiqh term, the wording of a hadith on it, the everyday noun and the everyday verb. A term also finds longer words that begin with it, with or without ال, but not other forms, so when a noun's plural is a different shape (مسجد, مساجد) give both. Don't repeat the same terms across the searches: the second of each pair says it with other words, such as another name for the thing or another verb. Keep each query under 12 words.
-Then give the 2 to 4 things that make the question what it is (the object, what is done with it, the situation), the most particular first. For each, list the single words a speaker might use for it: the Arabic singular and plural, other common names, the verb in two or three forms and its noun, and the English word. A passage that mentions several of these things is read first, so leave out words so general that they are in every lesson.
+Then give the 2 to 4 things that make the question what it is (the object, what is done with it, the situation), the most particular first. For each, list the single words a speaker might use for it, in Arabic first, whatever language the question is in: the Arabic singular and plural, other common names, the verb in two or three forms and its noun, and last the English word. A passage that mentions several of these things is read first, so leave out words so general that they are in every lesson.
 If the question names a scholar from this list, give his id. Otherwise leave scholars empty.
 
 id | name
@@ -6977,10 +6977,23 @@ def _head_find(ctx, q, desk, timing, each=False):
     pool in which the scholars who speak most crowd out the rest; `theirs` is then {scholar: places in the pool}."""
     anth, model, usd = ctx["anth"].with_options(timeout=HEAD_TIMEOUT, max_retries=0), ctx["settings"]["tag_model"], 0.0
     t = time.monotonic()
-    plan, cost = call_claude_tool(anth.with_options(max_retries=1), model, HEAD_PLAN_PROMPT.format(
-        q=q, n=HEAD_SEARCHES, people="\n".join(f"{i} | {name}" for i, name in desk.people.items())),
-        HEAD_PLAN_TOOL, 1500, **_no_thinking(model))
+    prompt = HEAD_PLAN_PROMPT.format(q=q, n=HEAD_SEARCHES, people="\n".join(f"{i} | {name}" for i, name in desk.people.items()))
+    plan, cost = call_claude_tool(anth.with_options(max_retries=1), model, prompt, HEAD_PLAN_TOOL, 1500, **_no_thinking(model))
     usd += cost
+
+    def in_arabic(plan):
+        groups = [g for g in plan.get("things") or [] if isinstance(g, list)]
+        return all(any(re.search("[ء-ي]", w) for w in _mcp_strs(g, 12, 40)) for g in groups)
+
+    again = not in_arabic(plan)
+    if again:  # with English words alone, every scholar who speaks Arabic drops behind those who speak English
+        try:
+            better, cost = call_claude_tool(anth, model, prompt + "\nEvery list of things needs its Arabic words.", HEAD_PLAN_TOOL, 1500, **_no_thinking(model))
+            usd += cost
+            if better.get("things") and in_arabic(better):
+                plan = {**plan, "things": better["things"]}
+        except Exception as e:
+            print(f"head start: the second plan failed: {type(e).__name__}", flush=True)
     who = [i for i in _mcp_strs(plan.get("scholars"), 5, 120) if i in desk.people]
     asked = plan.get("searches")
     if isinstance(asked, str):  # the list written out as text
@@ -6995,7 +7008,7 @@ def _head_find(ctx, q, desk, timing, each=False):
     lost = not searches and words
     if lost:  # it happens that only the things come back: searches made of them are far better than no head start
         searches = [{"query": q, "arabic_terms": terms[:12], "scholars": who} for terms in (list(dict.fromkeys(w for g in words for w in g[k::2])) for k in range(2)) if terms]
-    timing.append(("plan" + (", no searches" if lost else "") + "".join(f" ({', '.join(_mcp_strs(g, 12, 40))})" for g in (plan.get("things") or [])[:4] if isinstance(g, list)), time.monotonic() - t))
+    timing.append(("plan" + (", asked twice" if again else "") + (", no searches" if lost else "") + "".join(f" ({', '.join(_mcp_strs(g, 12, 40))})" for g in (plan.get("things") or [])[:4] if isinstance(g, list)), time.monotonic() - t))
     if not searches:
         return None, usd
     # A passage that speaks of the object, the act and the situation together is far likelier to be about this

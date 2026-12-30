@@ -256,6 +256,26 @@ class ByScholar(unittest.TestCase):
             self.assertTrue(all(s["arabic_terms"] for s in run))
             self.assertEqual("no searches" in timing[0][0], count == 2)
 
+    def test_a_plan_with_english_words_only_is_asked_for_again(self):
+        english, arabic = [["mask"], ["prayer"]], [["كمامة", "mask"], ["صلاة"]]
+        searches = [{"query": "mask in prayer", "arabic_terms": ["كمامة"]}]
+        for first, second, calls, used in ((arabic, None, 1, "كمامة"), (english, arabic, 2, "كمامة"), (english, english, 2, "(mask)"), (english, TimeoutError("slow"), 2, "(mask)")):
+            asked, timing = [], []
+            desk = mock.Mock(people={}, prefer=[])
+            desk.run = lambda *_a: ("", [])
+
+            def plan(*_a, first=first, second=second, asked=asked, **_k):
+                asked.append(1)
+                things = first if len(asked) == 1 else second
+                if isinstance(things, Exception):
+                    raise things
+                return {"searches": searches, "things": things, "scholars": []}, 0.001
+            with mock.patch.object(app, "call_claude_tool", plan):
+                app._head_find({"anth": mock.Mock(), "settings": {"tag_model": "m"}}, "mask in prayer", desk, timing)
+            self.assertEqual(len(asked), calls)
+            self.assertIn(used, timing[0][0])
+            self.assertEqual("asked twice" in timing[0][0], calls == 2)
+
     def test_an_opening_without_numbers_is_checked_against_the_sections(self):
         text = "Sheikh One says valid.\n\n## Sheikh One\nValid.\n\n> the stronger view [1]\n\n## Sheikh Two\nValid.\n\n> صلاته صحيحة [2]"
         out, asked, c = self.checked(text, self.said((1, "change", "Sheikh One leans to valid.")), pieces=True)
