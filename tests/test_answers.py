@@ -90,6 +90,22 @@ class Near(unittest.TestCase):
         self.assertEqual({c["text"].split()[0] for c in self.desk.shown}, {"if", "his", "it"})
         self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
 
+    def test_the_writer_gets_the_words_after_the_last_minute_read(self):
+        """A condition can be the first words of a minute the quick model wasn't given."""
+        with mock.patch.object(app, "NEAR_WIDE", 0), mock.patch.object(app, "NEAR_PLACES", 1), mock.patch.object(app, "_near_find", wraps=app._near_find):
+            who = [x for x in app._near_find(self.ctx, "q", self.desk) if x["id"] == "two"][0]
+            for c, _ in who["pieces"]:
+                c["_seen"] = c["n"] == 1
+            create = self.picks(self.mark)
+            with mock.patch.object(app, "claude_cost", return_value=0.001):
+                marks, _ = app._near_pick(self.ctx, "q", who)
+        self.assertNotIn("cover next time", create.call_args[1]["messages"][0]["content"])
+        self.assertEqual(marks["ruling"], [2])  # its place among all his pieces, the unread ones too
+        card = app._near_cards([(who, marks)])[0][0][2]
+        self.assertIn("] he asks if it is valid", card)
+        self.assertIn("(ruling) his prayer is valid", card)
+        self.assertIn("] but he must cover next time", card)
+
     def test_a_starred_scholar_comes_first(self):
         self.desk.prefer = ["three"]
         text, _ = self.answer()

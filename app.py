@@ -7596,7 +7596,7 @@ Reply with only this, in {language}, no notes, every scholar once, in the order 
 ## number
 NAME (only for a number marked as a channel) the speaker's name, from the title of the video his ruling is in
 FIT 3, 2 or 1
-POSITION his ruling in one sentence, told as his (as "He says..." in {language}), 50 words at most, with every condition or exception that could change what the asker does, each tied to what he tied it to, wherever in the pieces it stands. An exception is told as one ("he forbids it, except for ..."), and with what he allows or asks for instead. If he was asked about another case than the asker's, the sentence says which ("Asked about a woman in ihram, he says..."); never join rulings on two cases as if they were one. The ruling and its conditions only, no reasons or proofs. "Don't" is not "need not", "better" is not "must", "maybe" is not "is". End with the [numbers] it rests on
+POSITION his ruling in one sentence, told as his (as "He says..." in {language}), 50 words at most, with every condition or exception that could change what the asker does, and the place, time or way it holds for (at the grave, not from afar), each tied to what he tied it to, wherever in the pieces it stands. An exception is told as one ("he forbids it, except for ..."), and with what he allows or asks for instead. If he was asked about another case than the asker's, the sentence says which ("Asked about a woman in ihram, he says..."); never join rulings on two cases as if they were one. The ruling and its conditions only, no reasons or proofs. "Don't" is not "need not", "better" is not "must", "maybe" is not "is". End with the [numbers] it rests on
 QUOTE a-b | first 4 words ... last 4 words      (the pieces, one to three in a row, and the one or two sentences in them that carry the ruling in his own words, 30 words at most, starting and ending where his sentence does; words copied exactly)
 MEANING a faithful translation of that whole quote into {language}, or - if it is already in it
 POINT one short sentence with a reason, proof or practical advice of his that isn't in your sentence, told as his, with its [numbers]      (only for the two whose ruling on this very case is clearest, one each; leave it out if there is none)
@@ -7643,7 +7643,9 @@ def _near_fits(ctx, q, desk):
 
 
 def _near_find(ctx, q, desk):
-    """The closest scholars, each with the numbered pieces of his talks to read: [{id, name, person, pieces: [(line, words)]}]."""
+    """The closest scholars, each with the pieces of his talks: [{id, name, person, pieces: [(line, words)]}].
+    The minute before and after what the quick model reads comes along unread (`_seen` False): a ruling's "at the grave" or
+    "unless nobody prayed over him" can be the first words of the next minute, and the writer must have them."""
     import numpy as np
     vec = _ar_query_vecs([q])
     if vec is None:
@@ -7686,7 +7688,10 @@ def _near_find(ctx, q, desk):
             a, b = (1, 2) if j < NEAR_WIDE else (0, 1)
             talk = video(slug, vid)
             lines += [x for x in ((slug, vid, n) for n in range(max(0, at - a), min(len(talk), at + b + 1))) if x not in lines]
-        lines = _apply_channel_names(ctx, q, [{**video(slug, vid)[n], "_at": n} for slug, vid, n in lines], desk.names)
+        read, order = set(lines), list(dict.fromkeys(x[:2] for x in lines))  # each talk's minutes together, in the order he said them
+        lines = sorted({(slug, vid, n) for slug, vid, at in lines for n in (at - 1, at, at + 1) if 0 <= n < len(video(slug, vid))},
+                       key=lambda x: (order.index(x[:2]), x[2]))
+        lines = _apply_channel_names(ctx, q, [{**video(*x[:2])[x[2]], "_at": x[2], "_seen": x in read} for x in lines], desk.names)
         pieces = []
         for c in lines:
             words = (c.get("text") or "").split()
@@ -7700,9 +7705,10 @@ def _near_find(ctx, q, desk):
 
 
 def _near_pick(ctx, q, who):
-    """What the quick model marks in one scholar's pieces, or None: (marks, usd)."""
+    """What the quick model marks in one scholar's pieces, as places in `pieces` counted from 1, or None: (marks, usd)."""
     model, usd, out, last = ctx["settings"]["tag_model"], 0.0, [], None
-    for i, (c, words) in enumerate(who["pieces"], 1):
+    seen = [i for i, (c, _) in enumerate(who["pieces"], 1) if c["_seen"]]
+    for i, (c, words) in enumerate((who["pieces"][k - 1] for k in seen), 1):
         if last is None or c["video_id"] != last["video_id"]:
             out.append(f'VIDEO "{c["title"]}"')
         elif c["_at"] > last["_at"] + 1:
@@ -7726,8 +7732,9 @@ def _near_pick(ctx, q, who):
             continue
         if marks["case"] > 1 and not marks["ruling"]:  # he rules on it, but the place isn't named
             continue
-        if all(0 < n <= len(who["pieces"]) for k in ("asked", "ruling", "ruling2", "limits", "against") for n in marks[k]):
-            return marks, usd
+        places = [k for k, x in marks.items() if isinstance(x, list)]
+        if all(0 < n <= len(seen) for k in places for n in marks[k]):
+            return {**marks, **{k: [seen[n - 1] for n in marks[k]] for k in places}}, usd
     return None, usd
 
 
@@ -7751,7 +7758,7 @@ def _near_cards(read):
                         kind.setdefault(i, "")
 
         add(marks["ruling"][:6], "ruling", 1, 4)
-        add(marks["ruling2"][:4], "ruling", 1, 2)
+        add(marks["ruling2"][:4], "ruling", 1, 4)
         add(marks["asked"][-2:], "asked")
         for n in marks["limits"][:12]:
             add([n], "limit", 0, 1)
@@ -7866,7 +7873,7 @@ def _near_answer(ctx, q, desk, timing):
             continue
         at = numbers[p["quote"][0]][0]  # the pieces in a row from the first, inside one line, since a link opens one line
         row = [n for i, n in enumerate(p["quote"][:3]) if n == p["quote"][0] + i and numbers[n][0]["chunk_id"] == at["chunk_id"]]
-        line = lambda n: desk.line({k: v for k, v in numbers[n][0].items() if k != "_at"})
+        line = lambda n: desk.line({k: v for k, v in numbers[n][0].items() if k not in ("_at", "_seen")})
         lined = lambda x: re.sub(r"(?:\s*\[\d+\])+", lambda m: "".join(f" [{n}]" for n in dict.fromkeys(line(int(x)) for x in re.findall(r"\d+", m[0]))), x)
         quote, whole = " ".join(numbers[n][1] for n in row), lined(p["position"])
         quote = _one_quote(p["words"], 0, {0: " ".join((at.get("text") or "").split())})[1] or " ".join(quote.split()[:2 * NEAR_PIECE])
