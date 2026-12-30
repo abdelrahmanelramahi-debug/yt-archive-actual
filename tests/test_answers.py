@@ -1,4 +1,5 @@
 """How the terminal's and the website's answers are built and checked, with a stand-in for Claude."""
+import io
 import json
 import sys
 import threading
@@ -539,6 +540,70 @@ class Quotes(unittest.TestCase):
         text, _ = self.ask("completely different words altogether")
         self.assertIn("NOT FOUND", text)
         self.assertNotIn("Around", text)
+
+
+class Listening(unittest.TestCase):
+    """Where two uploads of one talk are captioned with opposite rulings, check_quotes has the line listened to."""
+    ONE = "نعم اذا اراد الحاج ان يدخل في النسك فانه يجوز له ان يقول هذا اللفظ عند الاحرام ثم يلبي بعد ذلك مع الناس"
+    TWO = ONE.replace("فانه يجوز", "فانه لا يجوز")
+    QUOTE = "فانه يجوز له ان يقول هذا اللفظ"
+
+    def ask(self, heard, two=TWO, channels=None, quote=QUOTE):
+        rows = {"aaaaaaaaaaa": self.ONE, "bbbbbbbbbbb": two}
+        ctx = {"catalog": [("k", "Lesson", s, "Sheikh", "2024", v) for s, v in (("ch", "aaaaaaaaaaa"), ("ch2", "bbbbbbbbbbb"))],
+               "copies": {"aaaaaaaaaaa": [(0, 600, 5, "bbbbbbbbbbb")]}}
+        lines = lambda _c, v, *_: [{"ts": "0:01:00", "text": rows[v]}, {"ts": "0:02:00", "text": "ثم انتقل الى باب اخر"}]
+        listen = mock.Mock(side_effect=lambda v, s: heard)
+        with mock.patch.object(app, "full_transcript", lines), mock.patch.object(app, "_listen_to", listen), \
+                mock.patch.object(app, "_channel_name_map", lambda *_: {}):
+            text, err = app._mcp_quotes(ctx, {"quotes": [{"video_id": "aaaaaaaaaaa", "quote": quote}]}, channels, None)
+        self.assertFalse(err)
+        return text.split("The minutes around")[0], listen.call_count
+
+    def test_heard_as_quoted(self):
+        text, calls = self.ask("فإنه يجوز له أن يقول هذا اللفظ عند الإحرام")
+        self.assertEqual(calls, 2)
+        self.assertIn("captioned differently", text)
+        self.assertNotIn("UNCLEAR", text)
+
+    def test_heard_as_the_other_upload_or_not_at_all(self):
+        for heard in ("فإنه لا يجوز له أن يقول هذا اللفظ عند الإحرام", "كلام آخر تماما", None):
+            self.assertIn("UNCLEAR", self.ask(heard)[0])
+
+    def test_silent_without_a_clash(self):
+        for case in ({"two": self.ONE}, {"two": self.ONE.replace("الناس", "القوم")}, {"channels": ["ch"]}, {"quote": "ثم يلبي بعد ذلك مع الناس"}):
+            text, calls = self.ask("", **case)
+            self.assertEqual((calls, "captioned differently" in text), (0, False), case)
+
+    def test_a_ruling_said_twice_is_no_clash(self):
+        text, calls = self.ask("", two=self.ONE.replace("يجوز له", "يجوز يجوز له"))
+        self.assertEqual(calls, 0)
+        words = "يعني لا يلزم ذلك لا يلزم ان يصلي".split()
+        self.assertTrue(app._said_twice(words, 4, 6, []))
+        self.assertFalse(app._said_twice("يعني يلزم ذلك لا يلزم ان يصلي".split(), 3, 5, []))
+
+    def test_other_word_for_the_same_no(self):
+        self.assertEqual(app._ruling_sense(["ما", "يجوز"]), app._ruling_sense(["فلا", "يجوز"]))
+        self.assertEqual(app._ruling_sense(["لايجوز"]), app._ruling_sense(["لا", "يجوز"]))
+        self.assertNotEqual(app._ruling_sense(["والا", "صحيح"]), app._ruling_sense(["ولا", "صحيح"]))
+
+    def test_daily_cap_and_failures(self):
+        body = json.dumps({"candidates": [{"content": {"parts": [{"text": "نعم"}]}}],
+                           "usageMetadata": {"promptTokenCount": 2000, "candidatesTokenCount": 100}}).encode()
+        opened = mock.Mock(side_effect=lambda *a, **k: io.BytesIO(body))
+        state = {"lock": app.Lock(), "day": "", "usd": 0.0, "heard": {}}
+        with mock.patch.object(app, "_listen", state), mock.patch.object(app, "LISTEN_USD_DAY", 0.025), \
+                mock.patch.dict(app.os.environ, {"GEMINI_API_KEY": "k"}), mock.patch.object(app.urllib.request, "urlopen", opened):
+            self.assertEqual(app._listen_to("aaaaaaaaaaa", 60), "نعم")
+            self.assertAlmostEqual(state["usd"], 0.00375)
+            self.assertEqual(app._listen_to("aaaaaaaaaaa", 60), "نعم")  # remembered, not paid for again
+            self.assertEqual(opened.call_count, 1)
+            state["usd"] = 0.01
+            self.assertIsNone(app._listen_to("bbbbbbbbbbb", 60))  # would pass the cap
+            self.assertEqual(opened.call_count, 1)
+            state["usd"], opened.side_effect = 0.0, OSError("down")
+            self.assertIsNone(app._listen_to("bbbbbbbbbbb", 60))
+            self.assertEqual(state["usd"], app.LISTEN_USD_CALL)
 
 
 if __name__ == "__main__":
