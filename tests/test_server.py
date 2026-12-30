@@ -32,8 +32,8 @@ data = app.cpaths(ch)["data"]
 data.mkdir(parents=True)
 with open(data / "chunks.jsonl", "w", encoding="utf-8") as f:
     for cid, ts, text in json.loads(sys.argv[1]):
-        f.write(json.dumps({"chunk_id": cid, "video_id": "vid00000001", "title": "درس", "date": "2026-01-01",
-                            "timestamp": ts, "url": "https://youtu.be/vid00000001", "text": text}) + "\\n")
+        f.write(json.dumps({"chunk_id": cid, "video_id": cid[:11], "title": "درس", "date": "2026-01-01",
+                            "timestamp": ts, "url": "https://youtu.be/" + cid[:11], "text": text}) + "\\n")
 app.kw_index_channel(ch)
 print("SLUG=" + ch["slug"])
 """
@@ -90,8 +90,8 @@ class Server(unittest.TestCase):
         self.env = {"PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}", "HOME": str(self.dir),
                     "PYTHONUTF8": "1", "HF_HUB_OFFLINE": "1", "BRAIN_KEY": "test-key"}
 
-    def make_data(self):
-        r = subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(CHUNKS)], cwd=self.dir, env=self.env,
+    def make_data(self, chunks=CHUNKS):
+        r = subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(chunks)], cwd=self.dir, env=self.env,
                            capture_output=True, text=True, encoding="utf-8")
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.split("SLUG=")[1].strip()
@@ -177,6 +177,25 @@ class Server(unittest.TestCase):
                                        "arguments": {"query": "praying in shoes", "arabic_terms": ["صلاه بالحذاء"]}})
         self.assertFalse(found["is_error"], found)
         self.assertIn("vid00000001", found["text"])
+
+    def test_a_hidden_video_is_not_found(self):
+        slug = self.make_data([*CHUNKS, ("vid00000002_0000", "0:00", "تجوز الصلاة بالحذاء")])
+
+        def boot(hidden):
+            (self.dir / "deploy" / "hidden_videos.json").write_text(json.dumps(hidden), encoding="utf-8")
+            moments = self.boot(ANTHROPIC_API_KEY="not-a-real-key")["moments"]
+            texts = [self.get("/mcp/call", {"tool": tool, "arguments": args})["text"] for tool, args in (
+                ("search_lectures", {"query": "praying in shoes", "arabic_terms": ["صلاه بالحذاء"]}),
+                ("find_videos", {"titles": ["درس"]}))]
+            return moments, [[v in text for v in ("vid00000001", "vid00000002")] for text in texts]
+
+        self.assertEqual(boot({}), (3, [[True, True]] * 2))
+        self.stop()
+        self.assertEqual(boot({slug: ["vid00000001"]}), (1, [[False, True]] * 2))
+        # nothing was deleted: its transcript still opens from an old answer, and off the list it is found again
+        self.assertEqual(len(self.get(f"/transcript?video_id=vid00000001&slug={slug}")["lines"]), 2)
+        self.stop()
+        self.assertEqual(boot({}), (3, [[True, True]] * 2))
 
     def test_data_from_a_private_release(self):
         slug = self.make_data()

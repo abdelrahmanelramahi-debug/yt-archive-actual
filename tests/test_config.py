@@ -72,6 +72,15 @@ class Settings(unittest.TestCase):
         ids = [p["id"] for p in people]
         self.assertEqual(len(ids), len(set(ids)), "two speakers share an id")
 
+    def test_hidden_videos(self):
+        # an id with a typo, or under the wrong slug, would quietly hide nothing
+        hidden = json.loads((ROOT / "deploy" / "hidden_videos.json").read_text(encoding="utf-8"))
+        slugs = {ch["slug"] for ch in json.loads((ROOT / "settings.json").read_text(encoding="utf-8"))["channels"]}
+        self.assertEqual(set(hidden) - slugs, set(), "no such channel")
+        ids = [v for vids in hidden.values() for v in vids]
+        self.assertEqual([v for v in ids if not re.fullmatch(r"[\w-]{11}", v)], [])
+        self.assertEqual(len(ids), len(set(ids)), "a video is listed twice")
+
 
 if __name__ == "__main__":
     unittest.main()
