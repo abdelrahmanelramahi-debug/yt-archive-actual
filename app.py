@@ -7333,6 +7333,17 @@ def _panel_seats(ctx, q, desk, found, groups, clear, first, most):
     return [k for k in clear if k in first] + chosen, usd
 
 
+def _panel_on(desk, c):
+    """(A picked passage and the one after it, whether the talk goes on)."""
+    try:
+        window, more = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": HEAD_MINUTES})[1]
+    except ValueError:
+        return [c], True
+    ids = set(c.get("_merged") or [c["chunk_id"]])
+    at = [i for i, w in enumerate(window) if w["chunk_id"] in ids]
+    return (window[at[0]:at[-1] + 2], more or at[-1] + 2 < len(window)) if at else ([c], True)
+
+
 def _panel_jobs(ctx, desk, found, given, others):
     """What each writer gets: `given` is his scholar's picked places in the pool. `others` is what else the scholar
     says on it: a condition he gave in another lesson, or the ruling itself where his reader took the wrong
@@ -7349,7 +7360,14 @@ def _panel_jobs(ctx, desk, found, given, others):
         # a place his reader picked is never left out: one that isn't read around comes first among the single passages
         new = lambda c: not set(c.get("_merged") or [c["chunk_id"]]) & set(lines)
         picked = [c for c in cs if new(c)][:PANEL_MORE]
-        extra = picked + [c for c in extra if new(c) and c not in picked][:max(0, further - len(picked))]
+        extra = [c for c in extra if new(c) and c not in picked][:max(0, further - len(picked))]
+        # with the minute after it: a passage ends in the middle of his answer, and "if he can't, there is nothing on him" comes last
+        with ThreadPoolExecutor(max_workers=PANEL_MORE) as ex:
+            for part, more in ex.map(lambda c: _panel_on(desk, c), picked):
+                if any(w["chunk_id"] not in lines for w in part):
+                    windows.append(desk.show("read", (part, more)))
+                    lines.update({w["chunk_id"]: w for w in part})
+        extra = [c for c in extra if new(c)]
         if extra:
             windows.append("Single passages from his other talks:\n\n" + desk.show("search", extra))
             lines.update({c["chunk_id"]: c for c in extra})
