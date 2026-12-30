@@ -323,6 +323,14 @@ class ByScholar(unittest.TestCase):
         job = app._panel_jobs({"by_video": {}}, desk, {"pool": pool, "picks": {}}, [[1, 2, 3, 4, 5]], [pool[5:]])[0]
         self.assertEqual(set(job[2]), {1, 2, 3, 4, 5, 6, 7, 8})
 
+    def test_a_starred_scholars_writer_gets_all_that_his_readers_picked(self):
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}"} for i in range(18)]
+        desk = mock.Mock(number={c["chunk_id"]: i for i, c in enumerate(pool, 1)}, show=lambda *_a: "")
+        desk.run = lambda _n, a: (None, ([next(c for c in pool if c["video_id"] == a["video_id"])], False))
+        for first, got in ((["One"], 18), ([], 8)):
+            job = app._panel_jobs({"by_video": {}}, desk, {"pool": pool, "picks": {}, "first": first}, [list(range(1, 19))], [[]])[0]
+            self.assertEqual(len(job[2]), got)
+
     def test_a_picked_place_comes_with_the_minute_after_it(self):
         talk = {v: [{**OTHER, "chunk_id": f"{v}_{i}", "video_id": v, "timestamp": f"{i}:00", "text": f"{v} minute {i}"} for i in range(8)] for v in "abc"}
         pool = [talk[v][3] for v in "abc"]
