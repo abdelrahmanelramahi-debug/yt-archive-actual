@@ -304,6 +304,23 @@ class ByScholar(unittest.TestCase):
             job = app._panel_jobs({"by_video": {}}, desk, {"pool": pool, "picks": {}}, [[1, 2, 3]], [[]])[0]
         self.assertEqual([t for t in job[2].values() if t[0] != "a"], ["b minute 3", "b minute 4", "c minute 3", "c minute 4"])
 
+    def test_a_ruling_in_the_position_keeps_the_number_of_a_line_he_was_given(self):
+        job = ("One", [], {4: "it is not allowed for you", 7: "out of need there is no harm"}, "[4]", True)
+        reply = "FIT: 3\nPOSITION: Not allowed, but out of need it may be written [7, 99].\nQUOTE [4]: it is not allowed for you\nMEANING: -"
+        with mock.patch.object(app, "_panel_ask", return_value=(reply, 0.01)):
+            part, _ = app._panel_write(CTX, "q", job, "", {})
+        self.assertEqual(part["position"], "Not allowed, but out of need it may be written [7].")
+        self.assertEqual(app._panel_numbers(part), [4, 7])
+
+    def test_the_timing_note_says_which_places_were_picked(self):
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": name, "timestamp": "1:05"} for i, name in enumerate(("One", "Two"))]
+        ctx, timing = {**CTX, "by_video": {(c["_slug"], c["video_id"]): [c] for c in pool}}, []
+        found = {"pool": pool, "picks": {1: "words", 2: "words"}, "close": {1, 2}, "theirs": {}, "first": []}
+        with mock.patch.object(app, "_panel_jobs", lambda _c, _d, _f, given, _o: [_Job(ns[0]) for ns in given]), \
+                mock.patch.object(app, "_panel_write", return_value=({"fit": 0, "points": []}, 0.0)):
+            app._panel_answer(ctx, "q", mock.Mock(shown=pool), found, timing)
+        self.assertRegex(timing[-1][0], r"^picked \(.*v0@65; .*v1@65\)$")
+
     def seats(self, answer, first=()):
         who = [f"s{i}" for i in range(1, 21)]
         pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": k} for i, k in enumerate(who)]

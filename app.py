@@ -7158,7 +7158,7 @@ WHO [number]: before anything else, settle whose words you are about to go by: t
 FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. Settling one part of a question with several is enough. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
-POSITION: one plain sentence with his position on exactly what was asked, with its conditions: name each one that could change the answer for the one asking, never "on conditions" alone. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking.
+POSITION: one plain sentence with his position on exactly what was asked, with its conditions: name each one that could change the answer for the one asking, never "on conditions" alone. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking. Where it gives a ruling, condition or exception that stands in another line than your QUOTE, put that line's [number] right after it, inside the sentence.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
@@ -7419,7 +7419,10 @@ def _panel_write(ctx, q, job, language, why, effort="medium"):
     for field, n, rest in _panel_fields(text):
         if field == "FIT":
             part["fit"] = int(rest[:1]) if rest[:1] in ("0", "1", "2", "3") else None
-        elif field in ("NAME", "POSITION", "MEANING"):
+        elif field == "POSITION":  # only numbers of lines he was given: a wrong one would play someone else
+            part["position"] = re.sub(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]", lambda m: "".join(
+                f" [{x}]" for x in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if x in texts), rest)
+        elif field in ("NAME", "MEANING"):
             part[field.lower()] = rest
         elif field == "QUOTE" and "quote" not in part:
             at, words = _panel_place(rest, n, texts)
@@ -7440,6 +7443,11 @@ def _panel_write(ctx, q, job, language, why, effort="medium"):
         part, more = _panel_write(ctx, q, job, language, why, "low")
         return part, cost + more
     return None, cost
+
+
+def _panel_numbers(p):
+    """Every number a part rests on: its quote's, those in its position, and its points'."""
+    return list(dict.fromkeys([p["n"], *(int(x) for x in re.findall(r"\[(\d+)\]", p["position"])), *(x[2] for x in p["points"])]))
 
 
 def _panel_section(ctx, q, p, full):
@@ -7553,6 +7561,9 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     calls = why.get("calls", [])  # what thinking and second tries cost can't be seen in the answer
     timing.append((f"panel of {len(jobs)}, ${usd:.3f} for {len(calls)} calls that wrote {sum(n for n, _ in calls)} tokens, {sum(x != 'end_turn' for _, x in calls)} cut short, {lost} lost (" + ", ".join(
         f"{job[0]} {p['fit'] if p else why.get(job[0], '-')}" for job, (p, _) in zip(jobs, written)) + ")" + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
+    # where a ruling that is missing from the answer got lost: not picked, picked for one who got no place, or picked and not written
+    at = lambda ns: " ".join(f"{c['video_id']}@{int(_ts_seconds(c['timestamp']) or 0)}" for c in (found["pool"][n - 1] for n in ns[:PANEL_READS + PANEL_MORE]))
+    timing.append(("picked (" + "; ".join(f"{k if isinstance(k, str) else k[0]}: {at(ns)}" for k, ns in groups.items() if set(ns) & found["picks"].keys()) + ")", 0.0))
     if sum(p["fit"] > 1 for p in parts) < PANEL_MIN:  # too little to say what is and isn't in the archive
         return "", usd
     t = time.monotonic()
@@ -7569,14 +7580,14 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     usd += cost
     said = {field: rest for field, _, rest in _panel_fields(text)}
     timing.append((f"verdict ${cost:.3f}", time.monotonic() - t))
-    known = {n for p in parts for n in [p["n"], *(x[2] for x in p["points"])]}
+    known = {n for p in parts for n in _panel_numbers(p)}
     verdict = re.sub(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]", lambda m: "".join(
         f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in known), _panel_verdict(said.get("VERDICT", ""))).strip()
     if not verdict:
         return "", usd
     t, check = time.monotonic(), _SourceCheck(ctx, q, desk)
     # all that a scholar's part rests on, not only the number the opening gives him: his condition may stand at another
-    theirs = [list(dict.fromkeys([p["n"], *(x[2] for x in p["points"])])) for p in parts]
+    theirs = [_panel_numbers(p) for p in parts]
     named = set(_cited_numbers(verdict, len(desk.shown)))
     verdict = check.feed(verdict, last=True, also=[n for ns in theirs if named & set(ns) for n in ns] or [ns[0] for ns in theirs]).strip()
     usd += check.usd
