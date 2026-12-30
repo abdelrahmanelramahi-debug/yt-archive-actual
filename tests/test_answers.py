@@ -22,6 +22,12 @@ CTX = {"scope": [], "kw_scope": [], "by_id": {c["chunk_id"]: c for c in LINES + 
        "settings": {"tag_model": "reader", "answer_model": "writer"}}
 
 
+class _Job(int):
+    """A writer's job that knows only its place in the pool; the timing note asks for a name."""
+    def __getitem__(self, _):
+        return str(int(self))
+
+
 class Opening(unittest.TestCase):
     def test_ratings(self):
         notes = "3 | (Sheikh One) valid [2]\n1 | (Sheikh Two) other [1, 3]\n- 2 | (Sheikh Two) near [3]\n(no rating) x [4]"
@@ -216,6 +222,21 @@ class ByScholar(unittest.TestCase):
         self.assertEqual(self.checked(two, self.said((2, "cut", "")))[0],
                          "## Sheikh One\nHe forbids it.\n\n- A reason “stronger view” [1]\n\n> scholars differ on this\n")
 
+    def test_words_said_by_a_caller_are_cut_whatever_the_reader_decides(self):
+        part = "## Sheikh One\nHe forbids it.\n\n> the stronger view [1]\n"
+        for who, out in (("caller", ""), ("host", ""), ("scholar", part)):
+            reply = json.dumps({"lines": [{"line": 2, "words": "", "speaker": who, "limit": "", "do": "leave", "text": ""}]})
+            self.assertEqual(self.checked(part, reply)[0], out)
+
+    def test_an_opening_without_numbers_is_checked_against_the_sections(self):
+        text = "Sheikh One says valid.\n\n## Sheikh One\nValid.\n\n> the stronger view [1]\n\n## Sheikh Two\nValid.\n\n> صلاته صحيحة [2]"
+        out, asked, c = self.checked(text, self.said((1, "change", "Sheikh One leans to valid.")), pieces=True)
+        self.assertEqual(out, text.replace("One says valid", "One leans to valid"))
+        opening = next(x for x in asked if "Sheikh One says valid" in x)
+        self.assertIn("[1] but the stronger view", opening)
+        self.assertIn("[2]", opening)
+        self.assertEqual(len(asked), 3)
+
     def test_a_quote_without_its_number_gets_it(self):
         part = "## Sheikh One\nValid.\n\n> but the stronger view\n> a translation\n\n> not said anywhere at all\n"
         self.assertEqual(self.checked(part, self.said())[0], part.replace("stronger view\n", "stronger view [1]\n"))
@@ -235,6 +256,37 @@ class ByScholar(unittest.TestCase):
             told = also.note()
             self.assertEqual(also.note(), "")  # said once
             return told, also.missing(answer, mock.Mock(part=lambda text: (text, 0.0)))
+
+    def test_a_writer_is_paid_for_a_doubtful_scholar_only_after_a_first_look(self):
+        names = ["Clear", "Doubt", "Empty", "Starred"]
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": name} for i, name in enumerate(names)]
+        ctx = {**CTX, "by_video": {(c["_slug"], c["video_id"]): [c] for c in pool}}
+        who = [app._head_who(ctx, c) for c in pool]
+        found = {"pool": pool, "picks": {1: "words", 2: "", 3: "", 4: ""}, "close": {1}, "theirs": {k: [i] for i, k in enumerate(who, 1)}, "first": [who[3]]}
+        looked, wrote = [], []
+
+        def look(_c, _q, job, _l):
+            looked.append(names[job - 1])
+            return names[job - 1] != "Empty", 0.001
+
+        def write(_c, _q, job, *_a):
+            wrote.append(names[job - 1])
+            return {"fit": 0, "points": []}, 0.01
+
+        with mock.patch.object(app, "_panel_jobs", lambda _c, _d, _f, given, _o: [_Job(ns[0]) for ns in given]), \
+                mock.patch.object(app, "_panel_rules", look), mock.patch.object(app, "_panel_write", write):
+            text, usd = app._panel_answer(ctx, "q", mock.Mock(shown=pool), found, [])
+        self.assertEqual((sorted(looked), sorted(wrote)), (["Doubt", "Empty"], ["Clear", "Doubt", "Starred"]))
+        self.assertAlmostEqual(usd, 0.032)
+        self.assertEqual(text, "")
+        self.assertEqual(found["off"], {1, 2, 3, 4})
+
+    def test_a_first_look_that_fails_or_is_unclear_counts_as_a_yes(self):
+        job = ("One", ["lines"], {}, "[1]", True)
+        ctx = {"settings": {"tag_model": "m"}, "anth": mock.Mock()}
+        for reply, rules in (("WHO [1]: words | his\nFIT: 0", False), ("FIT: 2", True), ("", True), (RuntimeError("busy"), True)):
+            with mock.patch.object(app, "call_claude", side_effect=[reply if isinstance(reply, Exception) else (reply, 0.001)]):
+                self.assertEqual(app._panel_rules(ctx, "q", job, "")[0], rules, reply)
 
     def test_scholars_the_writer_was_not_given_are_added(self):
         n = app.HEAD_PICKS

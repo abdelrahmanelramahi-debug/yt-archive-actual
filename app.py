@@ -65,9 +65,10 @@ EST_TRANSCRIPT = 0.0009       # codepoetry: ~$0.0009 per successfully transcribe
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50, 0.50, 2.50),
     "claude-sonnet-5-5": (2.0, 10.0, 2.0, 10.0),
+    "claude-sonnet-5-6": (2.0, 10.0, 2.0, 10.0),
     "claude-opus-5-5": (5.0, 25.0, 5.0, 25.0),
 }
-CACHE_READ = {"claude-sonnet-5-5": 0.05, "claude-opus-5-5": 0.05}  # reusing a cached prompt, as a share of the input price (else 0.1)
+CACHE_READ = {"claude-sonnet-5-5": 0.05, "claude-sonnet-5-6": 0.05, "claude-opus-5-5": 0.05}  # reusing a cached prompt, as a share of the input price (else 0.1)
 
 SEARCH_MODELS = {
     "english": "BAAI/bge-small-en-v1.5",
@@ -6825,6 +6826,7 @@ AGENT_BUDGET = {"quick": (4, 70_000), "standard": (8, 160_000), "deep": (14, 320
 AGENT_RESULTS = 24       # passages per search
 AGENT_READ_MINUTES, AGENT_READ_MAX_MINUTES = 5, 15
 AGENT_CALLS_MAX = 6      # tool calls run from one turn
+AGENT_MODEL = "claude-sonnet-5-6"  # same price as 5.5, and far better at finding what a text gets wrong
 AGENT_EFFORT = "high"     # at "medium" it searched once and wrote from that
 AGENT_MARK = "=== ANSWER ==="  # what the writer puts before the answer; anything earlier is its working
 
@@ -6857,7 +6859,8 @@ HEAD_EACH = 40           # with readers for each scholar: his passages that ment
 HEAD_EACH_MORE = 15      # and his best from the ordinary searches
 HEAD_OWN = 20            # results of each first search run on a starred scholar's talks alone
 HEAD_OWN_MORE = 100      # and how many of his passages are read beyond HEAD_EACH
-HEAD_READERS = 40        # scholars read this way at most, all at once
+HEAD_READERS = 30        # scholars read this way at most, all at once
+HEAD_READER_PICKS = 4   # each reader picks at most
 HEAD_READER_MAX = 30     # passages for one reader; a scholar with more gets two, side by side
 HEAD_TIMEOUT = 12        # seconds for one quick-model call; past it the answer goes on without a head start
 
@@ -7045,7 +7048,7 @@ def _head_find(ctx, q, desk, timing, each=False):
         try:
             data, cost = call_claude_tool(
                 anth.with_options(max_retries=1) if readers else anth, model,
-                HEAD_READER_PROMPT.format(q=q, n=PANEL_READS + 1, name=batch[0][1]["channel"], passages=passages) if readers else
+                HEAD_READER_PROMPT.format(q=q, n=HEAD_READER_PICKS, name=batch[0][1]["channel"], passages=passages) if readers else
                 HEAD_PICK_PROMPT.format(q=q, n=HEAD_PICKS // 2 if batches > 1 else HEAD_PICKS, passages=passages),
                 HEAD_PICK_TOOL, 1500, **_no_thinking(model))
         except Exception as e:
@@ -7066,9 +7069,10 @@ def _head_find(ctx, q, desk, timing, each=False):
     picks = {}
     for *_, n, p in ranked:
         picks.setdefault(n, " ".join(str(p.get("words") or "").split()) if p.get("ruling") is True else "")
+    close = {p["n"] for found in chosen for p in found if p.get("ruling") is True and p.get("fit") in (2, 3)}
     timing.append((f"{batches} readers, {batches - len(chosen)} lost" if readers else
                    "pick" if len(chosen) == batches else f"pick ({len(chosen)} of {batches} calls)", time.monotonic() - t))
-    return {"searches": searches, "pool": pool, "picks": picks, "named": bool(who), "theirs": theirs, "first": [k for k in first if k in theirs]}, usd
+    return {"searches": searches, "pool": pool, "picks": picks, "close": close, "named": bool(who), "theirs": theirs, "first": [k for k in first if k in theirs]}, usd
 
 
 def _head_clips(ctx, found):
@@ -7106,14 +7110,17 @@ def _head_text(desk, found):
 # gets a writer of his own and they all write at once, so eight scholars take no longer than one. Each sees
 # only his own scholar's words, so it can't put one man's view under another's name, and every quote is
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
-PANEL_SCHOLARS = 16      # writers at most
-PANEL_READS = 3          # stretches of transcript each gets
-PANEL_MORE = 12          # further passages of his that mention most of the question, as they are
+PANEL_SCHOLARS = {"quick": 10, "standard": 12}  # writers at most
+PANEL_DOUBT = 6          # scholars in whom the readers saw no clear ruling, looked at by the quick model before a writer is paid for
+PANEL_FULL = 4           # of these, how many read widely: the starred and those closest to the question
+PANEL_READS = 2          # stretches of transcript each of them gets
+PANEL_MORE = 6           # further passages of his that mention most of the question, as they are
+PANEL_LIGHT = (1, 2)     # the same two for the rest: the minutes around his best passage, and a few others
 PANEL_MAIN = 4           # scholars shown before the page's fold
 PANEL_MIN = 2            # fewer than this ruling on the question or nearly the same case: the searching writer takes over
 PANEL_DIRECT = 4         # with this many ruling on the case itself, general rules are left out
 PANEL_TIMEOUT = 40
-ALSO_SCHOLARS = 6        # in Standard and Deep: writers for scholars the searching writer would otherwise pass over
+ALSO_SCHOLARS = 6        # in Deep: writers for scholars the searching writer would otherwise pass over
 
 PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
 {q}
@@ -7130,10 +7137,11 @@ Below is what one speaker said, from automatic captions, as numbered lines of ab
 - Words you quote are copied letter for letter from ONE numbered line, mistakes included, with nothing joined, corrected or cut from the middle.
 
 Write only these lines, each on one line:
+WHO [number]: before anything else, settle whose words you are about to go by: the 4 to 8 words his own answer begins with, copied as they stand, then | and how you can tell that he and not the caller, the host or someone he quotes is speaking there. A caller often says what he heard or read ("it isn't obligatory, so...") on the way to his question: where nothing shows that the answer has begun, the words are the caller's. If the reply he gives is that he won't or can't answer, he has no ruling: FIT is 0.
 FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. Settling one part of a question with several is enough. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
-POSITION: one plain sentence with his position on exactly what was asked, with its main condition. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking.
+POSITION: one plain sentence with his position on exactly what was asked, with its conditions: name each one that could change the answer for the one asking, never "on conditions" alone. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
 POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence | 4 to 8 of his exact words for it
@@ -7257,26 +7265,28 @@ def _panel_position(part):
 
 
 def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None):
+    model = ctx["settings"].get("scholar_model") or AGENT_MODEL
     msg = ctx["anth"].with_options(timeout=timeout, max_retries=1).messages.create(
-        model=ctx["settings"]["answer_model"], max_tokens=6000, messages=[{"role": "user", "content": prompt}],
+        model=model, max_tokens=6000, messages=[{"role": "user", "content": prompt}],
         extra_body={"output_config": {"effort": effort, **({"format": shape} if shape else {})}})
     text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
-    return (text if msg.stop_reason == "end_turn" else ""), claude_cost(ctx["settings"]["answer_model"], msg.usage)
+    return (text if msg.stop_reason == "end_turn" else ""), claude_cost(model, msg.usage)
 
 
 def _panel_jobs(ctx, desk, found, given, others):
     """What each writer gets: `given` is his scholar's picked places in the pool. `others` is what else the scholar
     says on it: a condition he gave in another lesson, or the ruling itself where his reader took the wrong
-    passage. Those that mention most of the question first."""
+    passage. Those that mention most of the question first. After the first PANEL_FULL, a writer gets less to read."""
     jobs = []
-    for ns, extra in zip(given, others):
+    for i, (ns, extra) in enumerate(zip(given, others)):
+        reads, further = (PANEL_READS, PANEL_MORE) if i < PANEL_FULL else PANEL_LIGHT
         cs, lines, windows = [found["pool"][n - 1] for n in ns], {}, []
         for c in cs:
-            if len(windows) < PANEL_READS and c["chunk_id"] not in lines:
+            if len(windows) < reads and c["chunk_id"] not in lines:
                 window, more = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": HEAD_MINUTES})[1]
                 windows.append(desk.show("read", (window, more)))
                 lines.update({w["chunk_id"]: w for w in window})
-        extra = [c for c in extra if not set(c.get("_merged") or [c["chunk_id"]]) & set(lines)][:PANEL_MORE]
+        extra = [c for c in extra if not set(c.get("_merged") or [c["chunk_id"]]) & set(lines)][:further]
         if extra:
             windows.append("Single passages from his other talks:\n\n" + desk.show("search", extra))
             lines.update({c["chunk_id"]: c for c in extra})
@@ -7288,15 +7298,33 @@ def _panel_jobs(ctx, desk, found, given, others):
     return jobs
 
 
+def _panel_prompt(q, job, language):
+    name, windows, _, flagged, _ = job
+    return PANEL_WRITER_PROMPT.format(
+        q=q, name=name, flagged=flagged, language=language,
+        # the bare date reads as the day he said it, whatever the prompt says
+        lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows)))
+
+
+def _panel_rules(ctx, q, job, language):
+    """Whether the quick model, given the writer's own task, finds that this scholar rules on it at all: (bool, usd).
+    Its parts aren't good enough to show, but where it finds nothing there is nothing. In doubt, yes."""
+    model = ctx["settings"]["tag_model"]
+    try:
+        text, cost = call_claude(ctx["anth"].with_options(timeout=PANEL_TIMEOUT // 2, max_retries=1), model, _panel_prompt(q, job, language), 1200)
+    except Exception as e:
+        if is_credit_error(e):
+            raise
+        return True, 0.0
+    return next((rest[:1] != "0" for field, _, rest in _panel_fields(text) if field == "FIT"), True), cost
+
+
 def _panel_write(ctx, q, job, language, why, effort="medium"):
     """One scholar's part, and what it cost: None when nothing usable came back, with the reason in `why`."""
-    name, windows, texts, flagged, known = job
+    name, _, texts, _, known = job
     again = effort == "medium"
     try:
-        text, cost = _panel_ask(ctx, PANEL_WRITER_PROMPT.format(
-            q=q, name=name, flagged=flagged, language=language,
-            # the bare date reads as the day he said it, whatever the prompt says
-            lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows))), effort)
+        text, cost = _panel_ask(ctx, _panel_prompt(q, job, language), effort)
     except Exception as e:
         if is_credit_error(e):
             raise
@@ -7400,7 +7428,7 @@ class _AlsoRule:
         return "\n\n" + "\n\n".join([*fold, *late]) if late else ""
 
 
-def _panel_answer(ctx, q, desk, found, timing):
+def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     """The whole answer by the panel: (its text, usd), the text "" when too few scholars answer the question."""
     t, groups = time.monotonic(), {}
     for n in found["picks"]:  # by speaker, closest to the question first
@@ -7409,15 +7437,28 @@ def _panel_answer(ctx, q, desk, found, timing):
         return "", 0.0
     first = found["first"]  # the starred: each has a writer, who sees his best passages even where his readers chose none
     groups = {**{k: groups.get(k) or found["theirs"][k][:PANEL_READS] for k in first}, **{k: v for k, v in groups.items() if k not in first}}
-    given = list(groups.values())[:PANEL_SCHOLARS]
-    cut = [k if isinstance(k, str) else k[0] for k in list(groups)[PANEL_SCHOLARS:]]
+    most = PANEL_SCHOLARS.get(mode, PANEL_SCHOLARS["standard"])
+    # those in whom a reader saw a ruling on this or nearly the same, and the starred, get a writer. The rest fill the places left, once the
+    # quick model has found that they rule on it: most of them turn out not to
+    clear = [k for k, ns in groups.items() if k in first or found["close"] & set(ns)][:most]
+    doubt = [k for k in groups if k not in clear][:PANEL_DOUBT] if len(clear) < most else []
+    given = [groups[k] for k in clear + doubt]
+    cut = [k if isinstance(k, str) else k[0] for k in groups if k not in clear + doubt]
 
     others = [[found["pool"][n - 1] for n in found["theirs"].get(_head_who(ctx, found["pool"][ns[0] - 1]), []) if n not in ns] for ns in given]
     jobs, why = _panel_jobs(ctx, desk, found, given, others), {}  # why: scholar: why his writer gave nothing, for the timing note
     language = _agent_reminder(ctx, q)
-    write = lambda job: _panel_write(ctx, q, job, language, why)
+    def write(i):
+        if i < len(clear):
+            return _panel_write(ctx, q, jobs[i], language, why)
+        rules, seen = _panel_rules(ctx, q, jobs[i], language)
+        if not rules:
+            return {"fit": 0, "points": []}, seen
+        part, cost = _panel_write(ctx, q, jobs[i], language, why)
+        return part, seen + cost
+
     with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
-        written = list(ex.map(write, jobs))
+        written = list(ex.map(write, range(len(jobs))))
     usd = sum(cost for _, cost in written)
     lost = sum(p is None for p, _ in written)
     parts = [p for p, _ in written if p and p["fit"] > 1]
@@ -7448,7 +7489,10 @@ def _panel_answer(ctx, q, desk, found, timing):
     if not verdict:
         return "", usd
     t, check = time.monotonic(), _SourceCheck(ctx, q, desk)
-    verdict = check.feed(verdict, last=True).strip()
+    # all that a scholar's part rests on, not only the number the opening gives him: his condition may stand at another
+    theirs = [list(dict.fromkeys([p["n"], *(x[2] for x in p["points"])])) for p in parts]
+    named = set(_cited_numbers(verdict, len(desk.shown)))
+    verdict = check.feed(verdict, last=True, also=[n for ns in theirs if named & set(ns) for n in ns] or [ns[0] for ns in theirs]).strip()
     usd += check.usd
     timing.append((f"check, {check.changed} changed", time.monotonic() - t))
     main = [i for i in dict.fromkeys(int(x) for x in re.findall(r"\d+", said.get("MAIN", ""))) if 0 < i <= len(parts)]
@@ -7510,7 +7554,7 @@ def _agent_body(ctx, q, body):
     return f"{plain}\n\n{body[at.start():]}" if plain and _AGENT_OWN.search(body[:at.start()]) else body
 
 
-CHECK_TIMEOUT = 20  # seconds one check may take; the part is then shown as it was written
+CHECK_TIMEOUT = 30  # seconds one check may take; the part is then shown as it was written
 CHECK_PROMPT = """Part of an answer reports what Islamic scholars said about this question:
 {q}
 
@@ -7531,9 +7575,11 @@ A line marked (quote) shows a scholar's own words. It is wrong only when they ar
 
 Everything else is right: wording, order, what else could have been added. Most lines are right, so leave a line alone when the passages bear it out. A line that only says no answer was found, or that a rule was given about something else, is right.
 
-{which} For each:
-- "why": your own note, in a few words: for each person the line names, the words of his that bear it out, or that there are none. Nobody else reads it, so whatever you think about the line goes here.
-- "do": "leave" when it turns out to be right, "change" when it is wrong, "cut" only when it is wrong and the passages give nothing true to say in its place.
+For every line, quotes included, look first and judge after:
+- "words": for each person the line names, the 5 to 15 words in a row, copied exactly from the passages, that say what the line says; empty if there are none. For a (quote) line, the words that come right after it.
+- "speaker": who says those words, or the quote itself: "scholar", "caller" (someone asking, or telling what he did, heard or read), "host", or "reported" (the scholar telling what someone else holds). The captions rarely mark a change of speaker: go by what comes before and after, such as a greeting, someone being told to ask his question, or a reply that only starts later. If the reply is that he won't answer, there is no ruling. When you can't tell the caller from the scholar, it is "caller".
+- "limit": the condition, exception or special case he sets there, before or after, that the line leaves out and that would change what some reader does; also what he was really ruling on, where the line makes it something else. Otherwise empty. Not every detail is a limit.
+- "do": "leave" when his words bear the line out and nothing in "limit" is missing from it, "change" when it is wrong, "cut" only when it is wrong and the passages give nothing true to say in its place.
 - "text": for "change", the new line itself, which the reader sees in place of the old one, so it says only what the scholars said and nothing about the old line, the passages or your check. Write it in the line's own language, no longer than it needs, keeping its [numbers] and its “quoted words” exactly as they stand wherever they still fit. If several scholars are named, say what each one said. Otherwise empty.
 
 Lines:
@@ -7543,8 +7589,9 @@ Passages:
 {passages}"""
 CHECK_FORMAT = {"type": "json_schema", "schema": {
     "type": "object", "additionalProperties": False, "required": ["lines"], "properties": {"lines": {"type": "array", "items": {
-        "type": "object", "additionalProperties": False, "required": ["line", "why", "do", "text"], "properties": {
-            "line": {"type": "integer"}, "why": {"type": "string"}, "do": {"type": "string", "enum": ["leave", "change", "cut"]}, "text": {"type": "string"}}}}}}}
+        "type": "object", "additionalProperties": False, "required": ["line", "words", "speaker", "limit", "do", "text"], "properties": {
+            "line": {"type": "integer"}, "words": {"type": "string"}, "speaker": {"type": "string", "enum": ["scholar", "caller", "host", "reported"]},
+            "limit": {"type": "string"}, "do": {"type": "string", "enum": ["leave", "change", "cut"]}, "text": {"type": "string"}}}}}}}
 # a note on the check itself, not something to show in an answer
 _CHECK_NOTE = re.compile(r"\b(?:the|this|that) (?:line|passages?|captions?|transcript)\b|\blines? \d|(?:هذا |هذه )?(?:السطر|الأسطر|المقاطع|التفريغ)\b", re.I)
 
@@ -7563,7 +7610,7 @@ class _SourceCheck:
     def __init__(self, ctx, q, desk):
         self.ctx, self.q, self.desk = ctx, q, desk
         self.pool, self.queue, self.at = ThreadPoolExecutor(max_workers=8), [], 0
-        self.usd, self.changed = 0.0, 0
+        self.usd, self.changed, self.began = 0.0, 0, False
 
     def _passages(self, cited):
         """The cited passages with the minutes around them, each minute once, by video."""
@@ -7599,10 +7646,10 @@ class _SourceCheck:
                 rows[i] = f"{row.rstrip()} [{n}]"
         return "\n".join(rows)
 
-    def part(self, text):
-        """One part as it may be shown, and what checking it cost."""
+    def part(self, text, also=()):
+        """One part as it may be shown, and what checking it cost. `also`: numbers it rests on without citing them."""
         text = self._numbered(text)
-        cited = _cited_numbers(text, len(self.desk.shown))
+        cited = list(dict.fromkeys([*_cited_numbers(text, len(self.desk.shown)), *also]))
         if not cited:
             return text, 0.0
         head = re.match(r"## +(.+)", text)
@@ -7626,29 +7673,34 @@ class _SourceCheck:
             lines += said
         if not lines:
             return text, 0.0
+        usd = 0.0
         try:
-            reply, usd = _panel_ask(self.ctx, CHECK_PROMPT.format(
-                q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
-                which="List only the lines you looked into because they may be wrong; when all are plainly right, the list is empty." if head else "List every line.",
-                lines="\n".join(f"{i}: {'(quote) ' if i - 1 in quotes else ''}{x}" for i, x in enumerate(lines, 1)), passages=self._passages(cited)), "medium", CHECK_TIMEOUT, CHECK_FORMAT)
+            for effort in ("medium", "low"):  # no usable reply: once more, with less thinking to run out of room on
+                reply, cost = _panel_ask(self.ctx, CHECK_PROMPT.format(
+                    q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
+                    lines="\n".join(f"{i}: {'(quote) ' if i - 1 in quotes else ''}{x}" for i, x in enumerate(lines, 1)),
+                    passages=self._passages(cited)), effort, CHECK_TIMEOUT, CHECK_FORMAT)
+                usd += cost
+                if reply:
+                    break
             found = json.loads(reply)["lines"] if reply else []
         except Exception as e:  # shown as it was written
             if is_credit_error(e):
                 raise
             print(f"agent check: a part went unchecked: {type(e).__name__}: {str(e)[:200]}", flush=True)
-            return text, 0.0
+            return text, usd
         if not reply:
             print("agent check: a part went unchecked: no reply", flush=True)
         new = list(lines)
         for x in found:
-            i = x["line"] - 1
+            i, do = int(x.get("line") or 0) - 1, x.get("do") or "leave"
             if i in quotes:
-                if x["do"] == "cut":
+                if do == "cut" or x.get("speaker") in ("caller", "host"):
                     new[i] = ""
                     for at in quotes[i]:
                         rows[at] = ""
-            elif 0 <= i < len(lines) and x["do"] != "leave":
-                new[i] = "" if x["do"] == "cut" else self._fixed(lines[i], " ".join(x["text"].split()), cited)
+            elif 0 <= i < len(lines) and do != "leave":
+                new[i] = "" if do == "cut" else self._fixed(lines[i], " ".join((x.get("text") or "").split()), cited)
         cut = sum(a != b for a, b in zip(lines, new))
         self.changed += cut
         if not cut:
@@ -7675,12 +7727,21 @@ class _SourceCheck:
             new = new.rstrip(" .") + " " + " ".join(_CITE_RE.findall(old)) + "."
         return new.strip()
 
-    def feed(self, body, last=False):
-        """`body` is the answer so far. The text that is ready to be shown now; with `last`, all that is left."""
+    def feed(self, body, last=False, also=()):
+        """`body` is the answer so far. The text that is ready to be shown now; with `last`, all that is left.
+        An opening without a single number is held until the end and checked against what the sections cite: such
+        openings used to go out unchecked, and one of them gave a scholar another's view. `also`: as in `part`."""
+        self.began = True
         cuts = [m.start() for m in re.finditer(r"^(?:## |---[ \t]*$)", body, re.M) if m.start() > self.at] + ([len(body)] if last else [])
         for end in cuts:
             if end > self.at:
-                self.queue.append(self.pool.submit(self.part, body[self.at:end]))
+                if not self.at and not also and not _cited_numbers(body[:end], len(self.desk.shown)):
+                    if not last:
+                        break
+                    also = [n for part in re.split(r"^## ", body, flags=re.M)[1:] for n in _cited_numbers(part, len(self.desk.shown))[:2]]
+                    self.queue.append(self.pool.submit(self.part, body[:end], also))
+                else:
+                    self.queue.append(self.pool.submit(self.part, body[self.at:end], also if not self.at else ()))
                 self.at = end
         out = ""
         while self.queue and (last or self.queue[0].done()):
@@ -7969,7 +8030,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     error, a refusal, no answer written), the question goes to the ordinary 'moments' answer instead,
     as long as nothing has been sent yet."""
     rounds, budget = AGENT_BUDGET.get(mode or DEFAULT_MODE, AGENT_BUDGET[DEFAULT_MODE])
-    model, desk = ctx["settings"]["answer_model"], _ArchiveDesk(ctx, q, channels, speakers, channel_names, prefer)
+    model, desk = ctx["settings"].get("scholar_model") or AGENT_MODEL, _ArchiveDesk(ctx, q, channels, speakers, channel_names, prefer)
     if not desk.people:
         yield ("empty", None)
         return
@@ -7990,7 +8051,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     yield ("status", "searching")
     found, written, also = None, "", None
     try:
-        found, cost = _head_find(ctx, q, desk, timing, each=mode == "quick" and len(desk.people) > 1)
+        found, cost = _head_find(ctx, q, desk, timing, each=mode != "deep" and len(desk.people) > 1)
         usd += cost
         clips = _head_clips(ctx, found) if found else []
     except Exception as e:  # an extra: without it the model makes the first searches itself
@@ -8002,10 +8063,10 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         yield ("clips", clips)
     if found:
         yield ("status", "reading")
-        # on trial in Quick only; one man's view is one writer's work anyway
-        if mode == "quick" and not found["named"] and len(desk.people) > 1:
+        # one man's view is one writer's work anyway; Deep keeps the writer who searches for himself
+        if mode != "deep" and not found["named"] and len(desk.people) > 1:
             try:
-                written, cost = _panel_answer(ctx, q, desk, found, timing)
+                written, cost = _panel_answer(ctx, q, desk, found, timing, mode)
                 usd += cost
             except Exception as e:
                 if is_credit_error(e):
@@ -8028,7 +8089,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         if head:
             taken = len(head)
             messages = [{"role": "user", "content": [{"type": "text", "text": x} for x in (q, head, AGENT_CHECK, reminder)]}]
-            if mode != "quick" and not found["named"] and len(desk.people) > 1:
+            if mode == "deep" and not found["named"] and len(desk.people) > 1:
                 try:
                     also = _AlsoRule(ctx, q, desk, found)
                 except Exception as e:  # an extra
@@ -8047,7 +8108,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 body = _agent_body(ctx, q, text.split(AGENT_MARK, 1)[1].lstrip())
                 if body is None:
                     continue
-                if not check.at:
+                if not check.began:
                     if english and not redone and (len(body) < AGENT_HOLD or _slid_into_arabic(body)):
                         continue  # held back until its language is known; the end of the turn deals with it
                     yield ("status", "writing")
@@ -8061,10 +8122,10 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
             usd += claude_cost(model, msg.usage)
             calls = [b for b in msg.content if getattr(b, "type", "") == "tool_use"]
             timing.append((f"turn {turn + 1}: {msg.usage.output_tokens} tokens, {len(calls)} calls", time.monotonic() - t))
-            if check.at or msg.stop_reason != "tool_use" or not calls:
+            if check.began or msg.stop_reason != "tool_use" or not calls:
                 # held back above, or written without the marker line
                 body = text.split(AGENT_MARK, 1)[-1].strip()
-                if not check.at and msg.stop_reason == "end_turn" and body and desk.shown:
+                if not check.began and msg.stop_reason == "end_turn" and body and desk.shown:
                     if english and not redone and _slid_into_arabic(body):
                         redone = True
                         messages += [{"role": "assistant", "content": msg.content}, {"role": "user", "content": (
@@ -8072,7 +8133,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                             "question's language, with the same quotes and numbers, and a translation under each quote.")}]
                         continue
                     yield ("status", "writing")
-                elif check.at:
+                elif check.began:
                     body = text.split(AGENT_MARK, 1)[1].lstrip()
                 else:
                     body = ""
