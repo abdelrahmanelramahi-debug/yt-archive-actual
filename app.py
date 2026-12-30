@@ -6246,7 +6246,8 @@ def _video_words(ctx, vid, slug, allowed):
 LISTEN_MODEL = "gemini-3.8-flash"
 LISTEN_USD = (1.5, 7.5)   # dollars per million tokens in and out: the price from January 2027, twice December's
 LISTEN_USD_CALL = 0.02    # set aside for a call until its real cost is known
-LISTEN_USD_DAY = float(os.environ.get("LISTEN_USD_DAY", "0.50"))  # listening stops for the day (UTC) here; 0 turns it off
+# Off since 30 Dec 2026: on 10 fresh lines it caught 2 turned rulings but called 6 right ones unclear.
+LISTEN_USD_DAY = float(os.environ.get("LISTEN_USD_DAY", "0"))  # listening stops for the day (UTC) here; 0: no comparing either
 LISTEN_WAIT = 25          # seconds one check_quotes call waits for all its listening
 LISTEN_MAX = 3            # lines listened to in one call, each in two uploads
 LISTEN_BEFORE, LISTEN_AFTER = 9, 8  # seconds around the word
@@ -6313,6 +6314,8 @@ def _said_twice(words, i, i2, others):
 def _copy_clashes(ctx, videos, vid, a, b, allowed):
     """Where words a to b of a video are captioned with another ruling in a second upload of the same talk:
     [((video, second), (video, second), this caption's words, the other's, place of the word in each)], one per place."""
+    if not LISTEN_USD_DAY:
+        return []
     shown, times, said, _ = videos[vid]
     out, done = [], set()
     lo, hi = max(0, a - 15), min(len(said), b + 15)
