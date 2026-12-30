@@ -15,23 +15,50 @@ const WHY = `What it is for: getting an obscure question answered by a scholar t
 const SEARCHING = `1. Two or three search_lectures calls: the user's exact situation, the same in other words, and the general rule behind it. Give each 5 to 8 arabic_terms, mostly one or two words: the fiqh term, the wording of a hadith on it, and the plain words a caller would use, with the everyday verb (ينسى, يشك) and not only the noun. A singular doesn't find a plural built differently (قبر, قبور), nor the reverse: give both. Many channels match only exact Arabic words, and long phrases rarely match, so few results mean the words were too narrow, not that nothing was said.
 2. read_transcript around every passage that could bear on the answer, and around any of the further matches listed in a line each after them that could: the direct answer is sometimes there. A passage is about a minute; most come with the minute before and after it, but the ruling or its condition can lie further on, and the words can be a caller's or a view the scholar goes on to reject.
 3. Search again for what is still open, in the scholars' own wording. Look for each part of the question (is it allowed, is the prayer valid, what to do now). Before leaving a part open, search for it by itself at least twice, in different words.
-4. check_quotes, once, with every quote you are about to give, and for each other point the words it rests on. It says whether the words are really in the transcript, gives the link that opens on them, and returns the minutes around each, to go back over every ruling before you answer.`;
+4. check_quotes, once, with every quote you are about to give, and for each other point the words it rests on. It says whether the words are really in the transcript, gives the link that opens on them, and returns the minutes around each, to go back over every ruling before you answer. Give it your opening too, one entry for each scholar it names, with the quotes that carry what you say of him there.`;
 
 // Comes at the end of check_quotes' result, after the minutes around each quote: by then the answer is
 // drafted, so it is read when there is something to doubt, and by the apps that never load the instructions.
-export const RECHECK = `(Before you answer, go back over your draft once, ruling by ruling, as someone who doubts it, against the minutes given above. If you have already done this for this answer, just answer. Settle five things for each ruling:
+export const RECHECK = `(Before you answer, go back over your draft once, ruling by ruling, as someone who doubts it, against the minutes given above. If you have already done this for this answer, just answer. Settle four things for each ruling:
 1. Whose view is it: the scholar's own, or that of a caller, a student, another scholar he quotes, the book he is explaining, or a view he goes on to reject? In a lesson on a book he may set out its view at length before he gives his own. If his own isn't in these minutes, read on with read_transcript until it is.
 2. Which case is it: exactly the user's, or a neighbouring one? If neighbouring, say so in his position.
 3. Which condition, exception or "but" in these minutes is missing from what you wrote?
 4. Do the words make sense? The transcripts are automatic captions: they garble words and lose small ones, above all لا and other negations. A sentence is suspect if it is broken, if it goes against what he says around it, or if it goes against his known view or what the other scholars you found say. Then look for where he says it clearly, here or in another video. If you find nothing clear, don't state it as his ruling: give the link and say the caption is unclear there. Scholars do differ: when his words are clear, a view of his own is a real difference and stays.
-5. Who says it, in your own sentence? Every sentence that gives a ruling or tells the user what to do names the scholar who says it, the opening and a closing "So..." included. If one of them did say it, name him; if it is your own conclusion, take it out.
-Correct or take out what doesn't hold, then make the opening agree with what is left. Don't drop a ruling that does hold.)`;
+Correct or take out what doesn't hold, then make the opening agree with what is left. Don't drop a ruling that does hold.
+Now write it. Every sentence that rules or tells the user what to do names the scholar who says it and has his link, or stands in the opening with his link below. Your own conclusions, however sensible, stay out: what the matter turns on, what to find out, tell or prepare, whom to ask, a "So..." that sums up. When the last scholar has been given, the answer is over: after him comes at most the line on a part you found no answer to, then the line about AI.)`;
+
+// What the opening says of each scholar, set beside the words it rests on. A real quote passes the check
+// even when the opening credits its speaker with more than he says there, so the two are shown together.
+export function openingCheck(opening: unknown, quotes: unknown): string {
+  const given = Array.isArray(quotes) ? quotes : [quotes];
+  const rows = (Array.isArray(opening) ? opening : [])
+    .filter((o): o is Record<string, unknown> => !!o && typeof o === "object")
+    .slice(0, 12)
+    .map((o) => {
+      const nums = (Array.isArray(o.quotes) ? o.quotes : [o.quotes]).filter(
+        (n): n is number => Number.isInteger(n) && !!given[(n as number) - 1]
+      );
+      const words = nums.map((n) => {
+        const q = given[n - 1] as { video_id?: unknown; quote?: unknown };
+        return `  [${n}] ${String(q.video_id ?? "").slice(0, 100)}: "${String(q.quote ?? "").slice(0, 400)}"`;
+      });
+      return [
+        `- ${String(o.scholar ?? "").slice(0, 100)}. You say: "${String(o.says ?? "").slice(0, 500)}". It rests on:`,
+        ...(words.length ? words : ["  nothing you gave. Quote the words in which he says it, or take it out of the opening."]),
+      ].join("\n");
+    });
+  if (!rows.length) return "";
+  return `Your opening, scholar by scholar, beside the words it rests on:
+${rows.join("\n")}
+Take each of them part by part: what is allowed or not, what is owed, for whom, on which condition. Each part has to be said by him in those words or the minutes around them. What only another scholar says, or what seems to follow, is not his. For a part that isn't there, find where he says it and link that, or leave the part out.`;
+}
 
 const WRITING = `- First, one to three sentences with who answers it and what he says, naming any scholar who differs.
 - La Tafti and you only relay. Every sentence with a ruling or advice on what to do, the first above all, opens with the scholar who gives it ("Shaykh X says the prayer is valid, though he dislikes it"; «يقول الشيخ فلان إن الصلاة صحيحة»), never with "Yes", "No", "It is valid", «نعم» or «يجوز» and his name after it.
 - Then a section per scholar, most direct answer first (a scholar the user starred on La Tafti, which the search results name, comes before the others when he answers it): his position in one sentence, told as his ("He says..."); his exact words, copied from one passage in their original language, with a translation if needed and the link to the moment he says them, not the start of the discussion; then any condition or evidence he gives, told as his too ("He adds that..."), each with its link.
 - Practical questions: keep it short, three or four scholars in full, then every other scholar you already read who answers it, each in one line with a few of his words and the link (don't search only to fill this part). Disagreements: every position.
-- Last, only when it matters, one line on a part of the question you didn't find an answer to. Never open with that, and never say or hint that no scholar rules on something or that the archive has nothing on it: another search might find it. When all he gave is a general rule, say so, and leave applying it to the user and a scholar.
+- Last, only when it matters, one line on a part of the question you didn't find an answer to. Never open with that, and never say or hint that no scholar rules on something or that the archive has nothing on it: another search might find it. When all he gave is a general rule, say so and stop there: don't apply it to the user's case yourself.
+- Close with nothing of your own: no summing up, no list of what to settle, tell or prepare, no advice to ask someone. If a scholar gives such advice, it goes in his section, with his name and link.
 - End every answer drawn from La Tafti, whatever its layout or length, with this line in the user's language: "${AI_LINE}"
 - Name each condition or exception he sets that could change the answer for the user, in the opening too.
 - Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.`;
