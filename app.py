@@ -7416,7 +7416,12 @@ def _one_answer(ctx, q, desk, found, given, more, first, language, cut, groups, 
         timing.append(("opening reworded", time.monotonic() - t))
     order = list(parts)
     lead = [order.index(i) + 1 for i in range(first) if i in parts and parts[i]["fit"] > 1]
-    return _panel_page(ctx, q, opening, list(parts.values()), lead, [], kind, []), usd
+    # a starred scholar in whom both the readers and the marks found a ruling is never left out without a word
+    failed = []
+    for ns, (name, _, texts), i in list(zip(given, who, range(len(who))))[:first]:
+        if texts and i not in parts and found["picks"].keys() & set(ns):
+            failed.append((name, f"[{next((n for n in texts if f'[{n}] (ruling' in packet), next(iter(texts)))}]"))
+    return _panel_page(ctx, q, opening, list(parts.values()), lead, [], kind, failed), usd
 
 
 def _panel_numbers(p):

@@ -88,6 +88,13 @@ class OneWriter(unittest.TestCase):
         with mock.patch("builtins.print"), self.assertRaisesRegex(RuntimeError, "a writer each"):
             self.answer("", mock.Mock(side_effect=TimeoutError()))
 
+    def test_a_starred_scholar_left_out_is_named(self):
+        self.found["first"] = [app._head_who(self.ctx, self.pool[0])]
+        self.found["theirs"] = {self.found["first"][0]: [1]}
+        with mock.patch.object(app, "PANEL_MIN", 1):
+            text, _ = self.answer("Sheikh Two says it is valid [5].\n\n## 2 | " + self.GOOD.split("## 2 | ")[1])
+        self.assertIn("\n\nSheikh One speaks about this too, but his words couldn't be summed up this time: listen to him here [2].\n\n## Sheikh Two", text)
+
     def test_short_quotes_are_shown_whole(self):
         line = {5: "one two three four five six and four five six seven eight"}
         for words, said in (("one two three four ... three four five six", "one two three four five six"),
