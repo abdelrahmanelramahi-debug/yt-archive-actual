@@ -75,6 +75,35 @@ class Copies(unittest.TestCase):
         self.write(first=talk(1, 10), again=recaption(talk(1, 10), 5))
         self.assertEqual(len(app.find_copies([self.ch])), 1)
 
+    def test_taking_videos_out_never_switches_which_copy_is_shown(self):
+        raw = app.cpaths(self.ch)["raw"]
+        raw.mkdir(parents=True)
+
+        def save(vid, minutes):
+            app.write_json(raw / f"{vid}.json", {"title": vid, "date": "2026-01-01", "durationSeconds": 60 * len(minutes),
+                                                 "segments": [{"start": i * 60, "text": " ".join(m)} for i, m in enumerate(minutes)]})
+
+        for i in range(9):
+            save(f"a{i}", talk(100 + i, 6))  # these come first in the list
+        for i in range(8):  # the same talk twice, just as long: only its place in the list told them apart
+            save(f"t{i}x", talk(i, 10))
+            save(f"t{i}y", talk(i, 10))
+        with mock.patch.object(app, "NESTS_PATH", self.out / "nests.json"):
+            app.auto_nest({"channels": [self.ch]})
+            hidden = app.nested_clip_ids()
+            self.assertEqual(len(hidden), 8)
+            for i in range(9):
+                (raw / f"a{i}.json").unlink()
+                app.auto_nest({"channels": [self.ch]})
+                self.assertEqual(app.nested_clip_ids(), hidden, f"after taking out a{i}")
+            # the copy shown is kept even where the other would win on a fresh start
+            app.apply_nests([{"primary": {"vid": f"t{i}y"}, "members": [{"vid": f"t{i}x"}]} for i in range(8)])
+            app.auto_nest({"channels": [self.ch]})
+            self.assertEqual(app.nested_clip_ids(), {f"t{i}x" for i in range(8)})
+            save("t0x", talk(0, 12))  # a fuller copy still takes over
+            app.auto_nest({"channels": [self.ch]})
+            self.assertIn("t0y", app.nested_clip_ids())
+
     def test_a_missing_or_broken_file_means_no_copies(self):
         self.assertEqual(app._load_copies({}, {}), {})
         app.COPIES_PATH.parent.mkdir()

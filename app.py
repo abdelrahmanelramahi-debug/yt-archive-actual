@@ -8671,9 +8671,11 @@ def find_duplicates(channels, contain=0.80, min_shared=10, min_distinct=15, prog
     for ia, ib in flagged:
         members[find(ia)].add(ia)
         members[find(ib)].add(ib)
-    groups = []
+    groups, hidden = [], nested_clip_ids()
     for idxs in members.values():
-        g = sorted((items[i] for i in idxs), key=lambda x: (x["words"], x["dur"]), reverse=True)
+        # the fullest comes first; between equals the one shown now stays, since the other would be missing from
+        # the search by meaning until it's paid for
+        g = sorted((items[i] for i in idxs), key=lambda x: (-x["words"], -x["dur"], x["vid"] in hidden, x["vid"]))
         groups.append({"primary": g[0], "members": g[1:]})
     groups.sort(key=lambda gr: len(gr["members"]), reverse=True)
     return groups
