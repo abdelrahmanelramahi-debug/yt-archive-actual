@@ -62,7 +62,9 @@ class Near(unittest.TestCase):
     def mark(prompt):  # the piece with the word "valid", or the one on standing; or a quote
         if "HIS WORDS:" in prompt:
             w = prompt.split("HIS WORDS: ")[1].split()
-            return "Here:" + json.dumps({"quote": " ".join(w[:4]), "translation": "what he says"})
+            return "Here:" + json.dumps({"quote": " ".join(w[:4])})
+        if "Translate each quote" in prompt:
+            return "\n".join(f"[{n}] | what he says {n}" for n in app.re.findall(r"(?m)^\[(\d+)\]$", prompt))
         n = [m[1] for m in app.re.finditer(r"(?m)^\[(\d+)\] (.*)", prompt.split("QUESTION: ")[-1]) if "valid" in m[2] and "asks" not in m[2] or "standing" in m[2]][0]
         return json.dumps({"case": 3, "asked": [], "ruling": [f"[{n}]"], "ruling2": [], "limits": [], "against": [], "sure": True})
 
@@ -86,9 +88,10 @@ class Near(unittest.TestCase):
 
     def test_the_whole_answer(self):
         text, usd = self.answer()
-        self.assertAlmostEqual(usd, 0.036)  # three readers, a writer, three quotes
+        self.assertAlmostEqual(usd, 0.037)  # three readers, a writer, three quotes, one translator
         self.assertEqual(text.count("\n## Sheikh "), 3)
         self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]\n\n> his prayer is valid [2]", text)
+        self.assertIn("3 translated", self.timing[-1][0])
         self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
         self.assertEqual({c["text"].split()[0] for c in self.desk.shown}, {"if", "his", "it"})
         self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
@@ -126,25 +129,39 @@ class Near(unittest.TestCase):
             self.assertEqual(app._near_pick(self.ctx, "q", who), (None, 0.003))
         self.assertEqual(create.call_count, 3)
 
+    def test_a_number_where_a_list_belongs(self):
+        self.picks('{"case": 2, "ruling": 1, "sure": true}')
+        who = app._near_find(self.ctx, "q", self.desk)[0]
+        with mock.patch.object(app, "claude_cost", return_value=0.001):
+            self.assertEqual(len(app._near_pick(self.ctx, "q", who)[0]["ruling"]), 1)
+
     def test_a_missing_scholar_is_asked_for_again(self):
         def first_only(ctx, prompt, *a, **k):
             text, usd = self.write(ctx, prompt)
             return ("## " + text.split("## ")[1] if prompt.count("(ruling)") > 1 and self.ask.call_count == 1 else text), usd
         text, usd = self.answer(write=first_only)
         self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
-        self.assertAlmostEqual(usd, 0.066)
+        self.assertAlmostEqual(usd, 0.067)
 
-    def test_a_quote_and_its_translation(self):
+    def test_a_quote(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 60
-        good = ("it is valid if he can not stand", "T")
-        reply = lambda quote, more="": json.dumps({"quote": quote, "translation": "T"}) + more
-        for text, said in ((reply(good[0]), good), (reply(good[0], ' {"quote": 1}'), good),
+        good = "it is valid if he can not stand"
+        reply = lambda quote, more="": json.dumps({"quote": quote}) + more
+        for text, said in ((reply(good), good), (reply(good, ' {"quote": 1}'), good),
                            (reply("it is valld if he can not stand"), good),  # copied with a slip: his own words are shown
-                           (reply("they must all repeat it later"), ("", "-")), (reply(words), ("", "-")), ("none", ("", "-"))):
+                           (reply("they must all repeat it later"), ""), (reply(words), ""), ("none", "")):
             self.picks(text)
             with mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch("builtins.print"):
-                self.assertEqual(app._near_quote(self.ctx, "R [1]", words, "English")[:2], said)
-                self.assertEqual(app._near_quote(self.ctx, "R [1]", words, "Arabic")[:2], (said[0], "-"))
+                self.assertEqual(app._near_quote(self.ctx, "R [1]", words)[0], said)
+
+    def test_translations(self):
+        parts = [{"whole": f"He rules {i}. [{i}]", "minute": "a b", "quote": "b"} for i in range(5)]
+        create = self.picks(lambda p: "\n".join(f"{n} | T{n}" for n in app.re.findall(r"(?m)^\[(\d+)\]$", p) if n != "3") + "\n9 | x")
+        with mock.patch.object(app, "claude_cost", return_value=0.001):
+            said, usd = app._near_meanings(self.ctx, parts, "English")
+        self.assertEqual(said, {0: "T0", 1: "T1", 2: "T2", 4: "T4"})  # one left out is asked for again, then goes without
+        self.assertEqual(create.call_count, 3)
+        self.assertNotIn("[3]]", create.call_args.kwargs["messages"][0]["content"])
 
     def test_a_dropped_scholar_stays_out(self):
         text, _ = self.answer(write=lambda c, p, *a, **k: (self.write(c, p)[0].split("## 2")[0] + "## 2\nDROP\n## 3" + self.write(c, p)[0].split("## 3")[1], .03))
