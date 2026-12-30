@@ -5498,7 +5498,8 @@ def _load_meaning(kw_scope):
                 show = [i for i, cid in enumerate(ids) if cid.rsplit("_", 1)[0] not in hide] if hide else ids
                 if len(show) < len(ids):
                     mat, ids = mat[show], [ids[i] for i in show]
-                out[ch["slug"]] = (mat, ids, np.array([i.rsplit("_", 1)[0] for i in ids]))
+                if ids:  # none are left when every video of the channel is hidden
+                    out[ch["slug"]] = (mat, ids, np.array([i.rsplit("_", 1)[0] for i in ids]))
         except Exception as e:
             warn(f"{channel_label(ch)}: its meaning index couldn't be read ({type(e).__name__}); using words only.")
     return out
