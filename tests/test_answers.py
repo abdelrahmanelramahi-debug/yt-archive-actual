@@ -428,5 +428,36 @@ class ByScholar(unittest.TestCase):
         self.assertEqual(app._panel_position({"position": text, "fit": 3}), text)
 
 
+class Quotes(unittest.TestCase):
+    """check_quotes also returns the minutes around each quote, so an assistant reads them once more."""
+    ROWS = [{"ts": f"{i // 60}:{i % 60:02d}:00", "text": f"minute {i} says word{i} here"} for i in range(90)]
+
+    def ask(self, *quotes, vid="aaaaaaaaaaa"):
+        ctx = {"catalog": [("k", "Lesson", "ch", "Sheikh One", "2024", vid)]}
+        with mock.patch.object(app, "full_transcript", lambda *_: self.ROWS), \
+                mock.patch.object(app, "_channel_name_map", lambda *_: {}):
+            return app._mcp_quotes(ctx, {"quotes": [{"video_id": vid, "quote": q} for q in quotes]}, None, None)
+
+    def test_minutes_around_come_with_it(self):
+        text, err = self.ask("minute 30 says word30")
+        self.assertFalse(err)
+        self.assertIn("[1] EXACT", text)
+        for i in (28, 30, 32):
+            self.assertIn(f"word{i} ", text)
+        self.assertNotIn("word26 ", text)
+        self.assertNotIn("word34 ", text)
+
+    def test_near_quotes_share_one_stretch(self):
+        text, _ = self.ask("minute 30 says word30", "minute 33 says word33", "minute 80 says word80")
+        self.assertIn("Around [1], [2]:", text)
+        self.assertIn("Around [3]:", text)
+        self.assertEqual(text.count("word32 "), 1)
+
+    def test_nothing_around_a_quote_that_is_not_there(self):
+        text, _ = self.ask("completely different words altogether")
+        self.assertIn("NOT FOUND", text)
+        self.assertNotIn("Around", text)
+
+
 if __name__ == "__main__":
     unittest.main()

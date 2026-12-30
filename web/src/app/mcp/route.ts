@@ -5,7 +5,7 @@ import { consumeMcp, consumeDaily, favouritesOrNone, getMcpGen, isAdminEmail, re
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
 import { research, historyList, historyOpen, toolText, updating, remind, type ToolResult } from "../../lib/mcp-research";
 import { askBrain, isUpdating } from "../../lib/brain";
-import { INSTRUCTIONS, SKILL, SKILL_FILE } from "../../lib/mcp-guide";
+import { INSTRUCTIONS, RECHECK, SKILL, SKILL_FILE } from "../../lib/mcp-guide";
 
 // The Claude connector: an MCP server (Streamable HTTP, stateless, JSON replies) that lets an account's
 // own Claude do what the account can do on the website: search the archive, find videos, read
@@ -110,7 +110,7 @@ const TOOLS = [
     name: "check_quotes",
     title: "Check quotes against the transcript",
     description:
-      "Check whether quotes are word for word what a video's transcript says. For each one: whether it is exact, differs (with the transcript's own words) or isn't in that video, and a YouTube link that opens on the words. Spelling variants and harakat don't matter; the (t=SECONDS) marks are ignored. It checks the words, not who says them.",
+      "Check whether quotes are word for word what a video's transcript says. For each one: whether it is exact, differs (with the transcript's own words) or isn't in that video, and a YouTube link that opens on the words; then the transcript from two minutes before to three minutes after each. Spelling variants and harakat don't matter; the (t=SECONDS) marks are ignored. It checks the words, not who says them.",
     inputSchema: {
       type: "object",
       properties: {
@@ -241,7 +241,8 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
         channel_names: Object.keys(names).length ? names : undefined,
       }),
     });
-    const said = toolText(String(d.text || ""), !!d.is_error);
+    const text = String(d.text || "");
+    const said = toolText(name === "check_quotes" && !d.is_error ? `${text}\n\n${RECHECK}` : text, !!d.is_error);
     return SPEECH.has(name) ? remind(said) : said;
   } catch (e) {
     await refundUse(g.sub, "mcp"); // the user got nothing for it, so it isn't counted
