@@ -7190,6 +7190,7 @@ PANEL_ONE = True
 ONE_AROUND = (1, 4)      # lines read before and after each picked place
 ONE_MORE = 6             # scholars beyond the places a writer each allowed: seen to rule on it too, and given to the one writer with fewer lines
 ONE_TIMEOUT = 100        # the writer needs about 45 seconds
+ONE_QUOTE = 25           # words shown of a quote whose end can't be found
 ONE_MARKS = ("ruling", "limit", "against", "evidence")
 
 ONE_MARK_PROMPT = """The file has a question put to an archive of Islamic lectures, and for one scholar numbered lines [w1], [w2]... of automatic captions (garbled, no speaker marks), about a minute each. Read every line and mark the ones a careful writer needs to report his answer:
@@ -7322,9 +7323,11 @@ def _one_quote(words, n, texts):
     first, *rest = [x.strip(' "“”«»') for x in re.split(r"\s*(?:\.{3,}|…)\s*", words.strip(' "“”«»'))]
     for i in ([n] if n in texts else []) + [i for i in texts if i != n]:  # the line it points at first
         a = texts[i].find(first) if first and rest and rest[-1] else -1
-        b = texts[i].find(rest[-1], a + 1) if a >= 0 else -1  # in a short quote the two can overlap
-        if b >= 0 and b + len(rest[-1]) >= a + len(first):
+        b = texts[i].find(rest[-1], max(a + 1, a + len(first) - len(rest[-1]))) if a >= 0 else -1  # in a short quote the two can overlap
+        if b >= 0:
             return i, texts[i][a:b + len(rest[-1])]
+        if a >= 0 and len(first.split()) > 3:  # its end isn't there: enough from its start to follow it, not a few words
+            return i, " ".join(texts[i][a:].split()[:ONE_QUOTE])
     at, words = _panel_place(max([first, *rest], key=len), n, texts)
     return (at, words) if len(words.split()) > 3 else (None, "")
 

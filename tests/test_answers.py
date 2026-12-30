@@ -88,6 +88,13 @@ class OneWriter(unittest.TestCase):
         with mock.patch("builtins.print"), self.assertRaisesRegex(RuntimeError, "a writer each"):
             self.answer("", mock.Mock(side_effect=TimeoutError()))
 
+    def test_short_quotes_are_shown_whole(self):
+        line = {5: "one two three four five six and four five six seven eight"}
+        for words, said in (("one two three four ... three four five six", "one two three four five six"),
+                            ("two three four five ... five six seven eight", "two three four five six and four five six seven eight"),
+                            ("one two three four ... not in it", line[5]), ("not in it ... nor this", "")):
+            self.assertEqual(app._one_quote(words, 5, line)[1], said)
+
     def test_miscounted_marks_are_asked_for_again(self):
         good = '{"ruling": [3], "limit": [4], "against": [], "evidence": [3]}'
         with mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch("builtins.print"):
