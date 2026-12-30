@@ -1,6 +1,7 @@
 """How the terminal's and the website's answers are built and checked, with a stand-in for Claude."""
 import json
 import sys
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -204,6 +205,24 @@ class ByScholar(unittest.TestCase):
                 c = app._SourceCheck(CTX, "q", mock.Mock(shown=[LINES[2], OTHER]))
                 out = c.feed(self.PART, last=True)
             self.assertEqual((efforts, c.missed, "Sheikh One" in out), (["medium", "low"], missed, not works))
+
+    def test_a_slow_check_gets_a_second_try_beside_it(self):
+        for first_works in (True, False):  # the first, more careful one is used whenever it gives something
+            low = threading.Event()
+
+            def ask(_ctx, _prompt, effort, *_a):
+                if effort == "low":
+                    low.set()
+                    return self.said((1, "cut", "")), 0.01
+                self.assertTrue(low.wait(5))  # started while the first was still running
+                if not first_works:
+                    raise TimeoutError("slow")
+                return self.said((1, "leave", "")), 0.01
+            with mock.patch.object(app, "_panel_ask", ask), mock.patch.object(app, "CHECK_AGAIN", 0.05), mock.patch("builtins.print"):
+                c = app._SourceCheck(CTX, "q", mock.Mock(shown=[LINES[2], OTHER]))
+                out = c.feed(self.PART, last=True)
+            self.assertEqual((c.missed, "Sheikh One" in out), (0, first_works))
+            self.assertAlmostEqual(c.usd, 0.02 if first_works else 0.01)
 
     def test_searches_are_made_of_the_things_when_the_plan_has_none(self):
         things = [["جورب", "جوارب"], ["مسح", "يمسح"]]

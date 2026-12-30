@@ -29,7 +29,7 @@ import urllib.request
 import warnings
 from urllib.parse import quote, unquote
 from collections import Counter, deque
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait as wait_any
 from datetime import datetime, timedelta
 from itertools import combinations
 from pathlib import Path
@@ -4588,7 +4588,7 @@ GAP_RULE = """What you were given is a small part of what these people have said
 NOT_FOUND_RULE = """write just one or two sentences, in the question's language: you couldn't find an answer to it this time, and asking in other words may help. Never say that the scholars, the channels or the archive don't cover it"""
 
 # La Tafti ("don't issue fatwas") has no say of its own: "Yes, it is valid, says X" is its verdict with X as a reference.
-VOICE_RULE = """You only relay: no sentence gives a ruling in your own voice. Whatever says that something is allowed, valid, disliked or to be done has the scholar as its subject and opens with him: "Shaykh X says the prayer is valid, though he dislikes it", "X and Y say you may, if...", never "Yes", "No", "It is valid" or "You may" with the names after it. In Arabic too: «يقول الشيخ فلان إن الصلاة صحيحة», never «نعم» or «لا» or «يجوز» or «الصلاة صحيحة» first, with «عند فلان» or «كما قال فلان» after it. Where scholars differ, give each view as its holders' own, and never say or hint which is right or stronger."""
+VOICE_RULE = """You only relay: no sentence gives a ruling in your own voice, and neither does a short point under a quote. Whatever says that something is allowed, valid, disliked or to be done has the scholar as its subject and opens with him: "Shaykh X says the prayer is valid, though he dislikes it", "X and Y say you may, if...", never "Yes", "No", "It is valid" or "You may" with the names after it. In Arabic too: «يقول الشيخ فلان إن الصلاة صحيحة», never «نعم» or «لا» or «يجوز» or «الصلاة صحيحة» first, with «عند فلان» or «كما قال فلان» after it. Where scholars differ, give each view as its holders' own, and never say or hint which is right or stronger."""
 
 MAP_PROMPT = """Question: {q}
 
@@ -4662,7 +4662,7 @@ One sentence with this scholar's position on exactly what was asked, no citation
 > the scholar's own words, copied exactly from one excerpt [3]
 > a translation of those words
 
-- A further condition, reason, evidence or exception this scholar gives “their words for it” [7]
+- A further condition, reason, evidence or exception this scholar gives, told as theirs too: "He adds that..." “their words for it” [7]
 
 ## Name of the next scholar
 ...
@@ -7154,6 +7154,7 @@ def _agent_body(ctx, q, body):
 
 
 CHECK_TIMEOUT = 30  # seconds one check may take; the part is then shown as it was written
+CHECK_AGAIN = 16  # after so many seconds without an answer a quicker second try starts beside the first, and is used only if the first gives nothing
 CHECK_PROMPT = """Part of an answer reports what Islamic scholars said about this question:
 {q}
 
@@ -7278,17 +7279,31 @@ class _SourceCheck:
                 q=self.q, who=f" (this part is about {head[1].strip()})" if head else "",
                 lines="\n".join(f"{i}: {'(quote) ' if i - 1 in quotes else ''}{x}" for i, x in enumerate(lines, 1)),
                 passages=self._passages(cited))
-            for effort in ("medium", "low"):  # no usable reply in time: once more, with less thinking to run out of time or room on
-                try:
-                    reply, cost = _panel_ask(self.ctx, prompt, effort, CHECK_TIMEOUT, CHECK_FORMAT, None, 0)
-                except Exception as e:
-                    if effort == "low" or is_credit_error(e):
-                        raise
-                    print(f"agent check: once more: {type(e).__name__}: {str(e)[:200]}", flush=True)
-                    continue
-                usd += cost
-                if reply:
-                    break
+            def ask(effort):
+                return _panel_ask(self.ctx, prompt, effort, CHECK_TIMEOUT, CHECK_FORMAT, None, 0)
+
+            pool = ThreadPoolExecutor(max_workers=2)
+            try:
+                first, second = pool.submit(ask, "medium"), None
+                wait_any([first], timeout=CHECK_AGAIN)
+                if first.done() and not first.exception():
+                    reply, usd = first.result()
+                if not reply:  # slow, failed or cut short: once more beside it, with less thinking, for when the first gives nothing
+                    print("agent check: once more", flush=True)
+                    if not (first.done() and first.exception() and is_credit_error(first.exception())):
+                        second = pool.submit(ask, "low")
+                    try:
+                        reply, usd = first.result()
+                    except Exception as e:
+                        if is_credit_error(e):
+                            raise
+                    if reply:  # the second is billed all the same, about as much
+                        usd *= 2
+                    else:
+                        reply, more = second.result()
+                        usd += more
+            finally:
+                pool.shutdown(wait=False)
             found = json.loads(reply)["lines"] if reply else []
         except Exception as e:  # shown as it was written
             if is_credit_error(e):
@@ -7393,7 +7408,7 @@ One sentence with his position on exactly what was asked, worded as his: "He say
 > his own words, copied exactly from one passage [3]
 > a translation of those words
 
-- A further condition, reason, evidence or exception he gives “his words for it” [7]
+- A further condition, reason, evidence or exception he gives, told as his too: "He adds that...", "He says a traveller may..." “his words for it” [7]
 
 ## Name of the next scholar
 ...
