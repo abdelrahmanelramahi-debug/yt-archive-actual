@@ -5837,6 +5837,7 @@ MCP_MORE_CHARS = 14000 # ...within this many characters
 MCP_MORE_WORDS = 26    # words shown of each
 MCP_QUOTES_MAX = 20    # quotes checked by one check_quotes call
 MCP_QUOTE_CLOSE = 0.75 # share of a quote's words that must match for the transcript's own words to be offered
+MCP_QUOTE_BEFORE, MCP_QUOTE_AFTER = 120, 180  # seconds around each quote that check_quotes returns to be read again
 MCP_QUOTE_LEAD = 4     # seconds a quote's link opens before its words, since their time is an estimate
 MCP_READ_MINUTES, MCP_READ_MAX_MINUTES = 5, 20
 MCP_MARK_SECONDS = 15  # how often a passage or transcript shows the time it has reached
@@ -5928,11 +5929,11 @@ def _ts_seconds(ts):
     return sec
 
 
-def _mcp_clip(blocks, intro, more_note):
-    """Join the blocks under the intro, stopping before MCP_TEXT_MAX; says how many were left out."""
+def _mcp_clip(blocks, intro, more_note, limit=MCP_TEXT_MAX):
+    """Join the blocks under the intro, stopping before `limit` characters; says how many were left out."""
     out, size = [intro], len(intro)
     for i, b in enumerate(blocks):
-        if size + len(b) > MCP_TEXT_MAX and i:
+        if size + len(b) > limit and i:
             out.append(more_note.format(n=len(blocks) - i))
             break
         out.append(b)
@@ -6198,6 +6199,31 @@ def _find_words(want, said):
     return best
 
 
+def _mcp_reread(ctx, spots, videos, names):
+    """The transcript around each checked quote, so it is read once more before the answer goes out: who is
+    speaking, on which case, and what he adds. `spots` is (number, video, second), in the order given."""
+    runs = []  # [video, from, to, numbers of the quotes in it]
+    for n, vid, sec in spots:
+        lo, hi = sec - MCP_QUOTE_BEFORE, sec + MCP_QUOTE_AFTER
+        same = [x for x in runs if x[0] == vid and lo <= x[2] and x[1] <= hi]
+        for x in same:
+            lo, hi = min(lo, x[1]), max(hi, x[2])
+        nums = sorted({n, *(k for x in same for k in x[3])})
+        at = runs.index(same[0]) if same else len(runs)
+        runs = [x for x in runs if x not in same]
+        runs.insert(at, [vid, lo, hi, nums])
+    blocks = []
+    for vid, lo, hi, nums in runs:
+        _, title, _, chan, _, _ = _mcp_catalog(ctx)[vid]
+        rows = videos[vid][3]
+        first = max([i for i, (sec, _) in enumerate(rows) if sec <= lo] or [0])
+        body = [_mcp_timed([row], rows[first + k + 1][0] if first + k + 1 < len(rows) else None)
+                for k, row in enumerate(rows[first:]) if row[0] < hi]
+        name = _channel_name_map(ctx, names, bool(re.search(r"[؀-ۿ]", title))).get(chan, chan)
+        blocks.append(f"Around {', '.join(f'[{k}]' for k in nums)}: {name} | \"{title}\" | video_id {vid}\n" + "\n".join(body))
+    return blocks
+
+
 def _mcp_quotes(ctx, args, channels, names):
     """Check that quotes are really in the transcript, and give each a link that opens on its words."""
     asked = args.get("quotes")
@@ -6206,7 +6232,7 @@ def _mcp_quotes(ctx, args, channels, names):
         return 'Give quotes: a list of {"video_id": ..., "quote": ...}.', True
     by_vid = _mcp_catalog(ctx)
     allowed = set(channels) if channels is not None else None
-    videos, blocks = {}, []
+    videos, blocks, places = {}, [], []
     for i, q in enumerate(asked, 1):
         vid, quote = _mcp_video_id(q.get("video_id")), str(q.get("quote") or "").strip()[:2000]
         entry = by_vid.get(vid)
@@ -6223,8 +6249,8 @@ def _mcp_quotes(ctx, args, channels, names):
                 shown += ws
                 times += [sec + span * x / len(ws) for x in range(len(ws))]
             # one matching word per shown word, so a position in one is a position in the other
-            videos[vid] = (shown, times, ["".join(_quote_words(w)) for w in shown])
-        shown, times, said = videos[vid]
+            videos[vid] = (shown, times, ["".join(_quote_words(w)) for w in shown], rows)
+        shown, times, said, _ = videos[vid]
         parts = [p for p in ([x for x in ("".join(_quote_words(w)) for w in seg.split()) if x]
                              for seg in re.split(r"…|\.\.\.", re.sub(r"\(t=\d+\)", " ", quote))) if p]
         if not parts or not said or sum(len(p) for p in parts) < 3:
@@ -6236,6 +6262,7 @@ def _mcp_quotes(ctx, args, channels, names):
             worst = min(worst, share)
             if share >= MCP_QUOTE_CLOSE:
                 spots.append(times[a])
+                places.append((i, vid, times[a]))
                 at = max(0, int(times[a]) - MCP_QUOTE_LEAD)
                 lines.append(f"{link(vid, at)}" + ("" if share == 1 else "\nThe transcript says: " + " ".join(shown[a:b])))
         if worst == 1:
@@ -6252,7 +6279,12 @@ def _mcp_quotes(ctx, args, channels, names):
              "a few seconds before those words. This checks the words only, not who says them or whether he agrees with them:")
     if len(args["quotes"]) > len(asked) and isinstance(args["quotes"], list):
         intro = f"Only the first {len(asked)} quotes given were checked: send the rest in another call. " + intro
-    return _mcp_clip(blocks, intro, "({n} more left out.)"), False
+    checked = _mcp_clip(blocks, intro, "({n} more left out.)")
+    around = _mcp_reread(ctx, places, videos, names)
+    if not around:
+        return checked, False
+    return checked + "\n\n" + _mcp_clip(around, "The minutes around each quote:", "({n} more left out for length: "
+        "read around those quotes with read_transcript.)", MCP_TEXT_MAX - len(checked)), False
 
 
 def _mcp_channels(ctx, args, channels, names):
