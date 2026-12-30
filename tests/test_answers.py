@@ -415,6 +415,32 @@ class ByScholar(unittest.TestCase):
         self.assertEqual(out, text.replace(" Dr. Two agrees [2].", ""))
         self.assertEqual(len(asked), 3)
 
+    def test_an_opening_in_our_own_voice_is_told_apart_from_a_scholars(self):
+        for own in ("Yes, you may, says Dr. One [1].", "Dr. One says you may [1]. It is valid, says Two [2].", "لا، هذا الكلام غير صحيح.", "يجوز لك ذلك عند الشيخ [1].", "Don't go, say One and Two [1]."):
+            self.assertTrue(app._own_voice(own), own)
+        for his in ("Dr. One says your prayer is valid [1].", "Scholars differ: One allows it [1], Two forbids it [2].", "يقول الشيخ ابن باز إنه لا يجوز [1].", "لابن باز في هذا قولان [1]."):
+            self.assertFalse(app._own_voice(his), his)
+
+    def test_a_ruling_in_our_own_voice_becomes_his_answer(self):
+        job = ("One", [], {4: "it is not allowed for you"}, "[4]", True)
+        for said, shown in (("No, it is not allowed.", "His answer: No, it is not allowed."), ("لا يجوز.", "جوابه: لا يجوز."), ("He says it is not allowed.",) * 2):
+            with mock.patch.object(app, "_panel_ask", return_value=(f"FIT: 3\nPOSITION: {said}\nQUOTE [4]: it is not allowed for you\nMEANING: -", 0.01)):
+                self.assertEqual(app._panel_write(CTX, "q", job, "", {})[0]["position"], shown)
+
+    def test_an_opening_in_our_own_voice_is_asked_for_again(self):
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": name, "timestamp": "1:05"} for i, name in enumerate(("One", "Two"))]
+        ctx = {**CTX, "by_video": {(c["_slug"], c["video_id"]): [c] for c in pool}}
+        found = {"pool": pool, "picks": {1: "words", 2: "words"}, "close": {1, 2}, "theirs": {}, "first": []}
+        part = lambda n: {"fit": 3, "points": [], "name": f"S{n}", "position": "He says so.", "whole": "He says so.", "quote": "words", "n": n, "meaning": "-"}
+        for second, opening in (("VERDICT: One says it is valid [1].\nMAIN: 1", "One says it is valid [1]."), (RuntimeError("busy"), "Yes, it is valid, says One [1].")):
+            ask = mock.Mock(side_effect=[("VERDICT: Yes, it is valid, says One [1].\nMAIN: 1", 0.01), second if isinstance(second, Exception) else (second, 0.01)])
+            with mock.patch.object(app, "_panel_jobs", lambda _c, _d, _f, given, _o: [_Job(ns[0]) for ns in given]), mock.patch("builtins.print"), \
+                    mock.patch.object(app, "_panel_write", side_effect=[(part(1), 0.0), (part(2), 0.0)]), mock.patch.object(app, "_panel_ask", ask), \
+                    mock.patch.object(app._SourceCheck, "part", lambda _s, text, also=(): (text, 0.0)):
+                answer, _ = app._panel_answer(ctx, "q", mock.Mock(shown=pool), found, [])
+            self.assertTrue(answer.startswith(opening), answer[:200])
+            self.assertEqual(ask.call_count, 2)
+
     def test_no_leave_given_on_another_case_is_only_silence(self):
         text = "Asked about an old vow, he says it must be fulfilled, and he gave no permission to stop."
         self.assertEqual(app._panel_position({"position": text, "fit": 2}), "Asked about an old vow, he says it must be fulfilled.")

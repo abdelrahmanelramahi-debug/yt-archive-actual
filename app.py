@@ -4821,6 +4821,9 @@ ROUTE_MARGIN = 0.10
 GAP_RULE = """What you were given is a small part of what these people have said, so their silence there proves nothing. Never write that someone did not say, mention, state or rule on something, or that no scholar did, and never turn a point he left open into a view of his. Leave the gap out. When he says himself that he isn't speaking about something, you may report that as his words, and when his ruling is about a different case, say which case it is about."""
 NOT_FOUND_RULE = """write just one or two sentences, in the question's language: you couldn't find an answer to it this time, and asking in other words may help. Never say that the scholars, the channels or the archive don't cover it"""
 
+# La Tafti ("don't issue fatwas") has no say of its own: "Yes, it is valid, says X" is its verdict with X as a reference.
+VOICE_RULE = """You only relay: no sentence gives a ruling in your own voice. Whatever says that something is allowed, valid, disliked or to be done has the scholar as its subject and opens with him: "Shaykh X says the prayer is valid, though he dislikes it", "X and Y say you may, if...", never "Yes", "No", "It is valid" or "You may" with the names after it. In Arabic too: «يقول الشيخ فلان إن الصلاة صحيحة», never «نعم» or «لا» or «يجوز» or «الصلاة صحيحة» first, with «عند فلان» or «كما قال فلان» after it. Where scholars differ, give each view as its holders' own, and never say or hint which is right or stronger."""
+
 MAP_PROMPT = """Question: {q}
 
 Below are numbered transcript excerpts from Islamic lectures and Q&A (auto-generated captions, so wording and names may be garbled; ">>" marks a change of speaker). Each excerpt begins with its number and the channel it is from, like "[12] ChannelName | ...". For EACH excerpt that helps answer the question, write ONE concise line: start with the channel in parentheses, then the relevant point (with a short key quote if useful), ending with its number in brackets, e.g. (ChannelName) ... [12]. Skip excerpts that don't address the question. If none are relevant, reply with exactly: NONE
@@ -4904,7 +4907,7 @@ MOMENTS_PROMPT = """You are given numbered transcript excerpts from Islamic lect
 
 The reader wants to know who said what, and to hear them say it: on the page every [n] you write becomes a button that plays that moment of the video. Answer the question scholar by scholar, in exactly this shape:
 
-Two or three plain sentences that answer the question: the positions held and who holds each. No heading above them. Cite nothing here.
+Two or three plain sentences that say who answers the question and how: each scholar's name first, then what he says of it. No heading above them. Cite nothing here.
 
 ## Name of the first scholar
 One sentence with this scholar's position on exactly what was asked, no citation.
@@ -4938,6 +4941,7 @@ Rules:
 - Keep the points under a quote short, one line each, and only what the quote didn't already say. Every point ends with 4 to 8 of the scholar's own words for it, in “ ”, copied exactly from the excerpt in their original language (the button uses them to find the second they are said), then that excerpt's number, like “...” [7]. Only cite excerpts that actually say it.
 - Include every scholar whose excerpts directly address the question, and leave out, silently, those that only touch the topic. Never mention the excerpts, the numbering or how the material was gathered.
 - Where scholars disagree, keep each position distinct. Do not harmonise them, pick a side, or add a ruling of your own. You are reporting what was said, not giving a fatwa.
+- """ + VOICE_RULE + """
 - If nothing directly addresses the question, """ + NOT_FOUND_RULE + """.
 - """ + GAP_RULE + """
 - Everything except the quoted words is in the question's language, with names transliterated where needed. {language}
@@ -7201,10 +7205,10 @@ WHO [number]: before anything else, settle whose words you are about to go by: t
 FIT: 3 if he rules on this very question, with or without conditions, 2 if on nearly the same act and situation, 1 if he only gives a wider rule that settles it, even when he names nothing of what was asked, 0 if nothing he says settles it. A rule settles it only if the one asking would know from it alone what to do about what they asked: that something in the question is disliked or forbidden in itself doesn't tell them whether their prayer, fast or deal is valid. Settling one part of a question with several is enough. The same act in another act of worship or another kind of dealing is not nearly the same. If you would have to write that he doesn't mention what was asked, it is 1 or 0, never 2. Speaking of the same things in another matter is 0. After 0, stop.
 LIMIT [number]: only if somewhere he forbids, excepts or limits it: his words there and the 25 words that follow them, copied as they stand, then | and what he has settled on by the end of them. He may allow in those next words what he had just forbidden. Up to three such lines, and POSITION must agree with them.
 NAME: his name, in the question's language
-POSITION: one plain sentence with his position on exactly what was asked, with its conditions: name each one that could change the answer for the one asking, never "on conditions" alone. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking. Where it gives a ruling, condition or exception that stands in another line than your QUOTE, put that line's [number] right after it, inside the sentence.
+POSITION: one plain sentence with his position on exactly what was asked, told as his: it opens with "He says", "He holds" or the like («يقول», «يرى»), never with "Yes", "No" or the ruling itself. It has its conditions: name each one that could change the answer for the one asking, never "on conditions" alone. For 1 or 2, say what he was actually speaking about, never what he doesn't mention, address, allow or add: these lines are a small part of what he has said. Then it is his ruling on that other case, so never word it as his answer to the one asking. Where it gives a ruling, condition or exception that stands in another line than your QUOTE, put that line's [number] right after it, inside the sentence.
 QUOTE [number]: the one or two sentences that carry his ruling on what was asked, exactly as they stand. Where he rules on this very thing in one place and on something like it in another, quote the first, and keep the other out unless POSITION says what it is about.
 MEANING: a faithful translation of that quote into the question's language, or - if it is already in it
-POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence, and where he forbids something there, with the exception he makes to it | 4 to 8 of his exact words for it
+POINT [number]: a further condition, exception, reason or piece of evidence he gives, in one short sentence told as his ("He adds that..."), and where he forbids something there, with the exception he makes to it | 4 to 8 of his exact words for it
 Give no POINT or up to three, only what helps the one asking and is clear in his own words. If his answer to the SAME question changed over time, say so in POSITION with the dates, latest first. A year in a title, Hijri ones included, is when it was said; the date after the title is only when the video went up, which can be years later: with nothing but upload dates, give both answers without a year and call neither the later one, and likewise when the two are about different cases.
 {language}
 
@@ -7231,7 +7235,7 @@ These scholars answer it, each in his own part of the page:
 Write what goes above and around those parts, from them alone. You are not a mufti: don't add a ruling, pick a side or smooth over a difference.
 
 Write only these lines, each on one line:
-VERDICT: one to three short plain sentences, 60 words at most: what to do, or whether it is allowed or valid, with the condition that matters most, and who says so, with their [numbers]. Name two or three scholars for a position, the most direct and Part 1 first, and when more of these scholars hold it, count them and say so in a few words, such as "and three others", so that a view many hold doesn't look like the view of the few you name. If anyone differs, say who and how. Never give someone's general rule, or his ruling on something else, as if he had spoken about this case, never set words in quotation marks, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
+VERDICT: one to three short plain sentences, 60 words at most: who says what to do, or calls it allowed or valid, with the condition that matters most, and their [numbers]. {voice} Name two or three scholars for a position, the most direct and Part 1 first, and when more of these scholars hold it, count them and say so in a few words, such as "and three others", so that a view many hold doesn't look like the view of the few you name. If anyone differs, say who and how. Never give someone's general rule, or his ruling on something else, as if he had spoken about this case, never set words in quotation marks, and leave general rules out when others rule on the case itself. Say only what they said: never that nobody rules on something, that they don't mention it, or that it wasn't found. Where a ruling is about nearly the same case, say what it is about.
 KIND: survey if the question asks for the disagreement itself (who holds what, and why), otherwise practical. "Is it allowed" is practical even when scholars differ.
 MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
 Never mention parts, passages, searching or tools.
@@ -7307,6 +7311,16 @@ _PANEL_NOBODY = re.compile(
     r"^(?:(?:but|however|also),? )?(?:none of (?:them|these|the (?:scholars|speakers))|no (?:scholar|speaker|one)(?: here)?|nobody(?: here)?|neither(?: of them)?) (?:\w+ )?"
     r"(?:(?:rules?|ruled)(?! (?:out|that|it))|address(?:es|ed)?|speaks?|spoke|mentions?|mentioned|discuss(?:es|ed)?|answers?|answered|(?:says?|said|states?|stated) (?:whether|anything)|(?:gives?|gave) (?:a|any) (?:\w+ )?(?:ruling|answer|view))\b"
     r"|^و?(?:لم|لا) (?:يتكلم|يتحدث|يذكر|يتطرق|يتعرض|يفت|يفتي|يحكم|يجب|ينص|يصرح) (?:أحد|احد|أي)", re.I)
+
+
+# How a ruling in our own voice begins: "Yes, you may, says X", «لا يجوز ... عند فلان»
+_OWN_VOICE = re.compile(
+    r"\W*(?:(?:yes|no|it(?: is|[’']s)|this is|that is|there is|you|your|do|don[’']t|keep|avoid)\b|(?:نعم|لا|ليس|ليست|يجوز|يصح|تصح|يحرم|يكره|يستحب|يجب|عليك|لك|هذا|هذه|هو|هي|صلاتك|صلاتكم|الصلاة|حكم)(?!\w))", re.I)
+
+
+def _own_voice(text):
+    """Whether a sentence gives a ruling before anyone is named for it."""
+    return any(_OWN_VOICE.match(x) for x in _sentences(text))
 
 
 def _panel_verdict(text):
@@ -7480,6 +7494,8 @@ def _panel_write(ctx, q, job, language, why, effort="medium"):
     if part["fit"] == 0:
         return part, cost
     if part["fit"] and part.get("position") and part.get("quote"):
+        if _OWN_VOICE.match(part["position"]):
+            part["position"] = ("جوابه: " if re.search(r"[؀-ۿ]", part["position"][:20]) else "His answer: ") + part["position"]
         return {**part, "position": _panel_position(part), "whole": part["position"], "name": name if known else part.get("name") or name}, cost
     print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
     why[name] = "cut short" if not text else "nothing usable"
@@ -7615,7 +7631,8 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
              + f")\n{p['whole']} [{p['n']}]\n\"{p['quote'] if p.get('meaning', '-') == '-' else p['meaning']}\""
              + "".join(f"\n- {point} [{n}]" for point, _, n in p["points"]) for i, p in enumerate(parts, 1)]
     try:
-        text, cost = _panel_ask(ctx, PANEL_VERDICT_PROMPT.format(q=q, parts="\n\n".join(shown), main=PANEL_MAIN, language=language), "medium")
+        prompt = PANEL_VERDICT_PROMPT.format(q=q, parts="\n\n".join(shown), main=PANEL_MAIN, voice=VOICE_RULE, language=language)
+        text, cost = _panel_ask(ctx, prompt, "medium")
     except Exception as e:
         if is_credit_error(e):
             raise
@@ -7623,6 +7640,17 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
         return "", usd
     usd += cost
     said = {field: rest for field, _, rest in _panel_fields(text)}
+    if _own_voice(said.get("VERDICT", "")):  # La Tafti has no say of its own: once more, and the first one only if that fails
+        try:
+            text, more = _panel_ask(ctx, f"{prompt}\n\nThis VERDICT was refused, because a sentence in it gives the ruling itself before saying whose it is:\n"
+                                    f"{said['VERDICT']}\nWrite all the lines again. Every sentence of VERDICT opens with the scholars it reports.", "low")
+            cost, usd = cost + more, usd + more
+            again = {field: rest for field, _, rest in _panel_fields(text)}
+            said = again if again.get("VERDICT") else said
+        except Exception as e:
+            if is_credit_error(e):
+                raise
+            print(f"agent panel: opening not reworded: {type(e).__name__}: {str(e)[:200]}", flush=True)
     timing.append((f"verdict ${cost:.3f}", time.monotonic() - t))
     known = {n for p in parts for n in _panel_numbers(p)}
     verdict = re.sub(r"\s*\[(\d+(?:\s*,\s*\d+)*)\]", lambda m: "".join(
@@ -7721,7 +7749,7 @@ For every line, quotes included, look first and judge after:
 - "speaker": who says those words, or the quote itself: "scholar", "caller" (someone asking, or telling what he did, heard or read), "host", or "reported" (the scholar telling what someone else holds). The captions rarely mark a change of speaker: go by what comes before and after, such as a greeting, someone being told to ask his question, or a reply that only starts later. If the reply is that he won't answer, there is no ruling. When you can't tell the caller from the scholar, it is "caller".
 - "limit": the condition, exception or special case he sets there, before or after, that the line leaves out and that would change what some reader does; also what he was really ruling on, where the line makes it something else. Otherwise empty. Not every detail is a limit.
 - "do": "leave" when his words bear the line out and nothing in "limit" is missing from it, "change" when it is wrong, "cut" only when it is wrong and the passages give nothing true to say in its place.
-- "text": for "change", the new line itself, which the reader sees in place of the old one, so it says only what the scholars said and nothing about the old line, the passages or your check. Write it in the line's own language, no longer than it needs, keeping its [numbers] and its “quoted words” exactly as they stand wherever they still fit. If several scholars are named, say what each one said. Otherwise empty.
+- "text": for "change", the new line itself, which the reader sees in place of the old one, so it says only what the scholars said and nothing about the old line, the passages or your check. Write it in the line's own language, no longer than it needs, keeping its [numbers] and its “quoted words” exactly as they stand wherever they still fit. The scholar stays the subject of it ("He says..."): never give a ruling in your own voice. If several scholars are named, say what each one said. Otherwise empty.
 
 Lines:
 {lines}
@@ -7927,10 +7955,10 @@ AGENT_PROMPT = """You answer questions from La Tafti, an archive of Islamic lect
 # Writing the answer
 When you are ready, write the line {mark} and then the answer, with nothing after it. On the page every [n] becomes a button that plays that moment of the video. Use this shape:
 
-One to three plain sentences with the verdict: what to do, or whether it is allowed or valid, and who says so, with its [n]. If scholars differ, say so here. No heading above it. (When none of them rules on what was asked, or on nearly the same case, there is no verdict: see the rule on wider rules below.)
+One to three plain sentences with who says what on exactly this: the scholar's name first, then what he says to do, or whether he calls it allowed or valid, with its [n]. If scholars differ, say so here. No heading above it. (When none of them rules on what was asked, or on nearly the same case, there is no verdict: see the rule on wider rules below.)
 
 ## Name of the first scholar
-One sentence with his position on exactly what was asked.
+One sentence with his position on exactly what was asked, worded as his: "He says..."
 
 > his own words, copied exactly from one passage [3]
 > a translation of those words
@@ -7953,13 +7981,14 @@ One sentence with his position.
 - Be short: for a practical question (what to do, or whether something is allowed or valid, even when the scholars differ on it), the three or four people who answer it most directly come before the line of only ---, never more than four, in under 400 words besides the quotes. When they differ, choose them so that each main position is among them. Answer what was asked and leave out what only touches the topic.
 - After that line comes everyone else who answers the question in a passage you have already read around, in the short form shown: no points under the quote. The page keeps that part closed until the reader asks for it. Never search only to fill it. Write the line once at most, and leave it out when nobody is left to put after it.
 - A question that asks for the disagreement itself (who holds what, and why) needs every position, each in full, and never has that line.
-- The opening verdict takes in everyone, also those after the line: a view that differs is named there.
+- The opening takes in everyone, also those after the line: a view that differs is named there.
 - One section per person, most direct answer first. The name before a video's title is usually the speaker. When it is a channel's name, take the speaker from the title or the words; if nothing names him, head the section with the channel and say the speaker isn't named. Never guess a name.
 - Each section has at least one quote: the words that carry the ruling, usually one or two sentences. It is word for word from ONE passage in its original language, with nothing corrected, joined or cut from the middle. Its first line ends with that passage's number. Every line of a quote and its translation starts with "> ", with a blank line between quotes. Translate only when the quote's language isn't the question's, faithfully and adding nothing.
 - Cite the number of the line where the words are actually said, not the start of the discussion. Cite only what you were shown.
 - Every point under a quote is one line and ends with 4 to 8 of his exact words in “ ” and their number.
 - Whether something is allowed and whether the prayer in it is valid are two parts of one position, not a change of view. If his answer to the SAME question changed, give the dates and put the latest first. A date in a title is when it was said; the date in brackets is only when it was uploaded.
 - Keep disagreements distinct. Don't harmonise them, pick a side, or add a ruling.
+- """ + VOICE_RULE + """
 - Your own sentences have to be as exact as the quotes. In the opening too, give each scholar only what he says at the number you put beside him: about that thing, in that case, with the condition he sets. Name two together only when both say it. Keep who should do what the way he puts it, and call something the majority's view only where he does, about the thing he says it of.
 - A verdict is only ever a scholar's own, on this case or nearly the same one. Never work one out yourself from a wider rule, not even as a possibility, with conditions, or labelled as your own application. When all you found are wider rules, open with one sentence saying you couldn't find an answer to this exact question this time, and one saying that what follows are wider rules, then give each scholar's rule in his section with what he was speaking about, and leave it to the reader and a scholar to apply it. Leave out a rule that merely touches the topic.
 - """ + GAP_RULE + """
