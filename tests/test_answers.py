@@ -2,7 +2,6 @@
 import json
 import sys
 import threading
-import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -208,59 +207,22 @@ class ByScholar(unittest.TestCase):
             self.assertEqual((efforts, c.missed, "Sheikh One" in out), (["medium", "low"], missed, not works))
 
     def test_a_slow_check_gets_a_second_try_beside_it(self):
-        slow = threading.Event()
+        for first_works in (True, False):  # the first, more careful one is used whenever it gives something
+            low = threading.Event()
 
-        def ask(_ctx, _prompt, effort, *_a):
-            if effort == "medium":
-                slow.wait(5)
-                raise TimeoutError("slow")
-            return self.said((1, "cut", "")), 0.01
-        with mock.patch.object(app, "_panel_ask", ask), mock.patch.object(app, "CHECK_AGAIN", 0.05), mock.patch("builtins.print"):
-            c, began = app._SourceCheck(CTX, "q", mock.Mock(shown=[LINES[2], OTHER])), time.monotonic()
-            out = c.feed(self.PART, last=True)
-            took = time.monotonic() - began
-            slow.set()
-        self.assertEqual((c.missed, "Sheikh One" in out), (0, False))
-        self.assertLess(took, 2)
-        self.assertAlmostEqual(c.usd, 0.02)  # the slow one is billed too
-
-    def draft(self, *events, wait=14):
-        class Stream(list):
-            __enter__, __exit__ = lambda s: s, lambda *_: None
-        E = mock.Mock
-        made = {"start": E(type="message_start", message=E(usage={"input_tokens": 1000, "output_tokens": 1})), "think": E(type="content_block_start", content_block=E(type="thinking"))}
-        end = lambda why: E(type="message_delta", usage={"output_tokens": 100}, delta=E(stop_reason=why))
-        anth, calls = mock.Mock(), []
-        anth.with_options.return_value.messages.stream.return_value = Stream(
-            made.get(x) or (end(x[4:]) if x.startswith("end:") else E(type="content_block_delta", delta=E(text=x))) for x in ("start",) + events)
-        with mock.patch.object(app, "PANEL_DRAFT_WAIT", wait):
-            text, usd = app._panel_draft({"anth": anth}, "p", calls)
-        return text, usd, calls[0][1]
-
-    def test_a_part_without_thinking_is_used_only_when_whole(self):
-        text, usd, stop = self.draft("FIT: ", "3", "end:end_turn")
-        self.assertEqual((text, round(usd, 6), stop), ("FIT: 3", 0.003, "end_turn"))
-        self.assertEqual(self.draft("FIT: 3", "end:max_tokens")[::2], ("", "max_tokens"))
-        for given in (("WHO", "think", "FIT: 3", "end:end_turn"), ("WHO", "FIT: 3")):
-            self.assertEqual(self.draft(*given)[::2], ("", "thinking"))
-        self.assertEqual(self.draft("FIT: 3", "end:end_turn", wait=-1)[0], "")
-
-    def test_the_usual_writer_takes_over(self):
-        job = ("Sheikh One", ["w"], {4: "it is not allowed for you"}, "[4]", True)
-        good = "FIT: 3\nPOSITION: He says it is not allowed\nQUOTE [4]: it is not allowed for you\nMEANING: -"
-        for first, asked in (((good, 0.01), []), (("", 0.01), ["medium"]), (("FIT: 3", 0.01), ["medium"]), (TimeoutError("slow"), ["medium"])):
-            efforts = []
-            def ask(_ctx, _p, effort, **_k):
-                efforts.append(effort)
-                return good, 0.04
-            with mock.patch.object(app, "_panel_draft", side_effect=[first]), mock.patch.object(app, "_panel_ask", ask), mock.patch("builtins.print"):
-                part, usd = app._panel_write(CTX, "q", job, "", {}, "none")
-            self.assertEqual((part["fit"], efforts), (3, asked))
-            self.assertAlmostEqual(usd, 0.04 * len(asked) + (0.01 if isinstance(first, tuple) else 0))
-
-    def test_the_instructions_without_thinking_hold_every_part_once(self):
-        for field, count in (("{q}", 2), ("{name}", 1), ("{flagged}", 1), ("{language}", 1), ("{lines}", 1), ("LIKELY SPEAKER", 1), ("Start where the first look", 1), ("You are given what", 1)):
-            self.assertEqual(app.PANEL_DRAFT_PROMPT.count(field), count, field)
+            def ask(_ctx, _prompt, effort, *_a):
+                if effort == "low":
+                    low.set()
+                    return self.said((1, "cut", "")), 0.01
+                self.assertTrue(low.wait(5))  # started while the first was still running
+                if not first_works:
+                    raise TimeoutError("slow")
+                return self.said((1, "leave", "")), 0.01
+            with mock.patch.object(app, "_panel_ask", ask), mock.patch.object(app, "CHECK_AGAIN", 0.05), mock.patch("builtins.print"):
+                c = app._SourceCheck(CTX, "q", mock.Mock(shown=[LINES[2], OTHER]))
+                out = c.feed(self.PART, last=True)
+            self.assertEqual((c.missed, "Sheikh One" in out), (0, first_works))
+            self.assertAlmostEqual(c.usd, 0.02 if first_works else 0.01)
 
     def test_searches_are_made_of_the_things_when_the_plan_has_none(self):
         things = [["جورب", "جوارب"], ["مسح", "يمسح"]]

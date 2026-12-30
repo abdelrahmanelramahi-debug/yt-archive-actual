@@ -29,7 +29,7 @@ import urllib.request
 import warnings
 from urllib.parse import quote, unquote
 from collections import Counter, deque
-from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, as_completed, wait as wait_any
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait as wait_any
 from datetime import datetime, timedelta
 from itertools import combinations
 from pathlib import Path
@@ -6614,8 +6614,6 @@ PANEL_MAIN = 4           # scholars shown before the page's fold
 PANEL_MIN = 2            # fewer than this ruling on the question or nearly the same case: the searching writer takes over
 PANEL_DIRECT = 4         # with this many ruling on the case itself, general rules are left out
 PANEL_TIMEOUT = 40
-PANEL_DRAFT_MODEL = "claude-sonnet-5-5"  # writes the parts after the first PANEL_FULL without thinking, which 5.6 can't turn off: half the price, and no worse on 31 used-up parts judged blind
-PANEL_DRAFT_WAIT = 14    # seconds until the usual writer takes over: whole parts took 10 at most
 ALSO_SCHOLARS = 6        # in Deep: writers for scholars the searching writer would otherwise pass over
 
 PANEL_WRITER_PROMPT = """Someone asked an archive of Islamic lectures:
@@ -6672,17 +6670,6 @@ KIND: survey if the question asks for the disagreement itself (who holds what, a
 MAIN: the part numbers to show first, at most {main}, most direct answer first, with commas. Where scholars differ, choose them so that each main position is among them.
 Never mention parts, passages, searching or tools.
 {language}"""
-
-
-# The writer's instructions in the order in which they were tested without thinking: what is asked comes after them
-PANEL_DRAFT_PROMPT = PANEL_WRITER_PROMPT
-for _old, _new in (("lectures:\n{q}\n", "lectures a question. It stands at the end, after these instructions, with the speaker's likely name and the numbers a quick first look pointed to.\n"),
-                   ("Below is what one speaker said,", "You are given what one speaker said,"),
-                   ("A quick first look pointed to {flagged}: start there, and", "Start where the first look pointed, and"),
-                   ("The speaker is most likely {name}. If that is a channel's name and not a person's,", "If the likely speaker's name is a channel's and not a person's,"),
-                   ("\n{language}\n\n{lines}", "\n\nQUESTION: {q}\nLIKELY SPEAKER: {name}\nFIRST LOOK: {flagged}\n{language}\n\nWHAT HE SAID:\n\n{lines}\n\n"
-                    "The question again: {q}\nWrite the lines asked for, starting with WHO.")):
-    PANEL_DRAFT_PROMPT = PANEL_DRAFT_PROMPT.replace(_old, _new)
 
 
 def _panel_fields(text):
@@ -6792,29 +6779,6 @@ def _panel_position(part):
     return " ".join(map(trim, kept))
 
 
-def _panel_draft(ctx, prompt, calls):
-    """A shorter part written without thinking: (text, usd), the text "" when it isn't whole. Now and then the model stops in the
-    middle of its lines to think all the same, and then runs out of room: given up as soon as that shows, for the usual writer."""
-    began, text, stop, wrote, cost, price = time.monotonic(), "", "thinking", 0, 0.0, PRICES[PANEL_DRAFT_MODEL][1] / 1e6
-    with ctx["anth"].with_options(timeout=PANEL_DRAFT_WAIT, max_retries=1).messages.stream(
-            model=PANEL_DRAFT_MODEL, max_tokens=2500, messages=[{"role": "user", "content": prompt}],
-            extra_body={"thinking": {"type": "between_tools"}, "output_config": {"effort": "high"}}) as stream:
-        for event in stream:
-            kind = getattr(event, "type", "")
-            if kind == "message_start":
-                cost = claude_cost(PANEL_DRAFT_MODEL, event.message.usage) - (g(event.message.usage, "output_tokens", default=0) or 0) * price
-            elif kind == "content_block_delta":
-                text += getattr(event.delta, "text", None) or ""
-            elif kind == "message_delta":
-                wrote, stop = g(event.usage, "output_tokens", default=0) or 0, event.delta.stop_reason
-            if kind == "content_block_start" and "thinking" in event.content_block.type or time.monotonic() - began > PANEL_DRAFT_WAIT:
-                break
-    if stop == "thinking":  # what it wrote until then isn't reported: about 135 tokens a second
-        wrote = int((time.monotonic() - began) * 135)
-    calls.append((wrote, stop))
-    return (text if stop == "end_turn" else ""), cost + wrote * price
-
-
 def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=None, retries=1):
     """The answer model's reply, "" when it was cut short, and its cost. `calls` gets what it wrote, thinking included, and why it stopped."""
     model = ctx["settings"].get("scholar_model") or AGENT_MODEL
@@ -6903,9 +6867,9 @@ def _panel_jobs(ctx, desk, found, given, others):
     return jobs
 
 
-def _panel_prompt(q, job, language, prompt=PANEL_WRITER_PROMPT):
+def _panel_prompt(q, job, language):
     name, windows, _, flagged, _ = job
-    return prompt.format(
+    return PANEL_WRITER_PROMPT.format(
         q=q, name=name, flagged=flagged, language=language,
         # the bare date reads as the day he said it, whatever the prompt says
         lines=re.sub(r"\((\d{4}-\d\d-\d\d)\)", r"(uploaded \1, said then or years before)", "\n\n".join(windows)))
@@ -6925,23 +6889,19 @@ def _panel_rules(ctx, q, job, language):
 
 
 def _panel_write(ctx, q, job, language, why, effort="medium"):
-    """One scholar's part, and what it cost: None when nothing usable came back, with the reason in `why`.
-    `effort` "none" is the cheaper writer that doesn't think; where it fails, the usual one starts over."""
+    """One scholar's part, and what it cost: None when nothing usable came back, with the reason in `why`."""
     name, _, texts, _, known = job
-    again, calls = {"none": "medium", "medium": "low"}.get(effort), why.setdefault("calls", [])
+    again = effort == "medium"
     try:
-        if effort == "none":
-            text, cost = _panel_draft(ctx, _panel_prompt(q, job, language, PANEL_DRAFT_PROMPT), calls)
-        else:
-            text, cost = _panel_ask(ctx, _panel_prompt(q, job, language), effort, calls=calls)
+        text, cost = _panel_ask(ctx, _panel_prompt(q, job, language), effort, calls=why.setdefault("calls", []))
     except Exception as e:
         if is_credit_error(e):
             raise
         print(f"agent panel: no part for {name}: {type(e).__name__}: {str(e)[:200]}", flush=True)
         why[name] = type(e).__name__
-        if effort == "none" or again and "Timeout" not in type(e).__name__:  # sixteen at once can be turned away for a moment; one that timed out has waited long enough
-            time.sleep(0 if effort == "none" else 2)
-            return _panel_write(ctx, q, job, language, why, again)
+        if again and "Timeout" not in type(e).__name__:  # sixteen at once can be turned away for a moment; one that timed out has waited long enough
+            time.sleep(2)
+            return _panel_write(ctx, q, job, language, why, "low")
         return None, 0.0
     part = {"fit": None, "points": []}
     for field, n, rest in _panel_fields(text):
@@ -6970,7 +6930,7 @@ def _panel_write(ctx, q, job, language, why, effort="medium"):
     print(f"agent panel: unusable part for {name}: {text[:600]!r}", flush=True)
     why[name] = "cut short" if not text else "nothing usable"
     if again:  # he may have ruled on it, so an unusable part gets a second try, with less thinking to run out of room on
-        part, more = _panel_write(ctx, q, job, language, why, again)
+        part, more = _panel_write(ctx, q, job, language, why, "low")
         return part, cost + more
     return None, cost
 
@@ -7072,13 +7032,12 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     jobs, why = _panel_jobs(ctx, desk, found, given, others), {}  # why: scholar: why his writer gave nothing, for the timing note
     language = _agent_reminder(ctx, q)
     def write(i):
-        effort = "medium" if i < max(PANEL_FULL, len(first)) else "none"  # those with less to read
         if i < len(clear):
-            return _panel_write(ctx, q, jobs[i], language, why, effort)
+            return _panel_write(ctx, q, jobs[i], language, why)
         rules, seen = _panel_rules(ctx, q, jobs[i], language)
         if not rules:
             return {"fit": 0, "points": []}, seen
-        part, cost = _panel_write(ctx, q, jobs[i], language, why, effort)
+        part, cost = _panel_write(ctx, q, jobs[i], language, why)
         return part, seen + cost
 
     with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
@@ -7195,7 +7154,7 @@ def _agent_body(ctx, q, body):
 
 
 CHECK_TIMEOUT = 30  # seconds one check may take; the part is then shown as it was written
-CHECK_AGAIN = 16  # after so many seconds without an answer a quicker second try starts beside the first: most are back by then, and the slow ones ran out
+CHECK_AGAIN = 16  # after so many seconds without an answer a quicker second try starts beside the first, and is used only if the first gives nothing
 CHECK_PROMPT = """Part of an answer reports what Islamic scholars said about this question:
 {q}
 
@@ -7325,25 +7284,24 @@ class _SourceCheck:
 
             pool = ThreadPoolExecutor(max_workers=2)
             try:
-                tries, failed = {pool.submit(ask, "medium")}, None
-                late, second = time.monotonic() + CHECK_AGAIN, False
-                while tries and not reply:
-                    done, tries = wait_any(tries, timeout=None if second else max(0, late - time.monotonic()), return_when=FIRST_COMPLETED)
-                    for x in done:
-                        try:
-                            text_back, cost = x.result()
-                            usd, reply = usd + cost, reply or text_back
-                        except Exception as e:
-                            if is_credit_error(e):
-                                raise
-                            failed = e
-                    if not reply and not second:  # slow, failed or cut short: once more, with less thinking
-                        second = True
-                        print(f"agent check: once more: {type(failed).__name__ if failed else 'slow or cut short'}", flush=True)
-                        tries = tries | {pool.submit(ask, "low")}
-                usd += cost * len(tries) if reply else 0  # one still running is billed too, unseen: about as much as the one that was used
-                if failed and not reply:
-                    raise failed
+                first, second = pool.submit(ask, "medium"), None
+                wait_any([first], timeout=CHECK_AGAIN)
+                if first.done() and not first.exception():
+                    reply, usd = first.result()
+                if not reply:  # slow, failed or cut short: once more beside it, with less thinking, for when the first gives nothing
+                    print("agent check: once more", flush=True)
+                    if not (first.done() and first.exception() and is_credit_error(first.exception())):
+                        second = pool.submit(ask, "low")
+                    try:
+                        reply, usd = first.result()
+                    except Exception as e:
+                        if is_credit_error(e):
+                            raise
+                    if reply:  # the second is billed all the same, about as much
+                        usd *= 2
+                    else:
+                        reply, more = second.result()
+                        usd += more
             finally:
                 pool.shutdown(wait=False)
             found = json.loads(reply)["lines"] if reply else []
