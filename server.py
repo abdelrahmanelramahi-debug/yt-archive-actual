@@ -217,7 +217,8 @@ def _cache_version(ctx):
     import hashlib
     if _CACHE["ver"] is None:
         h = hashlib.sha256()
-        for f in (brain.ROOT / "app.py", brain.ROOT / "server.py", brain.SPEAKERS_PATH, brain.OUTPUT / ".data-stamp"):
+        for f in (brain.ROOT / "app.py", brain.ROOT / "server.py", brain.SPEAKERS_PATH, brain.HIDDEN_PATH,
+                  brain.OUTPUT / ".data-stamp"):
             try:
                 h.update(f.read_bytes())
             except OSError:

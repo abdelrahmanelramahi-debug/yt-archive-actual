@@ -18,7 +18,7 @@ COPY requirements.txt requirements-server.txt ./
 RUN pip install --no-cache-dir -r requirements-server.txt
 
 COPY app.py server.py settings.json speakers.json ./
-COPY deploy/entrypoint.sh deploy/private_archive.py ./deploy/
+COPY deploy/entrypoint.sh deploy/private_archive.py deploy/hidden_videos.json ./deploy/
 RUN chmod +x ./deploy/entrypoint.sh
 
 ENV PORT=8000

@@ -49,6 +49,7 @@ ALL = OUTPUT / "ALL"
 ANSWERS = OUTPUT / "answers"
 SETTINGS_PATH = ROOT / "settings.json"
 SPEAKERS_PATH = ROOT / "speakers.json"  # who speaks where: see "speakers" below
+HIDDEN_PATH = ROOT / "deploy" / "hidden_videos.json"  # see hidden_videos
 SPEND_PATH = OUTPUT / "spend.json"
 TOPIC_MAP_PATH = OUTPUT / "topic_map.json"
 
@@ -3469,13 +3470,22 @@ def _kw_rows(rows):
              "channel": r[6], "type": r[7], "text": r[8]} for r in rows]
 
 
-def _kw_only(con, keep):
+def hidden_videos(ch):
+    """Videos of this channel that no search shows, because their captions are nonsense: {slug: [video ids]} in
+    deploy/hidden_videos.json. Nothing is deleted: take an id off and restart the server to show it again."""
+    ids = read_obj(HIDDEN_PATH).get(ch["slug"])
+    return set(ids) if isinstance(ids, list) else set()
+
+
+def _kw_only(con, keep, ch):
     """SQL that limits a keyword search to the moments `keep` marks (row number -> 0/1, see
-    _speaker_rows), or '' for the whole channel."""
+    _speaker_rows), or to the whole channel; never a hidden video's."""
+    out = [r[0] for v in sorted(hidden_videos(ch)) for r in _kw_video_rows(con, v, "rowid")]
+    hide = f" AND fts.rowid NOT IN ({','.join(map(str, out))})" if out else ""
     if keep is None:
-        return ""
+        return hide
     con.create_function("picked", 1, lambda rid: keep[rid] if rid < len(keep) else 0)
-    return " AND picked(fts.rowid)"
+    return " AND picked(fts.rowid)" + hide
 
 
 def kw_search(ch, terms, limit=40, keep=None):
@@ -3484,7 +3494,7 @@ def kw_search(ch, terms, limit=40, keep=None):
         return []
     con = kw_db(ch)
     try:
-        rows = con.execute(_KW_SELECT.format(only=_kw_only(con, keep)), (" OR ".join(parts), limit)).fetchall()
+        rows = con.execute(_KW_SELECT.format(only=_kw_only(con, keep, ch)), (" OR ".join(parts), limit)).fetchall()
     except Exception:
         rows = []
     con.close()
@@ -3501,7 +3511,7 @@ def kw_pair_search(ch, terms, limit=KW_RARE_PER, keep=None):
         return []
     out = []
     con = kw_db(ch)
-    only = _kw_only(con, keep)
+    only = _kw_only(con, keep, ch)
     try:
         # a phrase counts as a pair of its own words too: nobody may say "hotel soap", yet the two words meet
         inside = [tuple(f'"{w}"*' for w in ws) for ws in (ph.strip('"*').split() for ph in parts)
@@ -3531,7 +3541,7 @@ def kw_meet_search(ch, groups, limit=KW_MEET, keep=None):
     if len(parts) < 2 or not (cpaths(ch)["search"] / "keyword.db").exists():
         return []
     out, con = {}, kw_db(ch)
-    only = _kw_only(con, keep)
+    only = _kw_only(con, keep, ch)
     try:
         for size in range(len(parts), max(1, len(parts) - 2), -1):
             for some in combinations(parts, size):
@@ -3567,7 +3577,7 @@ def kw_rare_search(ch, terms, limit=KW_RARE_PER, keep=None):
         return []
     out = []
     con = kw_db(ch)
-    only = _kw_only(con, keep)
+    only = _kw_only(con, keep, ch)
     try:
         for ph in parts:
             try:  # counting stops at KW_RARE_MAX + 1, so a common term costs no more than a rare one
@@ -5484,8 +5494,12 @@ def _load_meaning(kw_scope):
             if len(ids) > len(mat):
                 warn(f"{channel_label(ch)}: its meaning index is incomplete; using words only.")
             else:  # rows past the last id come from a save that was cut short
-                mat = mat[:len(ids)]
-                out[ch["slug"]] = (mat, ids, np.array([i.rsplit("_", 1)[0] for i in ids]))
+                mat, hide = mat[:len(ids)], hidden_videos(ch)
+                show = [i for i, cid in enumerate(ids) if cid.rsplit("_", 1)[0] not in hide] if hide else ids
+                if len(show) < len(ids):
+                    mat, ids = mat[show], [ids[i] for i in show]
+                if ids:  # none are left when every video of the channel is hidden
+                    out[ch["slug"]] = (mat, ids, np.array([i.rsplit("_", 1)[0] for i in ids]))
         except Exception as e:
             warn(f"{channel_label(ch)}: its meaning index couldn't be read ({type(e).__name__}); using words only.")
     return out
@@ -5596,7 +5610,8 @@ def load_search(settings, scope):
         if len(mat) != len(ids):
             warn(f"{channel_label(ch)}: search is being updated right now, skipping it for this session.")
             continue
-        keep = [i for i, cid in enumerate(ids) if cid in by_id]
+        hide = hidden_videos(ch)
+        keep = [i for i, cid in enumerate(ids) if cid in by_id and by_id[cid]["video_id"] not in hide]
         # Stamp each chunk with the channel's CURRENT display name, so renaming a channel
         # (settings.json) shows on the website without re-indexing the data.
         name = full_name(ch)
@@ -5643,23 +5658,24 @@ def load_search(settings, scope):
     for ch in kw_scope:
         try:
             con = kw_db(ch)
-            n = con.execute("SELECT count(*) FROM info").fetchone()[0]
-            v = con.execute("SELECT count(DISTINCT video_id) FROM info").fetchone()[0]
-            name = full_name(ch)
-            vid_no = {}
+            name, hide = full_name(ch), hidden_videos(ch)
+            n, vid_no = 0, {}
             for vid, title, date, vn in con.execute("SELECT video_id, MIN(title), MIN(date), count(*) FROM info GROUP BY video_id"):
+                if vid in hide:
+                    continue
+                n += vn
                 catalog.append((norm_text(title or ""), title or "", ch["slug"], name, date or "", vid))
                 per_vid_n[(ch["slug"], vid)] = vn
                 vid_no[vid] = len(vid_no)
             last = con.execute("SELECT max(rowid) FROM info").fetchone()[0] or 0
             row_vid = np.full(last + 1, len(vid_no), dtype=np.int32)  # a row number with no moment: past the last video
             for rid, vid in con.execute("SELECT rowid, video_id FROM info"):
-                row_vid[rid] = vid_no[vid]
+                row_vid[rid] = vid_no.get(vid, len(vid_no))
             kw_rows[ch["slug"]] = (row_vid, vid_no)
             con.close()
             kw_count += n
-            kw_videos += v
-            counts[ch["slug"]] = (n, v)
+            kw_videos += len(vid_no)
+            counts[ch["slug"]] = (n, len(vid_no))
         except Exception:
             pass
     if mat is None and not kw_count:
