@@ -6275,7 +6275,8 @@ def _ruling_states(words):
     opens what it is about ("he should that he not..."). A caption's split words are joined first."""
     ws, parts = [], []
     for w in words:
-        if w in ("هو", "هي", "فهو", "فهي", "ماهو", "ماهي", "ماو", "ماه"):  # "it is"; ما هو is "it isn't" or "what is": no telling
+        if w in ("هو", "هي", "فهو", "فهي", "ماهو", "ماهي", "ماو", "ماه", "مالا"):  # "it is"; ما هو is "it isn't"
+            # or "what is", and مالا "what not" or "money": no telling
             if parts and (w[0] == "م" or parts[-1] in ("ما", "وما", "فما")):
                 parts[len(parts) - (w[0] != "م"):] = ["؟"]
         else:
@@ -6296,6 +6297,12 @@ def _ruling_states(words):
                     after.setdefault(w, set()).add(ws[q] == "الا" or ws[q + 1] in _NOT)
                     break
     return before, after
+
+
+def _letters(words):
+    """Compared words without their spacing, and "that not" spelled one way (أن لا, ألا). The same letters are the same
+    speech, but only once _ruling_turned found nothing: بمجموعه ما صحيح and بمجموعهما صحيح have the same letters too."""
+    return "".join(words).replace("انلا", "الا")
 
 
 def _ruling_turned(x, y, dx=(), dy=()):
@@ -6445,8 +6452,8 @@ def _hear_clashes(clashes):
         backs, words_heard = [], []  # for each upload: whether what was heard there keeps the quoted ruling (None: can't tell)
         for spot in (one, two):
             text = jobs[spot].result() if spot in jobs and jobs[spot].done() else None
-            at = _heard_at(mine, place, _quote_words(text)) if text else None
-            same = at and any(a.keys() & b.keys() for a, b in zip(_ruling_states(at[0]), _ruling_states(at[1])))
+            at = _heard_at(mine, place, _quote_words(re.sub(r"\[[^\]]*\]", " ", text))) if text else None  # [unclear] isn't speech
+            same = at and (_letters(at[0]) == _letters(at[1]) or any(a.keys() & b.keys() for a, b in zip(_ruling_states(at[0]), _ruling_states(at[1]))))
             backs.append(False if at and _ruling_turned(*at, *at) else True if same else None)
             words_heard += [" ".join(at[1])] if at else []
         where = link(two[0], max(0, int(two[1]) - LISTEN_BEFORE))
