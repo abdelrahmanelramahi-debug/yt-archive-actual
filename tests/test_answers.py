@@ -466,13 +466,14 @@ class Listening(unittest.TestCase):
     TWO = ONE.replace("فانه يجوز", "فانه لا يجوز")
     QUOTE = "فانه يجوز له ان يقول هذا اللفظ"
 
-    def ask(self, heard, two=TWO, channels=None, quote=QUOTE):
+    def ask(self, heard, two=TWO, channels=None, quote=QUOTE, cap=0.5):
         rows = {"aaaaaaaaaaa": self.ONE, "bbbbbbbbbbb": two}
         ctx = {"catalog": [("k", "Lesson", s, "Sheikh", "2024", v) for s, v in (("ch", "aaaaaaaaaaa"), ("ch2", "bbbbbbbbbbb"))],
                "copies": {"aaaaaaaaaaa": [(0, 600, 5, "bbbbbbbbbbb")]}}
         lines = lambda _c, v, *_: [{"ts": "0:01:00", "text": rows[v]}, {"ts": "0:02:00", "text": "ثم انتقل الى باب اخر"}]
         listen = mock.Mock(side_effect=lambda v, s: heard)
         with mock.patch.object(app, "full_transcript", lines), mock.patch.object(app, "_listen_to", listen), \
+                mock.patch.object(app, "LISTEN_USD_DAY", cap), \
                 mock.patch.object(app, "_channel_name_map", lambda *_: {}):
             text, err = app._mcp_quotes(ctx, {"quotes": [{"video_id": "aaaaaaaaaaa", "quote": quote}]}, channels, None)
         self.assertFalse(err)
@@ -489,7 +490,7 @@ class Listening(unittest.TestCase):
             self.assertIn("UNCLEAR", self.ask(heard)[0])
 
     def test_silent_without_a_clash(self):
-        for case in ({"two": self.ONE}, {"two": self.ONE.replace("الناس", "القوم")}, {"channels": ["ch"]}, {"quote": "ثم يلبي بعد ذلك مع الناس"}):
+        for case in ({"cap": 0}, {"two": self.ONE}, {"two": self.ONE.replace("الناس", "القوم")}, {"channels": ["ch"]}, {"quote": "ثم يلبي بعد ذلك مع الناس"}):
             text, calls = self.ask("", **case)
             self.assertEqual((calls, "captioned differently" in text), (0, False), case)
 
