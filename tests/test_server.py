@@ -130,10 +130,11 @@ class Server(unittest.TestCase):
         with urllib.request.urlopen(req, timeout=20) as r:
             return json.load(r)
 
-    def test_hourly_limit_is_not_for_admins(self):
+    def test_admins_have_no_limits(self):
         subprocess.run([sys.executable, "-c", MAKE_DATA, json.dumps(CHUNKS)], cwd=self.dir, env=self.env, check=True, capture_output=True)
         # nothing answers at that address, so no question here reaches Claude
-        self.boot(ANTHROPIC_API_KEY="not-a-real-key", ANTHROPIC_BASE_URL="http://127.0.0.1:1", MAX_PER_IP_HOUR="1", MAX_PER_DAY="5")
+        self.boot(ANTHROPIC_API_KEY="not-a-real-key", ANTHROPIC_BASE_URL="http://127.0.0.1:1", MAX_PER_IP_HOUR="1", MAX_PER_DAY="2",
+                  MAX_MCP_PER_USER_HOUR="1", MAX_MCP_PER_DAY="1")
 
         def ask(**headers):  # through the connector: the reply is refused, or it is an answer job
             return "short time" in self.get("/mcp/research", {"question": "praying in shoes", "wait": 1}, X_User_Id="a", **headers).get("error", "")
@@ -149,7 +150,14 @@ class Server(unittest.TestCase):
 
         self.assertEqual([ask(X_Admin="1"), ask(), ask(), ask(X_Admin="1")], [False, False, True, False])
         self.assertEqual([stream(), stream(), stream(**{"X-Admin": "1"})], [200, 429, 200])
-        self.assertEqual(stream(**{"X-Admin": "1"}), 429)  # the day's total for everyone still holds
+        self.assertEqual([stream(**{"X-Client-IP": "5.6.7.8"}), stream(**{"X-Admin": "1"})], [429, 200])  # the day's total: not for admins either
+
+        def search(**headers):
+            return self.get("/mcp/call", {"tool": "list_channels", "arguments": {}}, X_User_Id="a", **headers).get("text", "")
+
+        self.assertEqual(["short time" in search(**h) for h in ({"X_Admin": "1"}, {"X_Admin": "1"}, {})], [False] * 3)
+        self.assertIn("today's limit", search())
+        self.assertNotIn("today's limit", search(X_Admin="1"))
 
     def test_admin_header_needs_the_key(self):
         import server

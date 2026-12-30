@@ -150,7 +150,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
       return toolText(
         `La Tafti is still on this research answer (${stage}${sofar}). Call check_research with job_id "${d.job_id}" to keep waiting; ` +
           "each call waits up to about a minute, and a Deep answer can take a few minutes. It doesn't use another daily answer." +
-          (left !== undefined ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "")
+          (left !== undefined && left !== Infinity ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "")
       );
     }
     case "done": {
@@ -162,7 +162,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
         `. It read ${cov.moments ?? "?"} moments across ${cov.videos ?? "?"} videos and cites ${sources.length} of them.` +
         (admin && typeof d.cost_usd === "number" ? ` It cost $${d.cost_usd.toFixed(3)}.` : "") + // costs and timings are for admins only
         (admin && d.timing ? ` Timing: ${d.timing}.` : "") +
-        (left !== undefined ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "") +
+        (left !== undefined && left !== Infinity ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "") +
         "\nGive the user this answer faithfully: you may format or shorten it, but add no rulings of your own, and keep each [n] citation linked: with its own link where it has one, which opens at those words, otherwise to its source below. It is also saved in their La Tafti history.";
       return remind(toolText(clip(`${head}\n\n---\n${linkQuotes(unfolded((d.answer || "").trim()), sources)}\n---\n\nSources:\n${sourceLines(sources)}`)));
     }
@@ -182,7 +182,7 @@ export async function research(
   try {
     d = await askBrain<Reply>("/mcp/research", 110_000, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-User-Id": uid, ...(admin ? { "X-Admin": "1" } : {}) }, // admins: no hourly limit
+      headers: { "Content-Type": "application/json", "X-User-Id": uid, ...(admin ? { "X-Admin": "1" } : {}) }, // admins: no limits
       body: JSON.stringify(body),
     });
   } catch (e) {

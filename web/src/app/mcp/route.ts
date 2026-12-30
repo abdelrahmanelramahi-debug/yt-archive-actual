@@ -232,7 +232,7 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
   try {
     const d = await askBrain<{ text?: string; is_error?: boolean }>("/mcp/call", 55_000, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "X-User-Id": g.sub },
+      headers: { "Content-Type": "application/json", "X-User-Id": g.sub, ...(isAdminEmail(g.em) ? { "X-Admin": "1" } : {}) }, // admins: no limits
       body: JSON.stringify({
         tool: name,
         arguments: args,
@@ -271,7 +271,7 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
     if (!question) return toolText("Give the question to research.", true);
     const allow = await allowedChannels(isAdminEmail(g.em), strList(args.channels), g.sub);
     if (allow.blocked) return toolText("None of those channels can be searched from this account.", true);
-    const used = await consumeDaily(g.sub, false, "connector");
+    const used = await consumeDaily(g.sub, false, "connector", isAdminEmail(g.em));
     if (used.remaining < 0) {
       return toolText(
         `This La Tafti account has used today's ${used.cap} Research answers; they reset at midnight (UTC). search_lectures still works, and doesn't use them.`,

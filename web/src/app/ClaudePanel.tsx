@@ -17,7 +17,7 @@ const wasUnderstood = () => {
 /* "Use in Claude": how to add La Tafti to Claude as a connector (latafti.com/mcp), today's connector
    searches, and a switch that signs Claude out of this account everywhere. The address and steps only show
    once the user has accepted that the assistant is AI and that the links are there to be checked. */
-export default function ClaudePanel({ used, cap, onClose }: { used: number; cap: number; onClose: () => void }) {
+export default function ClaudePanel({ used, cap, onClose }: { used: number; cap: number | string; onClose: () => void }) {
   const { t } = useLang();
   // the panel only opens on a click, so it never renders on the server: the origin is safe to read here
   const [address] = useState(() => (typeof window === "undefined" ? "https://latafti.com" : window.location.origin) + "/mcp");

@@ -11,7 +11,7 @@ const GUEST_CAP = Number(process.env.GUEST_CAP || 2); // free questions before g
 // Searches an account's own Claude may run through the connector (latafti.com/mcp) per day. They make
 // no Claude call of ours, so the allowance is roomy; an admin-set `mcpCap` on the account overrides it.
 const MCP_CAP = Number(process.env.MCP_CAP || 200);
-const MCP_ADMIN_CAP = Number(process.env.MCP_ADMIN_CAP || 2000); // the same for admins, who also test through it
+// Admins have no limit at all, on answers or searches. Theirs are still counted, so the numbers stay true.
 
 // Bootstrap admins by email (comma-separated), set in the environment. Anyone signed in with one
 // of these emails is treated as an admin — no custom-claim plumbing needed to get started.
@@ -66,8 +66,8 @@ const DOC = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/database
 // the global DAILY_CAP default for just that account. Returns the remaining count (or -1 if over)
 // together with the effective cap. Read-then-write (no transaction): the tiny concurrency window
 // can let a user get one extra, which is fine for a soft cap. The day resets at UTC midnight.
-export async function consumeDaily(uid: string, guest = false, via: Via = "website"): Promise<{ remaining: number; cap: number }> {
-  return consume(uid, guest, "answer", via);
+export async function consumeDaily(uid: string, guest = false, via: Via = "website", admin = false): Promise<{ remaining: number; cap: number }> {
+  return consume(uid, guest, "answer", via, undefined, admin);
 }
 
 // The same for one Claude-connector search (mcpDay/mcpCount against MCP_CAP or `mcpCap`). `gen` is the
@@ -130,12 +130,12 @@ async function consume(
   const get = await fetch(`${DOC}/${uid}`, { headers: auth });
   let count = 0;
   let cap =
-    kind === "mcp" ? (admin ? MCP_ADMIN_CAP : MCP_CAP) : guest ? GUEST_CAP : await getDefaultCap();
+    admin ? Infinity : kind === "mcp" ? MCP_CAP : guest ? GUEST_CAP : await getDefaultCap();
   if (get.ok) {
     const f = ((await get.json()) as { fields?: Record<string, { stringValue?: string; integerValue?: string }> }).fields || {};
     if (gen !== undefined && Number(f.mcpGen?.integerValue || 0) !== gen) return { remaining: -1, cap, revoked: true };
     if (f[dayF]?.stringValue === today) count = Number(f[countF]?.integerValue || 0);
-    if (!guest) {
+    if (!guest && !admin) {
       const c = Number(f[capF]?.integerValue);
       if (Number.isFinite(c) && c > 0) cap = c; // admin-set per-account override (real accounts only)
     }
