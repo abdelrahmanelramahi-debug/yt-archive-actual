@@ -493,6 +493,13 @@ class Listening(unittest.TestCase):
             text, calls = self.ask("", **case)
             self.assertEqual((calls, "captioned differently" in text), (0, False), case)
 
+    def test_a_ruling_said_twice_is_no_clash(self):
+        text, calls = self.ask("", two=self.ONE.replace("يجوز له", "يجوز يجوز له"))
+        self.assertEqual(calls, 0)
+        words = "يعني لا يلزم ذلك لا يلزم ان يصلي".split()
+        self.assertTrue(app._said_twice(words, 4, 6, []))
+        self.assertFalse(app._said_twice("يعني يلزم ذلك لا يلزم ان يصلي".split(), 3, 5, []))
+
     def test_other_word_for_the_same_no(self):
         self.assertEqual(app._ruling_sense(["ما", "يجوز"]), app._ruling_sense(["فلا", "يجوز"]))
         self.assertEqual(app._ruling_sense(["لايجوز"]), app._ruling_sense(["لا", "يجوز"]))

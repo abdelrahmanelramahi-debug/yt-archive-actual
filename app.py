@@ -6247,7 +6247,7 @@ LISTEN_MODEL = "gemini-3.8-flash"
 LISTEN_USD = (1.5, 7.5)   # dollars per million tokens in and out: the price from January 2027, twice December's
 LISTEN_USD_CALL = 0.02    # set aside for a call until its real cost is known
 LISTEN_USD_DAY = float(os.environ.get("LISTEN_USD_DAY", "0.50"))  # listening stops for the day (UTC) here; 0 turns it off
-LISTEN_WAIT = 20          # seconds one check_quotes call waits for all its listening
+LISTEN_WAIT = 25          # seconds one check_quotes call waits for all its listening
 LISTEN_MAX = 3            # lines listened to in one call, each in two uploads
 LISTEN_BEFORE, LISTEN_AFTER = 9, 8  # seconds around the word
 LISTEN_PROMPT = ("Write down exactly what is said in this audio, word for word, in Arabic. Don't correct, summarise, "
@@ -6299,6 +6299,17 @@ def _word_diffs(x, y):
     return out[::-1]
 
 
+def _said_twice(words, i, i2, others):
+    """Whether what words i to i2 add to `others` is a ruling said again, "not" and all, right beside itself:
+    a caption that drops the repeat has lost nothing."""
+    cut = [_bare_word(w) for w in words[i:i2]]
+    pairs = [cut[k:k + 2] for k in range(len(cut) - 1) if cut[k] in _NOT and cut[k + 1] in _RULING_NEAR]
+    if not pairs or any(_bare_word(w) in _NOT or _bare_word(w) in _RULING_NEAR for w in others):
+        return False
+    beside = [[_bare_word(w) for w in part] for part in (words[max(0, i - 4):i], words[i2:i2 + 4])]
+    return all(any(p == part[k:k + 2] for part in beside for k in range(len(part) - 1)) for p in pairs)
+
+
 def _copy_clashes(ctx, videos, vid, a, b, allowed):
     """Where words a to b of a video are captioned with another ruling in a second upload of the same talk:
     [((video, second), (video, second), this caption's words, the other's, place of the word in each)], one per place."""
@@ -6332,6 +6343,8 @@ def _copy_clashes(ctx, videos, vid, a, b, allowed):
             # with the word on each side, so a stuttered "not" beside an equal one is no difference
             mine, theirs = _ruling_sense(x[max(0, i - 1):i2 + 1]), _ruling_sense(y[max(0, j - 1):j2 + 1])
             if mine[:2] == theirs[:2] and (mine[2] == theirs[2] or not (mine[2] and theirs[2])):
+                continue
+            if _said_twice(x, i, i2, y[j:j2]) or _said_twice(y, j, j2, x[i:i2]):
                 continue
             done.add(lo + i)
             k = min(lo + i, len(times) - 1)
@@ -6391,7 +6404,7 @@ def _heard_at(caption, place, heard):
     left = [k for k in pairs if place[0] - 4 <= k < place[0]]
     right = [k for k in pairs if place[1] <= k < place[1] + 4]
     if not left and place[1] in right:  # what came before was heard differently: as many words, back from the next one
-        p, q = max(0, place[0] - 1), place[1]
+        p, q = place
         return caption[p:q + 1], heard[max(0, pairs[q] - (q - p)):pairs[q] + 1]
     if not left or not right:
         return None
@@ -6411,17 +6424,20 @@ def _hear_clashes(clashes):
     pool.shutdown(wait=False, cancel_futures=True)
     out = {}
     for n, one, two, mine, theirs, place, words in clashes:
-        backs = []  # for each upload, whether what was heard there gives the quoted ruling
+        backs, words_heard = [], []  # for each upload: whether what was heard there gives the quoted ruling, and the words
         for spot in (one, two):
             text = jobs[spot].result() if spot in jobs and jobs[spot].done() else None
             at = _heard_at(mine, place, _quote_words(text)) if text else None
             backs.append(at is not None and _ruling_sense(at[0]) == _ruling_sense(at[1]))
+            words_heard += [" ".join(at[1])] if at else []
         where = link(two[0], max(0, int(two[1]) - LISTEN_BEFORE))
         said = f'Another upload of this talk is captioned differently here: "{words}" ({where}).'
         if all(backs):
             said += " A listening model heard the quoted wording in both uploads, so it is probably right."
         else:
-            said = ("UNCLEAR: " + said + " One of the two captions is wrong, and listening didn't confirm the quoted one. "
+            heard = " and ".join(f'"{w}"' for w in dict.fromkeys(words_heard))
+            said = ("UNCLEAR: " + said + (f" A listening model heard {heard} there: a second opinion, not to be quoted as his words." if heard else "")
+                    + " One of the two captions is wrong, and the quoted one isn't confirmed. "
                     "Don't state this line as his ruling: give the link and say the recording's captions disagree there, "
                     "or use another place where he says it clearly.")
         if n not in out or (said.startswith("UNCLEAR") and not out[n][0].startswith("UNCLEAR")):
