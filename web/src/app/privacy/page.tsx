@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 
 export default function PrivacyPage() {
   return (
-    <LegalShell title="Privacy Policy" updated="29 December 2026">
+    <LegalShell title="Privacy Policy" updated="30 December 2026">
       <p>
         La Tafti (&ldquo;the service&rdquo;, &ldquo;we&rdquo;) is a free tool for searching and asking
         questions across a library of Islamic lecture transcripts. This policy explains what we collect,
@@ -32,8 +32,10 @@ export default function PrivacyPage() {
           their answers come first. Remove a star and it is gone from the list.
         </li>
         <li>
-          <strong>Usage count.</strong> We keep a simple daily count of how many answers you&rsquo;ve
-          requested, to enforce the free daily limit. It resets each day.
+          <strong>Usage count.</strong> We count how many times your account uses La Tafti each day, on the
+          website and through a connected assistant, to enforce the daily limits and to see whether people
+          come back. The limits reset each day; the daily numbers are kept. They say nothing about what you
+          asked.
         </li>
       </ul>
       <p>

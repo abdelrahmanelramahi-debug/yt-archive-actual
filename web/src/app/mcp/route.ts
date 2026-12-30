@@ -277,7 +277,7 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
     if (!question) return toolText("Give the question to research.", true);
     const allow = await allowedChannels(isAdminEmail(g.em), strList(args.channels), g.sub);
     if (allow.blocked) return toolText("None of those channels can be searched from this account.", true);
-    const used = await consumeDaily(g.sub, false);
+    const used = await consumeDaily(g.sub, false, "connector");
     if (used.remaining < 0) {
       return toolText(
         `This La Tafti account has used today's ${used.cap} Research answers; they reset at midnight (UTC). search_lectures still works, and doesn't use them.`,

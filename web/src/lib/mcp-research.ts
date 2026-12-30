@@ -185,12 +185,12 @@ export async function research(
       body: JSON.stringify(body),
     });
   } catch (e) {
-    if (left !== undefined) await refundUse(uid, "answer");
+    if (left !== undefined) await refundUse(uid, "answer", "connector");
     const kept = left !== undefined ? "This didn't use a daily answer." : "";
     if (await isUpdating(e)) return updating(kept || "The update stops an answer that was still being written, so it has to be asked for again with research.");
     return toolText(`La Tafti couldn't do that just now - try again in a moment. ${kept}`.trim(), true);
   }
-  if (d.state === "error" && !d.job_id && left !== undefined) await refundUse(uid, "answer"); // nothing started
+  if (d.state === "error" && !d.job_id && left !== undefined) await refundUse(uid, "answer", "connector"); // nothing started
   if (d.state === "done" && d.first && d.answer) {
     try {
       await saveHistory(uid, {
