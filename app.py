@@ -7189,12 +7189,13 @@ def _panel_write(ctx, q, job, language, why, effort="medium"):
 # first reads widely around every place that was picked, one call for each scholar, and only marks lines: his ruling,
 # each condition, whatever speaks against it. The writer then gets those lines alone, all scholars together, so
 # opening and parts are written, and gone over once more, in one go. It points at quotes by line, and they are copied here.
-PANEL_ONE = False  # off since 30 Dec 2026: live it took over two minutes. False: a writer each
+PANEL_ONE = True   # half the cost of a writer each, about 30 seconds slower. False: a writer each
 ONE_AROUND = (1, 4)      # lines read before and after each picked place
 ONE_MORE = 6             # scholars beyond the places a writer each allowed: seen to rule on it too, and given to the one writer with fewer lines
 ONE_TIMEOUT = 100        # the writer needs about 45 seconds
 ONE_QUOTE = 25           # words shown of a quote whose end can't be found
 ONE_MARKS = ("ruling", "limit", "against", "evidence")
+ONE_CHANNEL = " (a channel, not the speaker: his name is often in the title of the video)"
 
 ONE_MARK_PROMPT = """The file has a question put to an archive of Islamic lectures, and for one scholar numbered lines [w1], [w2]... of automatic captions (garbled, no speaker marks), about a minute each. Read every line and mark the ones a careful writer needs to report his answer:
 - ruling: his own ruling on this very question, or on nearly the same case (the line where he says it; up to two, the clearest first)
@@ -7306,7 +7307,7 @@ def _one_packet(ctx, q, desk, found, given, full=99):
             for (v, i), kinds in marks.items():
                 need |= {(v, i - 1)} if "ruling" in kinds and i else set()
                 need |= {(v, i + 1)} if {"ruling", "limit"} & set(kinds) and i + 1 < len(videos[v]) else set()
-            out.append(f"## {k} | {name}" + ("" if known else " (a channel)"))
+            out.append(f"## {k} | {name}" + ("" if known else ONE_CHANNEL))
             order, last = list(videos), None
             for v, i in sorted(need, key=lambda x: (order.index(x[0]), x[1])):
                 line = videos[v][i]
@@ -7349,7 +7350,9 @@ def _one_parts(text, who):
         if not m or not 0 < int(m[1]) <= len(who) or int(m[1]) - 1 in parts:
             continue
         name, known, texts = who[int(m[1]) - 1]
-        part = {"fit": 2, "points": [], "meaning": "-", "name": name if known else m[2].replace("(a channel)", "").strip()}
+        part = {"fit": 2, "points": [], "meaning": "-", "name": name if known else m[2].replace(ONE_CHANNEL.strip(), "").strip()}
+        if not known and part["name"] == name:  # the writer left the channel's name: it mustn't pass for the speaker's
+            part["name"] += " (speaker not named)"
         for line in filter(None, map(str.strip, lines)):
             field = re.match(r"\W*(FIT|QUOTE|MEANING|POINT)\b[\s:]*(.*)$", line)
             if not field:

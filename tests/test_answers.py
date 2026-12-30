@@ -118,6 +118,16 @@ class OneWriter(unittest.TestCase):
         self.assertIn("(ruling) but the stronger view", text)
         self.assertEqual([bool(x[2]) for x in who], [True, True])
 
+    def test_a_channels_name_is_not_the_speakers(self):
+        who = [("Some Channel", False, {2: "but the stronger view is that the prayer is valid"})]
+        for head, name in (("Some Channel", "Some Channel (speaker not named)"), ("Some Channel" + app.ONE_CHANNEL, "Some Channel (speaker not named)"),
+                           ("Some Channel (speaker not named)", "Some Channel (speaker not named)"), ("Sheikh Three", "Sheikh Three")):
+            _, parts, _ = app._one_parts(self.GOOD.split("## 2")[0].replace("1 | Sheikh One", "1 | " + head), who)
+            self.assertEqual(parts[0]["name"], name)
+        self.ctx["by_video"] = {}
+        with mock.patch.object(app, "_one_marks", return_value=({0: ["ruling"]}, 0.0)):
+            self.assertIn("(a channel, not the speaker", app._one_packet(self.ctx, "q", self.desk, self.found, [[1]])[0])
+
     def test_an_opening_in_our_own_voice_is_reworded(self):
         own = self.GOOD.replace("Sheikh One says it is valid [2], and Sheikh Two agrees [5].", "Yes, it is valid, says Sheikh One [2].", 1)
         for fixed, start in (("Sheikh One says it is valid [2].", "Sheikh One says it is valid [2]."), ("It is valid.", "Yes, it is valid, says Sheikh One [2].")):
