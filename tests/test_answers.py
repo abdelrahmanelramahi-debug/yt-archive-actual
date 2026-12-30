@@ -142,7 +142,7 @@ class Near(unittest.TestCase):
 
     def test_quotes(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
-        parts = [{"whole": f"He rules {i}. [{i}]", "lines": {7: "nothing here at all", 9: words}} for i in range(6)]
+        parts = [{"whole": f"He rules {i}. [{i}]", "lines": {7: "nothing here at all", 9: words}, "on": {}} for i in range(6)]
         good = "it is valid if he can not stand"
         create = self.picks("\n".join(["RULINGS", f"1 | 9 | {good} | T1", f"[2] | [7] | {good} | T2", "3 | 9 | it is valld if he can not stand | T3",
                                        "4 | 9 | they must all repeat it later | T4", f"5 | 9 | {words} | T5", "6 | 9", f"77 | 9 | {good} | x"]))
@@ -151,6 +151,14 @@ class Near(unittest.TestCase):
             self.assertEqual(said, {i: (9, good, f"T{i + 1}") for i in range(3)})  # his own words, in the line they stand in
             self.assertEqual((create.call_count, round(usd, 3)), (4, .004))  # two askers, each once more for what it got wrong
             self.assertEqual(app._near_quotes(self.ctx, "q", parts, "Arabic")[0][0], (9, good, "-"))
+
+    def test_a_quote_may_run_on_into_the_next_line(self):
+        parts = [{"whole": "He allows it. [3]", "lines": {3: "about the traveller he shortens as long as his stay is not", 4: "more than twenty prayers and he who knows it is more prays in full"}, "on": {3: 4}}]
+        for said, line in (("he shortens as long as his stay is not more than twenty prayers", 3), ("he who knows it is more prays in full", 4)):
+            create = self.picks(f"1 | 3 | {said} | T")
+            with mock.patch.object(app, "claude_cost", return_value=0.001):
+                self.assertEqual(app._near_quotes(self.ctx, "q", parts, "English")[0], {0: (line, said, "T")})
+            self.assertIn("[4] (goes on) more than", create.call_args.kwargs["messages"][0]["content"])
 
     def test_a_dropped_scholar_stays_out(self):
         text, _ = self.answer(write=lambda c, p, *a, **k: (self.write(c, p)[0].split("## 2")[0] + "## 2\nDROP\n## 3" + self.write(c, p)[0].split("## 3")[1], .03))
