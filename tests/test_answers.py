@@ -60,11 +60,8 @@ class Near(unittest.TestCase):
 
     @staticmethod
     def mark(prompt):  # the piece with the word "valid", or the one on standing; or a quote
-        if "HIS WORDS:" in prompt:
-            w = prompt.split("HIS WORDS: ")[1].split()
-            return "Here:" + json.dumps({"quote": " ".join(w[:4])})
-        if "Translate each quote" in prompt:
-            return "\n".join(f"[{n}] | what he says {n}" for n in app.re.findall(r"(?m)^\[(\d+)\]$", prompt))
+        if "RULING: " in prompt:
+            return "\n".join(f"{b.split()[0]} | [{(m := app.re.search(r'(?m)^.(\d+). (.*)', b))[1]}] | {' '.join(m[2].split()[:4])} | what he says" for b in prompt.split("\n## ")[1:])
         n = [m[1] for m in app.re.finditer(r"(?m)^\[(\d+)\] (.*)", prompt.split("QUESTION: ")[-1]) if "valid" in m[2] and "asks" not in m[2] or "standing" in m[2]][0]
         return json.dumps({"case": 3, "asked": [], "ruling": [f"[{n}]"], "ruling2": [], "limits": [], "against": [], "sure": True})
 
@@ -88,10 +85,10 @@ class Near(unittest.TestCase):
 
     def test_the_whole_answer(self):
         text, usd = self.answer()
-        self.assertAlmostEqual(usd, 0.037)  # three readers, a writer, three quotes, one translator
+        self.assertAlmostEqual(usd, 0.034)  # three readers, a writer, the quotes
         self.assertEqual(text.count("\n## Sheikh "), 3)
         self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]\n\n> his prayer is valid [2]", text)
-        self.assertIn("3 translated", self.timing[-1][0])
+        self.assertIn("quotes, 3 of 3", self.timing[-1][0])
         self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
         self.assertEqual({c["text"].split()[0] for c in self.desk.shown}, {"if", "his", "it"})
         self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
@@ -141,27 +138,19 @@ class Near(unittest.TestCase):
             return ("## " + text.split("## ")[1] if prompt.count("(ruling)") > 1 and self.ask.call_count == 1 else text), usd
         text, usd = self.answer(write=first_only)
         self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
-        self.assertAlmostEqual(usd, 0.067)
+        self.assertAlmostEqual(usd, 0.064)
 
-    def test_a_quote(self):
-        words = "he said yes it is valid if he can not stand and then he went on " + "word " * 60
+    def test_quotes(self):
+        words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
+        parts = [{"whole": f"He rules {i}. [{i}]", "lines": {7: "nothing here at all", 9: words}} for i in range(6)]
         good = "it is valid if he can not stand"
-        reply = lambda quote, more="": json.dumps({"quote": quote}) + more
-        for text, said in ((reply(good), good), (reply(good, ' {"quote": 1}'), good),
-                           (reply("it is valld if he can not stand"), good),  # copied with a slip: his own words are shown
-                           (reply("they must all repeat it later"), ""), (reply(words), ""), ("none", "")):
-            self.picks(text)
-            with mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch("builtins.print"):
-                self.assertEqual(app._near_quote(self.ctx, "R [1]", words)[0], said)
-
-    def test_translations(self):
-        parts = [{"whole": f"He rules {i}. [{i}]", "minute": "a b", "quote": "b"} for i in range(5)]
-        create = self.picks(lambda p: "\n".join(f"{n} | T{n}" for n in app.re.findall(r"(?m)^\[(\d+)\]$", p) if n != "3") + "\n9 | x")
+        create = self.picks("\n".join(["RULINGS", f"1 | 9 | {good} | T1", f"[2] | [7] | {good} | T2", "3 | 9 | it is valld if he can not stand | T3",
+                                       "4 | 9 | they must all repeat it later | T4", f"5 | 9 | {words} | T5", "6 | 9", f"77 | 9 | {good} | x"]))
         with mock.patch.object(app, "claude_cost", return_value=0.001):
-            said, usd = app._near_meanings(self.ctx, parts, "English")
-        self.assertEqual(said, {0: "T0", 1: "T1", 2: "T2", 4: "T4"})  # one left out is asked for again, then goes without
-        self.assertEqual(create.call_count, 3)
-        self.assertNotIn("[3]]", create.call_args.kwargs["messages"][0]["content"])
+            said, usd = app._near_quotes(self.ctx, "q", parts, "English")
+            self.assertEqual(said, {i: (9, good, f"T{i + 1}") for i in range(3)})  # his own words, in the line they stand in
+            self.assertEqual((create.call_count, round(usd, 3)), (4, .004))  # two askers, each once more for what it got wrong
+            self.assertEqual(app._near_quotes(self.ctx, "q", parts, "Arabic")[0][0], (9, good, "-"))
 
     def test_a_dropped_scholar_stays_out(self):
         text, _ = self.answer(write=lambda c, p, *a, **k: (self.write(c, p)[0].split("## 2")[0] + "## 2\nDROP\n## 3" + self.write(c, p)[0].split("## 3")[1], .03))
