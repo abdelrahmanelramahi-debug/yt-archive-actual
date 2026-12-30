@@ -4,7 +4,7 @@ import { effectiveHidden, channelNameOverrides } from "../../../lib/channels";
 import { stripCost } from "../../../lib/no-cost";
 
 // Server-side only: fetch the channel list + depth modes from the brain for the pickers.
-// Non-admins don't see channels an admin has hidden (actual access is enforced in /api/ask too).
+// Non-admins don't see channels an admin has hidden (actual access is enforced in /api/ask/stream too).
 const BRAIN_URL = process.env.BRAIN_URL || "http://127.0.0.1:8000";
 const BRAIN_KEY = process.env.BRAIN_KEY || "";
 
@@ -26,7 +26,7 @@ export async function GET(req: NextRequest) {
     });
     const data = await r.json().catch(() => ({ channels: [], modes: [] }));
     if (!auth?.admin && data && Array.isArray(data.channels)) {
-      // Fail open here (the picker only lists names); real content access is gated in /api/ask.
+      // Fail open here (the picker only lists names); real content access is gated in /api/ask/stream.
       try {
         const hidden = await effectiveHidden(auth?.uid ?? null);
         if (hidden.size) data.channels = data.channels.filter((c: { slug: string }) => !hidden.has(c.slug));

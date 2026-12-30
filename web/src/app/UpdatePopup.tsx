@@ -76,6 +76,12 @@ const Star = (
 type Update = { id: string; items: { key: string; icon: ReactNode; big?: true }[] };
 const UPDATES: Update[] = [
   {
+    id: "2026-12-30",
+    items: [
+      { key: "oneanswer", icon: Answers, big: true },
+    ],
+  },
+  {
     id: "2026-12-29g",
     items: [
       { key: "aiwarning", icon: Plug },
@@ -175,7 +181,7 @@ const UPDATES: Update[] = [
   {
     id: "2026-12-28b",
     items: [
-      { key: "scholar", icon: WhoSaid, big: true },
+      { key: "scholar", icon: WhoSaid },
     ],
   },
   {
@@ -229,7 +235,7 @@ const UPDATES: Update[] = [
   {
     id: "2026-11-16",
     items: [
-      { key: "chat", icon: Chat, big: true },
+      { key: "chat", icon: Chat },
     ],
   },
   {

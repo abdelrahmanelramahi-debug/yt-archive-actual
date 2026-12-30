@@ -4,6 +4,7 @@
 import { moment } from "./said-at";
 import { saveHistory, listHistory, getHistory, refundUse } from "./firebase-admin";
 import { unfolded } from "./scholar-fold";
+import { SAVED_STYLE } from "./answer-style";
 import { askBrain, isUpdating } from "./brain";
 
 const TEXT_MAX = 60000; // characters one tool reply holds, at most
@@ -156,7 +157,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
       const cov = d.coverage || {};
       const sources = d.sources || [];
       const head =
-        `La Tafti Research answer (${d.mode || "standard"} depth, ${d.style || "topical"} style)` +
+        `La Tafti Research answer (${d.mode || "standard"} depth)` +
         (d.cached ? ", served instantly from an identical earlier question" : "") +
         `. It read ${cov.moments ?? "?"} moments across ${cov.videos ?? "?"} videos and cites ${sources.length} of them.` +
         (admin && typeof d.cost_usd === "number" ? ` It cost $${d.cost_usd.toFixed(3)}.` : "") + // costs and timings are for admins only
@@ -200,7 +201,7 @@ export async function research(
         coverage: d.coverage || { moments: 0, videos: 0, channels: 0 },
         cost_usd: d.cost_usd ?? null,
         relevant: (d.relevant || []).map((x) => ({ c: x.c, s: x.s })),
-        style: d.style || "topical",
+        style: d.style || SAVED_STYLE,
         via: "claude",
       });
     } catch {
@@ -242,7 +243,7 @@ export async function historyOpen(uid: string, id: string): Promise<ToolResult> 
   return remind(
     toolText(
       clip(
-        `Saved Research answer (${when}${doc.style ? `, ${doc.style} style` : ""}) to: ${doc.q || ""}\n\n---\n${unfolded(String(doc.answer || "").trim())}\n---\n\nSources:\n${sourceLines(sources)}`
+        `Saved Research answer (${when}) to: ${doc.q || ""}\n\n---\n${unfolded(String(doc.answer || "").trim())}\n---\n\nSources:\n${sourceLines(sources)}`
       )
     )
   );

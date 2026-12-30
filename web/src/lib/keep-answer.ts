@@ -29,7 +29,7 @@ export function watch(body: ReadableStream<Uint8Array>): { stream: ReadableStrea
   return { stream, seen };
 }
 
-type Asked = { q: string; style?: string; searched: string | null; admin: boolean };
+type Asked = { q: string; style: string; searched: string | null; admin: boolean };
 
 // Once the page has gone: read the job to its end and save the answer under the job's id. The page saves it
 // under the same id when it is still there, so it is never in the history twice.
@@ -59,7 +59,7 @@ export async function keep(uid: string, seen: Seen, asked: Asked): Promise<void>
           coverage: d.coverage || { moments: 0, videos: 0, channels: 0 },
           cost_usd: asked.admin ? d.cost_usd ?? null : null,
           relevant: (d.relevant || []).map((x: { c: string; s: string }) => ({ c: x.c, s: x.s })),
-          style: asked.style || "topical",
+          style: asked.style,
           searched: asked.searched,
         },
         seen.job

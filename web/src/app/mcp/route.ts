@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { siteOrigin, verifyAccess, metadataUrl, MCP_SCOPE, type Grant } from "../../lib/mcp-auth";
-import { trialStyle } from "../../lib/trial-style";
+import { ASK_STYLE } from "../../lib/answer-style";
 import { consumeMcp, consumeDaily, favouritesOrNone, getMcpGen, isAdminEmail, refundUse } from "../../lib/firebase-admin";
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
 import { research, historyList, historyOpen, toolText, updating, remind, type ToolResult } from "../../lib/mcp-research";
@@ -137,7 +137,7 @@ const TOOLS = [
     name: "research",
     title: "Write a La Tafti Research answer",
     description:
-      "La Tafti writes its full Research answer, as on latafti.com: it reads up to hundreds of moments across the channels and writes a long briefing of what the scholars say, every point cited with its numbered source. For a thorough survey or La Tafti's own answer; search_lectures suits quick lookups. Takes from about 30 seconds (quick) to a few minutes (deep), and uses one of the account's daily answers. If it isn't finished within about a minute, it returns a job_id for check_research.",
+      "La Tafti writes its full Research answer, as on latafti.com: it searches every channel and goes scholar by scholar, with each one's position, his own words and their translation, every point cited with its numbered source. For a thorough survey or La Tafti's own answer; search_lectures suits quick lookups. Takes from about a minute to a few minutes (deep), and uses one of the account's daily answers. If it isn't finished within about a minute, it returns a job_id for check_research.",
     inputSchema: {
       type: "object",
       properties: {
@@ -146,13 +146,7 @@ const TOOLS = [
           type: "string",
           enum: ["quick", "standard", "deep"],
           default: "standard",
-          description: "quick: about 120 moments, ~30 s, for a narrow point. standard: about 500 moments, a minute or two, the default. deep: about 1,000 moments, a few minutes, for broad or disputed questions.",
-        },
-        style: {
-          type: "string",
-          enum: ["topical", "verbatim", "moments"],
-          default: "topical",
-          description: "topical: organised by point (default). verbatim: grouped by scholar, quoting their own words. moments: one section per scholar with their position, a key quote and its translation.",
+          description: "quick: for a narrow point. standard: the default, a minute or two. deep: a few minutes, for broad or disputed questions.",
         },
         sheikhs: SHEIKHS_ARG,
         channels: CHANNELS_ARG,
@@ -177,7 +171,7 @@ const TOOLS = [
     name: "my_history",
     title: "List my saved questions",
     description:
-      "List the questions this La Tafti account has asked (on the website or through the connector), newest first: each one's id, date, and whether it was a Research answer or a Chat conversation.",
+      "List the questions this La Tafti account has asked (on the website or through the connector), newest first: each one's id, date, and whether it was a Research answer or a conversation from the Chat the site used to have.",
     inputSchema: { type: "object", properties: {} },
     annotations: { title: "List my saved questions", ...READ_ONLY },
   },
@@ -286,11 +280,10 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
     }
     const [names, prefer] = await Promise.all([channelNameOverrides(), favouritesOrNone(g.sub, isAdminEmail(g.em))]);
     const depth = ["quick", "standard", "deep"].includes(String(args.depth)) ? String(args.depth) : undefined;
-    const style = ["topical", "verbatim", "moments"].includes(String(args.style)) ? String(args.style) : undefined;
     const admin = isAdminEmail(g.em);
     return await research(
       g.sub,
-      { question, channels: allow.channels, sheikhs: strList(args.sheikhs), prefer: prefer.length ? prefer : undefined, mode: depth, style: trialStyle(style, admin), channel_names: Object.keys(names).length ? names : undefined },
+      { question, channels: allow.channels, sheikhs: strList(args.sheikhs), prefer: prefer.length ? prefer : undefined, mode: depth, style: ASK_STYLE, channel_names: Object.keys(names).length ? names : undefined },
       used.remaining,
       admin
     );

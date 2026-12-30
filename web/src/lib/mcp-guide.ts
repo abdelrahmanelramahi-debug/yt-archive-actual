@@ -2,7 +2,7 @@
 // ways: as the server's instructions, for every app, and as a skill (SKILL.md), for the ones that load
 // skills. Tool descriptions only say what each tool does and returns: Claude's directory refuses ones that
 // tell the assistant how to behave.
-// It follows the site's "By scholar" answer (AGENT_PROMPT in the brain's app.py), reworded for an assistant
+// It follows the site's own answer (AGENT_PROMPT in the brain's app.py), reworded for an assistant
 // in a chat: when that changes, change this too. It is the same for every account: nobody's favourite
 // scholar belongs in it.
 import { createHash } from "node:crypto";
@@ -26,7 +26,7 @@ const WRITING = `- First, one to three sentences with the verdict and who says s
 - Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.`;
 
 const OTHER_TOOLS = `- sheikhs, on every search and on research: use it when the user wants only certain sheikhs. It covers each one's own channel and the shared ones he speaks on, without the others there. Otherwise leave it out.
-- research when the user wants La Tafti's own full answer, or asks for "research", "deep" or "verbatim". It takes a minute or more and uses one of the account's daily answers, so not for a quick lookup. Depth: quick for a narrow point, standard by default, deep for broad or disputed topics. If it's still writing, call check_research with its job_id.
+- research when the user wants La Tafti's own full answer, or asks for "research" or "deep". It takes a minute or more and uses one of the account's daily answers, so not for a quick lookup. Depth: quick for a narrow point, standard by default, deep for broad or disputed topics. If it's still writing, call check_research with its job_id.
 - find_videos when the user names a book, a lesson series or a lecture.
 - my_history and open_saved when the user refers to something they asked La Tafti before.`;
 
