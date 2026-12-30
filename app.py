@@ -7841,7 +7841,7 @@ def _near_quote(ctx, ruling, words, language):
     """The short quote for a ruling, out of the words it rests on, and its translation, by the quick model: (quote, translation or "-", usd)."""
     model, usd, words = ctx["settings"]["tag_model"], 0.0, " ".join(words.split())
     prompt, note = NEAR_QUOTE_PROMPT.format(language=language, ruling=re.sub(r"\s*\[\d+\]", "", ruling), words=words), ""
-    for _ in range(3):
+    for most in (NEAR_QUOTE, NEAR_QUOTE, 65):  # rather a long quote in the end than one with no translation
         try:
             msg = ctx["anth"].with_options(timeout=PANEL_TIMEOUT, max_retries=1).messages.create(
                 model=model, max_tokens=900, messages=[{"role": "user", "content": prompt + note}],
@@ -7851,7 +7851,7 @@ def _near_quote(ctx, ruling, words, language):
             copied, meaning = data["quote"].split(), " ".join(data["translation"].split())
             quote = _panel_place(data["quote"], 1, {1: words})[1]  # as it stands in the captions, not as it was copied
             size = len(quote.split())
-            if 3 < size <= NEAR_QUOTE and size >= 0.7 * len(copied) and (meaning or language == "Arabic"):
+            if 3 < size <= most and size >= 0.7 * len(copied) and (meaning or language == "Arabic"):
                 return quote, "-" if language == "Arabic" else meaning, usd
             note = f"\n\nYour last choice had {len(copied)} words" + (": 30 at most, so choose the part that carries the ruling." if len(copied) > NEAR_QUOTE else ", and they don't stand in a row in his words like that. Copy them exactly.")
             print(f"agent near: no quote: {len(copied)} words copied, {size} found", flush=True)
