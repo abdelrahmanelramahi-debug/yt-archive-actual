@@ -61,7 +61,7 @@ class Near(unittest.TestCase):
     @staticmethod
     def mark(prompt):  # the piece with the word "valid", or the one on standing; or a quote
         if "RULING: " in prompt:
-            return "\n".join(f"{b.split()[0]} | [{(m := app.re.search(r'(?m)^.(\d+). (.*)', b))[1]}] | {' '.join(m[2].split()[:4])} | what he says" for b in prompt.split("\n## ")[1:])
+            return "\n".join(f"{b.split()[0]} | [{(m := app.re.search(r'(?m)^.(\d+). .*(if he can he must|his prayer is valid|it is valid with)', b))[1]}] | {m[2]} | what he says" for b in prompt.split("\n## ")[1:])
         n = [m[1] for m in app.re.finditer(r"(?m)^\[(\d+)\] (.*)", prompt.split("QUESTION: ")[-1]) if "valid" in m[2] and "asks" not in m[2] or "standing" in m[2]][0]
         return json.dumps({"case": 3, "asked": [], "ruling": [f"[{n}]"], "ruling2": [], "limits": [], "against": [], "sure": True})
 
@@ -91,6 +91,8 @@ class Near(unittest.TestCase):
         self.assertIn("quotes, 3 of 3", self.timing[-1][0])
         self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
         self.assertEqual({c["text"].split()[0] for c in self.desk.shown}, {"if", "his", "it"})
+        said = self.ctx["anth"].with_options.return_value.messages.create.call_args.kwargs["messages"][0]["content"]
+        self.assertIn("] he asks if it is valid his prayer is valid he need not repeat it but he must cover next time\n", said)  # a quote can start before its line, and end after it
         self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
 
     def test_the_writer_gets_the_words_after_the_last_minute_read(self):

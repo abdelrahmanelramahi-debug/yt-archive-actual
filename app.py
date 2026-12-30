@@ -7944,7 +7944,7 @@ def _near_answer(ctx, q, desk, timing):
         if _OWN_VOICE.match(whole):
             whole = ("جوابه: " if arabic else "His answer: ") + whole
         part = {"fit": p["fit"], "points": [], "meaning": "-", "name": name, "position": whole, "whole": whole, "quote": said, "n": line(row[0]), "lines": {}, "on": {}}
-        last = None
+        last, ends = None, {}
         for n in sorted({*p["quote"], *map(int, re.findall(r"\[(\d+)\]", p["position"]))}):  # the lines its quote may come from, in the order he spoke
             c, i = numbers[n][0], line(n)
             if i not in part["lines"] and len(part["lines"]) < 8:
@@ -7952,6 +7952,10 @@ def _near_answer(ctx, q, desk, timing):
                 if last and last[0]["video_id"] == c["video_id"] and 0 < c["_at"] - last[0]["_at"] < 2:
                     part["on"][last[1]] = i
                 last = c, i
+                beside = {x["_at"]: " ".join((x.get("text") or "").split()).split() for x, _ in who["pieces"] if x["video_id"] == c["video_id"]}
+                ends[i] = " ".join(beside.get(c["_at"] - 1, [])[-20:]), " ".join(beside.get(c["_at"] + 1, [])[:30])
+        for i, (before, after) in ends.items():  # a few words of the minute on each side, where that isn't among them: a line is cut anywhere, also in mid-ruling
+            part["lines"][i] = " ".join(x for x in (before if i not in part["on"].values() else "", part["lines"][i], after if i not in part["on"] else "") if x)
         part["position"] = _panel_position(part)
         places[h] = len(parts)
         parts.append(part)
