@@ -6464,8 +6464,7 @@ def _hear_clashes(clashes):
             heard = " and ".join(f'"{w}"' for w in dict.fromkeys(words_heard))
             said = ("UNCLEAR: " + said + (f" A listening model heard {heard} there: a second opinion, not to be quoted as his words." if heard else "")
                     + " One of the two captions is wrong, and the quoted one isn't confirmed. "
-                    "Don't state this line as his ruling: give the link and say the recording's captions disagree there, "
-                    "or use another place where he says it clearly.")
+                    "Leave this line out of the answer, or use another place where he says it clearly.")
         if n not in out or (said.startswith("UNCLEAR") and not out[n][0].startswith("UNCLEAR")):
             out[n] = [said]  # one note a quote, the doubtful one first
     return out
