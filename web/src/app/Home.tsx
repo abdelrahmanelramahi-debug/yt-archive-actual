@@ -20,6 +20,7 @@ import { accountId } from "../lib/account-id";
 const DAILY_CAP = 20; // free answers per user per day (keep in sync with the server's cap)
 const GUEST_CAP = 2; // free questions for a guest (anonymous) before they're asked to sign up
 const MCP_CAP = 200; // Claude-connector searches per account per day (keep in sync with the server's MCP_CAP)
+const MCP_ADMIN_CAP = 2000; // the same for admins (the server's MCP_ADMIN_CAP)
 // one saved item in the user's history: a question and its answer, or (kind "chat") a whole conversation from
 // when the site had a Chat (until the end of 2026), whose `q` is its first message and `turns` its exchanges
 type ChatDoc = {
@@ -790,7 +791,7 @@ export default function Home() {
   const [adminOpen, setAdminOpen] = useState(false);
   const [claudeOpen, setClaudeOpen] = useState(false); // the "Use in Claude" panel
   const [mcpUsed, setMcpUsed] = useState(0);
-  const [mcpCap, setMcpCap] = useState(MCP_CAP);
+  const [mcpCap, setMcpCap] = useState(0); // the account's own allowance; 0 = the usual one
   const [guestOpen, setGuestOpen] = useState(false);
   const [joining, setJoining] = useState<"in" | "up" | null>(null); // a guest is making an account, or signing in
   const [older, setOlder] = useState<ChatDoc[] | null>(null); // headings of questions beyond the newest 40, once asked for
@@ -869,7 +870,7 @@ export default function Home() {
         setUsedToday(d && d.day === today ? d.count ?? 0 : 0);
         setDailyCap(typeof d?.cap === "number" && d.cap > 0 ? d.cap : DAILY_CAP);
         setMcpUsed(d && d.mcpDay === today ? d.mcpCount ?? 0 : 0);
-        setMcpCap(typeof d?.mcpCap === "number" && d.mcpCap > 0 ? d.mcpCap : MCP_CAP);
+        setMcpCap(typeof d?.mcpCap === "number" && d.mcpCap > 0 ? d.mcpCap : 0);
       },
       () => setUsedToday(0)
     );
@@ -1583,7 +1584,7 @@ export default function Home() {
         onOpenClaude={() => setClaudeOpen(true)}
       />
       {adminOpen && <AdminPanel onClose={() => setAdminOpen(false)} />}
-      {claudeOpen && <ClaudePanel used={mcpUsed} cap={mcpCap} onClose={() => setClaudeOpen(false)} />}
+      {claudeOpen && <ClaudePanel used={mcpUsed} cap={mcpCap || (isAdmin ? MCP_ADMIN_CAP : MCP_CAP)} onClose={() => setClaudeOpen(false)} />}
       {guestOpen && <GuestPrompt onClose={() => setGuestOpen(false)} onJoin={join} />}
       {!user.isAnonymous && <UpdatePopup />}
       <StatusBanner state={archive.state} />

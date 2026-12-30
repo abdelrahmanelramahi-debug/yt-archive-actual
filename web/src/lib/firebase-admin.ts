@@ -11,6 +11,7 @@ const GUEST_CAP = Number(process.env.GUEST_CAP || 2); // free questions before g
 // Searches an account's own Claude may run through the connector (latafti.com/mcp) per day. They make
 // no Claude call of ours, so the allowance is roomy; an admin-set `mcpCap` on the account overrides it.
 const MCP_CAP = Number(process.env.MCP_CAP || 200);
+const MCP_ADMIN_CAP = Number(process.env.MCP_ADMIN_CAP || 2000); // the same for admins, who also test through it
 
 // Bootstrap admins by email (comma-separated), set in the environment. Anyone signed in with one
 // of these emails is treated as an admin — no custom-claim plumbing needed to get started.
@@ -72,8 +73,8 @@ export async function consumeDaily(uid: string, guest = false, via: Via = "websi
 // The same for one Claude-connector search (mcpDay/mcpCount against MCP_CAP or `mcpCap`). `gen` is the
 // connection generation the caller's token was issued under: if the account has since pressed
 // "Disconnect Claude" (which bumps `mcpGen`), the call is refused as revoked and nothing is counted.
-export async function consumeMcp(uid: string, gen: number): Promise<{ remaining: number; cap: number; revoked?: boolean }> {
-  return consume(uid, false, "mcp", "connector", gen);
+export async function consumeMcp(uid: string, gen: number, admin = false): Promise<{ remaining: number; cap: number; revoked?: boolean }> {
+  return consume(uid, false, "mcp", "connector", gen, admin);
 }
 
 // Where a use came from: the website, or the account's own Claude or ChatGPT.
@@ -118,7 +119,8 @@ async function consume(
   guest: boolean,
   kind: Counter,
   via: Via,
-  gen?: number
+  gen?: number,
+  admin = false
 ): Promise<{ remaining: number; cap: number; revoked?: boolean }> {
   const token = await accessToken();
   const auth = { Authorization: `Bearer ${token}` };
@@ -128,7 +130,7 @@ async function consume(
   const get = await fetch(`${DOC}/${uid}`, { headers: auth });
   let count = 0;
   let cap =
-    kind === "mcp" ? MCP_CAP : guest ? GUEST_CAP : await getDefaultCap();
+    kind === "mcp" ? (admin ? MCP_ADMIN_CAP : MCP_CAP) : guest ? GUEST_CAP : await getDefaultCap();
   if (get.ok) {
     const f = ((await get.json()) as { fields?: Record<string, { stringValue?: string; integerValue?: string }> }).fields || {};
     if (gen !== undefined && Number(f.mcpGen?.integerValue || 0) !== gen) return { remaining: -1, cap, revoked: true };
