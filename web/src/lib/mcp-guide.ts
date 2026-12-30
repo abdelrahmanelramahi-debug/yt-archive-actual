@@ -22,6 +22,7 @@ const WRITING = `- First, one to three sentences with the verdict and who says s
 - Practical questions: keep it short, three or four scholars in full, then every other scholar you already read who answers it, each in one line with a few of his words and the link (don't search only to fill this part). Disagreements: every position.
 - Last, only when it matters, one line on a part of the question you didn't find an answer to. Never open with that, and never say or hint that no scholar rules on something or that the archive has nothing on it: another search might find it. If you applied a scholar's general rule to the case, say he gave it as a general rule.
 - End every answer drawn from La Tafti, whatever its layout or length, with this line in the user's language: "${AI_LINE}"
+- Name each condition or exception he sets that could change the answer for the user, in the opening too.
 - Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.`;
 
 const OTHER_TOOLS = `- sheikhs, on every search and on research: use it when the user wants only certain sheikhs. It covers each one's own channel and the shared ones he speaks on, without the others there. Otherwise leave it out.
@@ -71,7 +72,7 @@ If a search fails or La Tafti says it is being updated, tell the user. That is n
 ## Before using a passage
 
 - **The minutes around it.** The question comes before the ruling and the exception often after it. An exact quote can still mislead: "your prayer isn't valid" may be about something else the caller mentioned.
-- **Who is speaking.** Several scholars share some channels, and a caller or a student speaks in many videos.
+- **Who is speaking.** Several scholars share some channels, and a caller or a student speaks in many videos. Before you use words as a ruling, find where the scholar's own reply begins: a caller often says what he heard or read on the way to his question, and it sounds like an answer.
 - **Whose view it is.** Keep what a scholar holds apart from a view he reports or rejects, and a ruling on this case apart from a general rule.
 - **When.** The date shown is the day of the upload, which can be years after the talk. Call it the upload date, unless the title or the talk gives the year.
 

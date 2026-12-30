@@ -1,4 +1,5 @@
 """How Topical and Verbatim answers are built and checked, with a stand-in for Claude."""
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -19,6 +20,12 @@ LINES = [moment("aaaaaaaaaaa", i, "Sheikh One", t) for i, t in enumerate([
 OTHER = moment("bbbbbbbbbbb", 0, "Sheikh Two", "صلاته صحيحة ان شاء الله ولا يعيد الصلاة")
 CTX = {"scope": [], "kw_scope": [], "by_id": {c["chunk_id"]: c for c in LINES + [OTHER]}, "anth": None, "lang": "Answer in English.",
        "settings": {"tag_model": "reader", "answer_model": "writer"}}
+
+
+class _Job(int):
+    """A writer's job that knows only its place in the pool; the timing note asks for a name."""
+    def __getitem__(self, _):
+        return str(int(self))
 
 
 class Opening(unittest.TestCase):
@@ -175,17 +182,22 @@ class ByScholar(unittest.TestCase):
             asked.append(prompt)
             if isinstance(reply, Exception):
                 raise reply
-            return (reply if "Sheikh One says valid" in prompt or not pieces else "RIGHT"), 0.01
+            return (reply if "Sheikh One says valid" in prompt or not pieces else self.said()), 0.01
         desk = mock.Mock(shown=[LINES[2], OTHER])
         with mock.patch.object(app, "_panel_ask", ask):
             c = app._SourceCheck(CTX, "q", desk)
             out = "".join(c.feed(text[:i]) for i in range(0, len(text), 9)) if pieces else ""
             return out + c.feed(text, last=True), asked, c
 
+    @staticmethod
+    def said(*lines):
+        """The second reader's reply: (line, do, text) each."""
+        return json.dumps({"lines": [{"line": n, "why": "Line 1 is faithful, so it stays.", "do": do, "text": text} for n, do, text in lines]})
+
     PART = "Sheikh One says valid, as do most scholars [1]. Dr. Two agrees [2].\n\n"
 
     def test_a_sentence_is_put_right_against_the_minutes_around(self):
-        out, asked, c = self.checked(self.PART, "1: Sheikh One says valid, the stronger view to him [1, 7].")
+        out, asked, c = self.checked(self.PART, self.said((1, "change", "Sheikh One says valid, the stronger view to him [1, 7].")))
         self.assertEqual(out, "Sheikh One says valid, the stronger view to him [1]. Dr. Two agrees [2].\n\n")
         self.assertIn("scholars differ on this", asked[0])  # the minute before
         self.assertIn("[1] but the stronger view", asked[0])
@@ -194,17 +206,107 @@ class ByScholar(unittest.TestCase):
 
     def test_quotes_are_never_touched(self):
         part = "## Sheikh One\nHe forbids it.\n\n> the stronger view [1]\n\n- A reason “stronger view” [1]\n"
-        out, asked, _ = self.checked(part, "1: CUT\n2: He prefers it “stronger view” and “made up” [1]")
+        out, asked, _ = self.checked(part, self.said((1, "cut", ""), (2, "change", "other words"), (3, "change", "He prefers it “stronger view” and “made up” [1]")))
         self.assertEqual(out, "## Sheikh One\n\n> the stronger view [1]\n\n- He prefers it “stronger view” and made up [1]\n")
         self.assertIn("(this part is about Sheikh One)", asked[0])
 
     def test_right_or_failed_checks_change_nothing(self):
-        for reply in ("RIGHT", "1: RIGHT", "", "9: x", "1: " + "long " * 200, RuntimeError("busy")):
+        for reply in (self.said(), self.said((1, "leave", "Valid [1].")), "", "RIGHT", self.said((9, "change", "x")), self.said((1, "change", "")),
+                      self.said((1, "change", "long " * 200)), RuntimeError("busy")):
             self.assertEqual(self.checked(self.PART, reply)[0], self.PART)
+
+    def test_a_callers_words_are_not_his_ruling(self):
+        part = "## Sheikh One\nHe forbids it.\n\n> the stronger view [1]\n> a translation\n\n- A reason “stronger view” [1]\n"
+        self.assertEqual(self.checked(part, self.said((2, "cut", "")))[0], "")
+        two = part + "\n> scholars differ on this\n"
+        self.assertEqual(self.checked(two, self.said((2, "cut", "")))[0],
+                         "## Sheikh One\nHe forbids it.\n\n- A reason “stronger view” [1]\n\n> scholars differ on this\n")
+
+    def test_words_said_by_a_caller_are_cut_whatever_the_reader_decides(self):
+        part = "## Sheikh One\nHe forbids it.\n\n> the stronger view [1]\n"
+        for who, out in (("caller", ""), ("host", ""), ("scholar", part)):
+            reply = json.dumps({"lines": [{"line": 2, "words": "", "speaker": who, "limit": "", "do": "leave", "text": ""}]})
+            self.assertEqual(self.checked(part, reply)[0], out)
+
+    def test_an_opening_without_numbers_is_checked_against_the_sections(self):
+        text = "Sheikh One says valid.\n\n## Sheikh One\nValid.\n\n> the stronger view [1]\n\n## Sheikh Two\nValid.\n\n> صلاته صحيحة [2]"
+        out, asked, c = self.checked(text, self.said((1, "change", "Sheikh One leans to valid.")), pieces=True)
+        self.assertEqual(out, text.replace("One says valid", "One leans to valid"))
+        opening = next(x for x in asked if "Sheikh One says valid" in x)
+        self.assertIn("[1] but the stronger view", opening)
+        self.assertIn("[2]", opening)
+        self.assertEqual(len(asked), 3)
+
+    def test_a_quote_without_its_number_gets_it(self):
+        part = "## Sheikh One\nValid.\n\n> but the stronger view\n> a translation\n\n> not said anywhere at all\n"
+        self.assertEqual(self.checked(part, self.said())[0], part.replace("stronger view\n", "stronger view [1]\n"))
+
+    def also(self, answer, fits=(3, 3, 2)):
+        """What is handed to the searching writer, and what is added after his `answer`, for three scholars he wasn't given."""
+        names = ["Read"] * app.HEAD_PICKS + ["Two", "Three", "Four"]
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": name} for i, name in enumerate(names)]
+        desk = mock.Mock(shown=pool)
+        ctx = {**CTX, "by_video": {(c["_slug"], c["video_id"]): [c] for c in pool}}
+        write = lambda _c, _q, job, *_a: ({"fit": fits[job], "name": names[job + app.HEAD_PICKS], "position": "Valid.", "quote": "words",
+                                           "n": job + app.HEAD_PICKS + 1, "points": []}, 0.02)
+        with mock.patch.object(app, "_panel_jobs", lambda _c, _d, _f, given, _o: list(range(len(given)))), mock.patch.object(app, "_panel_write", write):
+            also = app._AlsoRule(ctx, "q", desk, {"pool": pool, "picks": {i: "words" for i in range(1, len(pool) + 1)}})
+            for j in also.jobs:
+                j.result()
+            told = also.note()
+            self.assertEqual(also.note(), "")  # said once
+            return told, also.missing(answer, mock.Mock(part=lambda text: (text, 0.0)))
+
+    def test_a_writer_is_paid_for_a_doubtful_scholar_only_after_a_first_look(self):
+        names = ["Clear", "Doubt", "Empty", "Starred"]
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": name} for i, name in enumerate(names)]
+        ctx = {**CTX, "by_video": {(c["_slug"], c["video_id"]): [c] for c in pool}}
+        who = [app._head_who(ctx, c) for c in pool]
+        found = {"pool": pool, "picks": {1: "words", 2: "", 3: "", 4: ""}, "close": {1}, "theirs": {k: [i] for i, k in enumerate(who, 1)}, "first": [who[3]]}
+        looked, wrote = [], []
+
+        def look(_c, _q, job, _l):
+            looked.append(names[job - 1])
+            return names[job - 1] != "Empty", 0.001
+
+        def write(_c, _q, job, *_a):
+            wrote.append(names[job - 1])
+            return {"fit": 0, "points": []}, 0.01
+
+        with mock.patch.object(app, "_panel_jobs", lambda _c, _d, _f, given, _o: [_Job(ns[0]) for ns in given]), \
+                mock.patch.object(app, "_panel_rules", look), mock.patch.object(app, "_panel_write", write):
+            text, usd = app._panel_answer(ctx, "q", mock.Mock(shown=pool), found, [])
+        self.assertEqual((sorted(looked), sorted(wrote)), (["Doubt", "Empty"], ["Clear", "Doubt", "Starred"]))
+        self.assertAlmostEqual(usd, 0.032)
+        self.assertEqual(text, "")
+        self.assertEqual(found["off"], {1, 2, 3, 4})
+
+    def test_a_first_look_that_fails_or_is_unclear_counts_as_a_yes(self):
+        job = ("One", ["lines"], {}, "[1]", True)
+        ctx = {"settings": {"tag_model": "m"}, "anth": mock.Mock()}
+        for reply, rules in (("WHO [1]: words | his\nFIT: 0", False), ("FIT: 2", True), ("", True), (RuntimeError("busy"), True)):
+            with mock.patch.object(app, "call_claude", side_effect=[reply if isinstance(reply, Exception) else (reply, 0.001)]):
+                self.assertEqual(app._panel_rules(ctx, "q", job, "")[0], rules, reply)
+
+    def test_scholars_the_writer_was_not_given_are_added(self):
+        n = app.HEAD_PICKS
+        told, added = self.also(f"Valid [1].\n\n## Two\nValid.\n\n> words [{n + 1}]")
+        self.assertTrue(all(f"{x}: Valid." in told for x in ("Two", "Three", "Four")), told)
+        self.assertNotIn("Read:", told)
+        self.assertEqual(added, f"\n\n---\n\n## Three\nValid.\n\n> words [{n + 2}]")  # Four rules on a near case only
+        self.assertFalse(self.also("Valid [1].\n\n---\n\n## Read\nValid.\n")[1].count("---"))
+        self.assertEqual(self.also("Valid [1].", fits=(0, 0, 0)), ("", ""))
+
+    def test_the_checkers_own_notes_are_never_shown(self):
+        for note in ("Line 1 matches the passage.", "The line is faithful, so it stays [1].", "This line says he only advises it. He forbids it [1].",
+                     "The passages bear it out."):
+            self.assertEqual(self.checked(self.PART, self.said((1, "change", note)))[0], self.PART)
+        arabic = "قال الشيخ: صحيحة [1].\n\n"
+        self.assertEqual(self.checked(arabic, self.said((1, "change", "السطر صحيح كما هو [1].")))[0], arabic)
 
     def test_parts_are_sent_in_order_while_it_is_written(self):
         text = self.PART + "## Sheikh One\nValid.\n\n> the stronger view [1]\n\n---\n\n## Sheikh Two\nValid.\n\n> صلاته صحيحة [2]"
-        out, asked, _ = self.checked(text, "2: CUT", pieces=True)
+        out, asked, _ = self.checked(text, self.said((2, "cut", "")), pieces=True)
         self.assertEqual(out, text.replace(" Dr. Two agrees [2].", ""))
         self.assertEqual(len(asked), 3)
 
