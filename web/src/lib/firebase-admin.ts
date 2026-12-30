@@ -68,21 +68,52 @@ const DOC = `https://firestore.googleapis.com/v1/projects/${PROJECT_ID}/database
 // the global DAILY_CAP default for just that account. Returns the remaining count (or -1 if over)
 // together with the effective cap. Read-then-write (no transaction): the tiny concurrency window
 // can let a user get one extra, which is fine for a soft cap. The day resets at UTC midnight.
-export async function consumeDaily(uid: string, guest = false): Promise<{ remaining: number; cap: number }> {
-  return consume(uid, guest, "answer");
+export async function consumeDaily(uid: string, guest = false, via: Via = "website"): Promise<{ remaining: number; cap: number }> {
+  return consume(uid, guest, "answer", via);
 }
 
 // The same for one chat message: its own count (chatDay/chatCount) against CHAT_CAP, or an admin-set
 // `chatCap` on the account.
 export async function consumeChat(uid: string, guest = false): Promise<{ remaining: number; cap: number }> {
-  return consume(uid, guest, "chat");
+  return consume(uid, guest, "chat", "website");
 }
 
 // The same for one Claude-connector search (mcpDay/mcpCount against MCP_CAP or `mcpCap`). `gen` is the
 // connection generation the caller's token was issued under: if the account has since pressed
 // "Disconnect Claude" (which bumps `mcpGen`), the call is refused as revoked and nothing is counted.
 export async function consumeMcp(uid: string, gen: number): Promise<{ remaining: number; cap: number; revoked?: boolean }> {
-  return consume(uid, false, "mcp", gen);
+  return consume(uid, false, "mcp", "connector", gen);
+}
+
+// Where a use came from: the website, or the account's own Claude or ChatGPT.
+export type Via = "website" | "connector";
+
+// How many times an account used La Tafti on one day, website and connector apart: usageDays/{day}_{uid}.
+// The counters on users/{uid} keep only the latest day, so without this nobody can tell whether people come
+// back. Nothing about what was asked is kept. It never holds up or fails a question.
+async function countDay(uid: string, day: string, via: Via, by: 1 | -1, token: string): Promise<void> {
+  try {
+    const r = await fetch(`${FS_DB}:commit`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      signal: AbortSignal.timeout(3000),
+      body: JSON.stringify({
+        writes: [
+          {
+            update: {
+              name: `projects/${PROJECT_ID}/databases/(default)/documents/usageDays/${day}_${uid}`,
+              fields: { day: { stringValue: day }, uid: { stringValue: uid } },
+            },
+            updateMask: { fieldPaths: ["day", "uid"] },
+            updateTransforms: [{ fieldPath: via, increment: { integerValue: String(by) } }],
+          },
+        ],
+      }),
+    });
+    if (!r.ok) console.error(`usage day not counted: ${r.status}`);
+  } catch {
+    console.error("usage day not counted");
+  }
 }
 
 export type Counter = "answer" | "chat" | "mcp";
@@ -96,6 +127,7 @@ async function consume(
   uid: string,
   guest: boolean,
   kind: Counter,
+  via: Via,
   gen?: number
 ): Promise<{ remaining: number; cap: number; revoked?: boolean }> {
   const token = await accessToken();
@@ -123,6 +155,7 @@ async function consume(
   const next = count + 1;
   // The update mask covers only this counter's fields + updatedAt, so the caps and the other
   // counter are preserved untouched.
+  const counted = countDay(uid, today, via, 1, token);
   const patch = await fetch(
     `${DOC}/${uid}?updateMask.fieldPaths=${dayF}&updateMask.fieldPaths=${countF}&updateMask.fieldPaths=updatedAt`,
     {
@@ -137,13 +170,14 @@ async function consume(
       }),
     }
   );
+  await counted;
   if (!patch.ok) throw new Error(`firestore write failed: ${patch.status}`);
   return { remaining: cap - next, cap };
 }
 
 // Give back one counted use: the brain couldn't take the request (it was restarting for an update), so
 // nothing was answered. Only today's count, and never below zero.
-export async function refundUse(uid: string, kind: Counter): Promise<void> {
+export async function refundUse(uid: string, kind: Counter, via: Via = kind === "mcp" ? "connector" : "website"): Promise<void> {
   try {
     const token = await accessToken();
     const auth = { Authorization: `Bearer ${token}` };
@@ -152,12 +186,15 @@ export async function refundUse(uid: string, kind: Counter): Promise<void> {
     if (!get.ok) return;
     const f = ((await get.json()) as { fields?: Record<string, { stringValue?: string; integerValue?: string }> }).fields || {};
     const count = Number(f[countF]?.integerValue || 0);
-    if (f[dayF]?.stringValue !== new Date().toISOString().slice(0, 10) || count <= 0) return;
+    const today = new Date().toISOString().slice(0, 10);
+    if (f[dayF]?.stringValue !== today || count <= 0) return;
+    const counted = countDay(uid, today, via, -1, token);
     await fetch(`${DOC}/${uid}?updateMask.fieldPaths=${countF}`, {
       method: "PATCH",
       headers: { ...auth, "Content-Type": "application/json" },
       body: JSON.stringify({ fields: { [countF]: { integerValue: String(count - 1) } } }),
     });
+    await counted;
   } catch {
     /* best-effort: at worst the one use stays counted */
   }
