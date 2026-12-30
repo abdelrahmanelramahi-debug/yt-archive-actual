@@ -36,7 +36,7 @@ ALLOW_ORIGINS = [o.strip() for o in os.environ.get("ALLOW_ORIGINS", "*").split("
 # memory - a serverless frontend can't hold a reliable counter. The frontend forwards each visitor's
 # real IP as X-Client-IP so the per-person limit works even though every call arrives from Vercel.
 MAX_PER_DAY = int(os.environ.get("MAX_PER_DAY", "300"))        # total questions across everyone / UTC day
-MAX_PER_IP_HOUR = int(os.environ.get("MAX_PER_IP_HOUR", "30"))  # questions per visitor per hour (not for admins)
+MAX_PER_IP_HOUR = int(os.environ.get("MAX_PER_IP_HOUR", "30"))  # questions per visitor per hour; none of these are for admins
 # Claude connector searches make no Claude call of ours (or one tiny one), so their limits are about the
 # server's load. They're counted per account, not per IP: every one arrives from Anthropic's servers.
 MAX_MCP_PER_DAY = int(os.environ.get("MAX_MCP_PER_DAY", "6000"))
@@ -51,10 +51,10 @@ def _is_admin(x_admin):
     return bool(BRAIN_KEY) and x_admin == "1"
 
 
-def _rate_limited(who, kind="ask", hourly=True):
+def _rate_limited(who, kind="ask"):
     """Returns a message if this request should be blocked, else None (and records the hit). `who` is
     the visitor's IP (or an account, for the connector); `kind` picks the counters: ask | mcp.
-    hourly=False (an admin's Research question) leaves out the hourly limit; the day's total still counts."""
+    Not called for admins: they have no limits, and don't use up the day's total for everyone else."""
     now = time.time()
     today = time.strftime("%Y-%m-%d", time.gmtime(now))
     day_max, hour_max = _LIMITS[kind]
@@ -64,13 +64,12 @@ def _rate_limited(who, kind="ask", hourly=True):
             _RATE.update({"day": today, "count": {}, "who": {}})
         if _RATE["count"].get(kind, 0) >= day_max:
             return f"The archive has reached today's limit of {what}. Please try again tomorrow."
-        if hourly:
-            seen = _RATE["who"].setdefault(kind, {})
-            hits = [t for t in seen.get(who, []) if now - t < 3600]
-            if len(hits) >= hour_max:
-                return f"That's a lot of {what} in a short time - please pause a bit and try again."
-            hits.append(now)
-            seen[who] = hits
+        seen = _RATE["who"].setdefault(kind, {})
+        hits = [t for t in seen.get(who, []) if now - t < 3600]
+        if len(hits) >= hour_max:
+            return f"That's a lot of {what} in a short time - please pause a bit and try again."
+        hits.append(now)
+        seen[who] = hits
         _RATE["count"][kind] = _RATE["count"].get(kind, 0) + 1
         return None
 
@@ -346,7 +345,7 @@ def ask_stream(req: AskRequest, request: Request, x_brain_key: str = Header(None
     if not q:
         raise HTTPException(status_code=400, detail="empty question")
     ip = (x_client_ip or (request.client.host if request.client else "") or "unknown").split(",")[0].strip()
-    blocked = _rate_limited(ip, hourly=not _is_admin(x_admin))
+    blocked = None if _is_admin(x_admin) else _rate_limited(ip)
     if blocked:
         raise HTTPException(status_code=429, detail=blocked)
     job = _start_job(ctx, q, req, x_user_id)
@@ -385,14 +384,14 @@ class McpCall(BaseModel):
 
 
 @app.post("/mcp/call")
-def mcp_call(req: McpCall, x_brain_key: str = Header(None), x_user_id: str = Header(None)):
+def mcp_call(req: McpCall, x_brain_key: str = Header(None), x_user_id: str = Header(None), x_admin: str = Header(None)):
     """One tool call from an account's Claude, via the website's /mcp endpoint (which has already checked
     who is asking, their daily allowance and their channels). Read-only: plain text back for Claude."""
     _check_key(x_brain_key)
     ctx = _ctx()
     if req.channels is not None and not req.channels:
         return {"text": "There are no channels to search.", "is_error": True}
-    blocked = _rate_limited(x_user_id or "?", "mcp")
+    blocked = None if _is_admin(x_admin) else _rate_limited(x_user_id or "?", "mcp")
     if blocked:
         return {"text": blocked, "is_error": True}
     try:
@@ -464,7 +463,7 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
         if err:
             return {"state": "error", "error": err}
         # by account: every connector call comes from Anthropic's IPs
-        blocked = _rate_limited(f"user:{uid}", hourly=not _is_admin(x_admin))
+        blocked = None if _is_admin(x_admin) else _rate_limited(f"user:{uid}")
         if blocked:
             return {"state": "error", "error": blocked}
         mode = req.mode if req.mode in brain.MODES else None

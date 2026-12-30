@@ -52,7 +52,7 @@ export async function POST(req: NextRequest) {
 
   // reserve one of today's free answers before spending on Claude (cap is per-account)
   try {
-    const res = await consumeDaily(uid, auth.anon);
+    const res = await consumeDaily(uid, auth.anon, "website", auth.admin);
     if (res.remaining < 0) {
       if (auth.anon) {
         return NextResponse.json(
@@ -96,7 +96,7 @@ export async function POST(req: NextRequest) {
       headers: {
         "Content-Type": "application/json",
         ...(clientIp ? { "X-Client-IP": clientIp } : {}),
-        ...(auth.admin ? { "X-Admin": "1" } : {}), // no hourly limit on Research questions
+        ...(auth.admin ? { "X-Admin": "1" } : {}), // no limits
         "X-User-Id": uid, // the answer job is theirs alone to reconnect to (/api/ask/job)
       },
       body: JSON.stringify({
