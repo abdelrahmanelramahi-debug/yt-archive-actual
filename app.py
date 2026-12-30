@@ -30,7 +30,7 @@ import warnings
 from urllib.parse import quote, unquote
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import combinations
 from pathlib import Path
 from threading import Lock, Thread, local
@@ -1672,6 +1672,15 @@ def untagged_ids(ch, rt=None):
     return out
 
 
+def ids_to_tag(ch, rt=None):
+    """untagged_ids, less the videos in a batch that is paid for and still to be collected: sent again, they
+    would be paid for twice."""
+    batches = [rec.get("videos") for rec in read_list(PENDING_TAG_BATCHES)]
+    waiting = {vid for b in batches if isinstance(b, dict) for vid, v in b.items()
+               if isinstance(v, dict) and v.get("slug") == ch["slug"]}
+    return untagged_ids(ch, rt) - waiting
+
+
 def video_word_counts(ch):
     """{video id: words} from the channel's last build, to price tagging without opening transcripts."""
     return {v.get("videoId"): int(v.get("words") or 0) for v in read_list(cpaths(ch)["data"] / "videos.json")
@@ -2114,10 +2123,12 @@ def submit_tag_batch(anth, model, jobs, channels):
 
 
 def _keep_batch(rec, e):
-    """After a tag batch couldn't be read: its record stays for the next run, unless Claude no longer has it
-    or the record itself is unreadable."""
+    """After a tag batch couldn't be read: its record stays for the next run and its videos aren't
+    sent again meanwhile (ids_to_tag), unless Claude no longer has it (results are kept for 29 days) or the record
+    itself is unreadable."""
     status_done()
-    gone = getattr(e, "status_code", None) == 404 or isinstance(e, (LookupError, TypeError, AttributeError))
+    old = str(rec.get("when") or "") < (datetime.now() - timedelta(days=29)).isoformat()
+    gone = old or getattr(e, "status_code", None) == 404 or isinstance(e, (LookupError, TypeError, AttributeError))
     if gone:
         _drop_pending_batch(rec.get("batch_id"))
     warn(f"  couldn't collect a batch tag job ({str(e)[:100]}); "
@@ -2384,7 +2395,7 @@ class BatchPump:
     def submit_pre_existing(self):
         """Queue already-downloaded-but-untagged videos (belt-first), cheaply by listing files."""
         for ch in self.channels:
-            for vid in sorted(untagged_ids(ch, self.retag)):
+            for vid in sorted(ids_to_tag(ch, self.retag)):
                 self._enqueue(ch, vid)
 
     def _run(self):
@@ -4070,7 +4081,7 @@ def _update(settings, unattended, only=None):
             todo_by[ch["slug"]] = todo
             # size the Claude bill from the last build's word counts; only transcripts it hasn't seen yet
             # are opened (a full re-tag would otherwise open all 27k)
-            untagged = untagged_ids(ch, retag)
+            untagged = ids_to_tag(ch, retag)
             wc = video_word_counts(ch)
             words = sum(wc[vid] for vid in untagged if vid in wc)
             words += sum(video_words(v) for v in load_videos(ch, only={vid for vid in untagged if vid not in wc}))
@@ -4147,10 +4158,10 @@ def _update(settings, unattended, only=None):
         any_work, m_how = False, "later"
 
     def tag_backlog():
-        return [(ch, v) for ch in channels for v in load_videos(ch, only=untagged_ids(ch, retag))]
+        return [(ch, v) for ch in channels for v in load_videos(ch, only=ids_to_tag(ch, retag))]
 
     def _untagged_estimate():
-        return sum(len(untagged_ids(ch)) for ch in channels)
+        return sum(len(ids_to_tag(ch)) for ch in channels)
 
     # 4. start tagging in the background: a live belt, or the half-price batch service, picked by mode
     #    (batch is preferred for big jobs and overnight). Either way it runs while downloads continue.
@@ -4164,7 +4175,7 @@ def _update(settings, unattended, only=None):
         tagger = Tagger(anth, tag_model, int(settings.get("tag_workers") or TAG_WORKERS), retag=retag)
         live["tagger"] = tagger
         for ch in channels:  # anything already downloaded but not tagged goes on the belt first
-            tagger.submit_ids(ch, sorted(untagged_ids(ch, retag)))
+            tagger.submit_ids(ch, sorted(ids_to_tag(ch, retag)))
         if tagger.submitted:
             head("Tagging with Claude")
             say(f"  {plural(tagger.submitted, 'video')} queued, tagging in the background "
@@ -4387,7 +4398,7 @@ def time_estimate(settings, channels, todo_by=None):
     todo_by = todo_by or {ch["slug"]: pending_transcripts(ch) for ch in channels}
     todo = [v for ch in channels for v in todo_by.get(ch["slug"], [])]
     rt = retag_rule(settings)
-    n_tag = sum(len(untagged_ids(ch, rt)) for ch in channels)
+    n_tag = sum(len(ids_to_tag(ch, rt)) for ch in channels)
     n_tag += len(todo)
     sem = [ch for ch in channels if ch.get("search") != "keyword"]
     new_chunks = sum((v.get("durationSeconds") or 1200) / 60 for ch in sem for v in todo_by.get(ch["slug"], [])) \

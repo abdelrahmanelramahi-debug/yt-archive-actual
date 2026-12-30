@@ -259,7 +259,7 @@ class Meaning(Quiet):
 
 class PaidTags(Quiet):
     """A batch of tags is paid for before it is read back, so a dropped connection mustn't lose it."""
-    def collect(self, *answers):
+    def collect(self, *answers, days=0):
         """One batch of one video, whose results answer in turn: an error, or None for the tag itself."""
         ch = app.new_channel("@x", "ar")
         answers = iter(answers)
@@ -278,12 +278,16 @@ class PaidTags(Quiet):
             p = mock.patch.object(app, name, new)
             p.start()
             self.addCleanup(p.stop)
-        rec = {"batch_id": "b", "videos": {"v": {"slug": ch["slug"], "nwin": 1, "nch": 1}}, "windows": {"r0": ["v", 0]}}
+        app.write_json(app.cpaths(ch)["raw"] / "v.json", {})
+        rec = {"batch_id": "b", "when": (datetime.now() - timedelta(days=days)).isoformat(), "videos": {"v": {"slug": ch["slug"], "nwin": 1, "nch": 1}}, "windows": {"r0": ["v", 0]}}
         app._save_pending_batch(rec)
         with mock.patch.object(app.time, "sleep", lambda s: None), mock.patch.object(app, "warn", self.said.append):
             done, _, _ = app.collect_tag_batches(SimpleNamespace(messages=SimpleNamespace(batches=batches)), "m", [ch], [rec])
         tag = app.cpaths(ch)["tags"] / "v.json"
         self.assertEqual(tag.exists(), bool(done))
+        self.assertEqual(app.untagged_ids(ch), set() if done else {"v"})
+        # what a later pass would send, a re-tag of everything included
+        self.again = [app.ids_to_tag(ch), app.ids_to_tag(ch, {"mode": "all"} if not done else None)]
         return done, len(app.read_list(app.PENDING_TAG_BATCHES))
 
     def test_a_dropped_connection_is_tried_again(self):
@@ -291,11 +295,17 @@ class PaidTags(Quiet):
 
     def test_what_cannot_be_read_now_waits_for_the_next_update(self):
         self.assertEqual(self.collect(*[OSError("cut")] * 5), (0, 1))
+        self.assertEqual(self.again, [set(), set()])  # paid for: not sent a second time
+
+    def test_a_batch_that_stays_unreadable_is_let_go_in_the_end(self):
+        self.assertEqual(self.collect(*[OSError("cut")] * 5, days=30), (0, 0))
+        self.assertEqual(self.again, [{"v"}, {"v"}])
 
     def test_a_batch_claude_no_longer_has_is_let_go(self):
         gone = OSError("gone")
         gone.status_code = 404
         self.assertEqual(self.collect(gone), (0, 0))
+        self.assertEqual(self.again, [{"v"}, {"v"}])
 
 
 class IndexStops(Quiet):
