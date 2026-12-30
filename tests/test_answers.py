@@ -222,6 +222,7 @@ class ByScholar(unittest.TestCase):
             slow.set()
         self.assertEqual((c.missed, "Sheikh One" in out), (0, False))
         self.assertLess(took, 2)
+        self.assertAlmostEqual(c.usd, 0.02)  # the slow one is billed too
 
     def draft(self, *events, wait=14):
         class Stream(list):

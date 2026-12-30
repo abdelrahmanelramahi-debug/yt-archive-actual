@@ -4588,7 +4588,7 @@ GAP_RULE = """What you were given is a small part of what these people have said
 NOT_FOUND_RULE = """write just one or two sentences, in the question's language: you couldn't find an answer to it this time, and asking in other words may help. Never say that the scholars, the channels or the archive don't cover it"""
 
 # La Tafti ("don't issue fatwas") has no say of its own: "Yes, it is valid, says X" is its verdict with X as a reference.
-VOICE_RULE = """You only relay: no sentence gives a ruling in your own voice. Whatever says that something is allowed, valid, disliked or to be done has the scholar as its subject and opens with him: "Shaykh X says the prayer is valid, though he dislikes it", "X and Y say you may, if...", never "Yes", "No", "It is valid" or "You may" with the names after it. In Arabic too: «يقول الشيخ فلان إن الصلاة صحيحة», never «نعم» or «لا» or «يجوز» or «الصلاة صحيحة» first, with «عند فلان» or «كما قال فلان» after it. Where scholars differ, give each view as its holders' own, and never say or hint which is right or stronger."""
+VOICE_RULE = """You only relay: no sentence gives a ruling in your own voice, and neither does a short point under a quote. Whatever says that something is allowed, valid, disliked or to be done has the scholar as its subject and opens with him: "Shaykh X says the prayer is valid, though he dislikes it", "X and Y say you may, if...", never "Yes", "No", "It is valid" or "You may" with the names after it. In Arabic too: «يقول الشيخ فلان إن الصلاة صحيحة», never «نعم» or «لا» or «يجوز» or «الصلاة صحيحة» first, with «عند فلان» or «كما قال فلان» after it. Where scholars differ, give each view as its holders' own, and never say or hint which is right or stronger."""
 
 MAP_PROMPT = """Question: {q}
 
@@ -4662,7 +4662,7 @@ One sentence with this scholar's position on exactly what was asked, no citation
 > the scholar's own words, copied exactly from one excerpt [3]
 > a translation of those words
 
-- A further condition, reason, evidence or exception this scholar gives “their words for it” [7]
+- A further condition, reason, evidence or exception this scholar gives, told as theirs too: "He adds that..." “their words for it” [7]
 
 ## Name of the next scholar
 ...
@@ -7341,6 +7341,7 @@ class _SourceCheck:
                         second = True
                         print(f"agent check: once more: {type(failed).__name__ if failed else 'slow or cut short'}", flush=True)
                         tries = tries | {pool.submit(ask, "low")}
+                usd += cost * len(tries) if reply else 0  # one still running is billed too, unseen: about as much as the one that was used
                 if failed and not reply:
                     raise failed
             finally:
@@ -7449,7 +7450,7 @@ One sentence with his position on exactly what was asked, worded as his: "He say
 > his own words, copied exactly from one passage [3]
 > a translation of those words
 
-- A further condition, reason, evidence or exception he gives “his words for it” [7]
+- A further condition, reason, evidence or exception he gives, told as his too: "He adds that...", "He says a traveller may..." “his words for it” [7]
 
 ## Name of the next scholar
 ...
