@@ -5,7 +5,7 @@ import { consumeMcp, consumeDaily, favouritesOrNone, getMcpGen, isAdminEmail, re
 import { allowedChannels, channelNameOverrides } from "../../lib/channels";
 import { research, historyList, historyOpen, toolText, updating, remind, type ToolResult } from "../../lib/mcp-research";
 import { askBrain, isUpdating } from "../../lib/brain";
-import { INSTRUCTIONS, RECHECK, SKILL, SKILL_FILE } from "../../lib/mcp-guide";
+import { INSTRUCTIONS, RECHECK, openingCheck, SKILL, SKILL_FILE } from "../../lib/mcp-guide";
 
 // The Claude connector: an MCP server (Streamable HTTP, stateless, JSON replies) that lets an account's
 // own Claude do what the account can do on the website: search the archive, find videos, read
@@ -128,6 +128,20 @@ const TOOLS = [
           },
           description: "The quotes to check, up to 20.",
         },
+        opening: {
+          type: "array",
+          maxItems: 12,
+          items: {
+            type: "object",
+            properties: {
+              scholar: { type: "string", description: "A scholar the opening names." },
+              says: { type: "string", description: "All that the opening says he holds, in its own words." },
+              quotes: { type: "array", items: { type: "integer", minimum: 1 }, description: "Which of the quotes above carry it, by their place in the list (1 is the first)." },
+            },
+            required: ["scholar", "says", "quotes"],
+          },
+          description: "The opening of the answer these quotes are for, one entry for each scholar it names. Returned beside the quotes it rests on, to compare the two.",
+        },
       },
       required: ["quotes"],
     },
@@ -242,7 +256,8 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
       }),
     });
     const text = String(d.text || "");
-    const said = toolText(name === "check_quotes" && !d.is_error ? `${text}\n\n${RECHECK}` : text, !!d.is_error);
+    const checked = name === "check_quotes" && !d.is_error;
+    const said = toolText(checked ? [text, openingCheck(args.opening, args.quotes), RECHECK].filter(Boolean).join("\n\n") : text, !!d.is_error);
     return SPEECH.has(name) ? remind(said) : said;
   } catch (e) {
     await refundUse(g.sub, "mcp"); // the user got nothing for it, so it isn't counted
