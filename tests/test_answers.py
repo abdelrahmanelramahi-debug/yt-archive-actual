@@ -33,6 +33,130 @@ def setUpModule():
     app.PANEL_ONE = False  # the writer each, which steps in when the one writer fails; OneWriter turns it on
 
 
+class Near(unittest.TestCase):
+    """The shorter way: every scholar's closest places by meaning, marked pieces, one writer for several."""
+
+    def setUp(self):
+        import numpy as np
+        said = {"One": ("aaaaaaaaaaa", ["a caller asks about it", "if he can he must pray standing " + "and so on " * 9, "the next caller asks about gold"]),
+                "Two": ("bbbbbbbbbbb", ["he asks if it is valid", "his prayer is valid he need not repeat it", "but he must cover next time"]),
+                "Three": ("ccccccccccc", ["nothing on it", "it is valid with dislike", "that is all"])}
+        lines = [moment(v, i, "", t) for v, ts in said.values() for i, t in enumerate(ts)]
+        people = {n.lower(): {"en": f"Sheikh {n}", "ar": f"الشيخ {n}", "person": True, "channels": []} for n in said}
+        rows = [(1.0 if c["n"] == 1 else .1, c) for c in lines]
+        self.ctx = {**CTX, "by_id": {c["chunk_id"]: c for c in lines}, "by_video": {("ch", v): [n.lower()] for n, (v, _) in said.items()},
+                    "speakers": people, "speakers_meta": [{"id": i, **p, "main": None, "covers": {"ch": [3, 1]}} for i, p in people.items()], "catalog": [],
+                    "meaning": {"ch": (np.array([[x, 0] for x, _ in rows], dtype=np.float32), [c["chunk_id"] for _, c in rows], np.array([c["video_id"] for _, c in rows]))}}
+        self.desk = app._ArchiveDesk(self.ctx, "q", None, None, None)
+        self.vec = mock.patch.object(app, "_ar_query_vecs", return_value=np.array([[1, 0]], dtype=np.float32))
+        self.vec.start()
+        self.addCleanup(self.vec.stop)
+
+    def picks(self, reply):
+        create = mock.Mock(side_effect=lambda **k: mock.Mock(content=[mock.Mock(type="text", text=reply(k["messages"][0]["content"]) if callable(reply) else reply)], usage=None))
+        self.ctx["anth"] = mock.Mock()
+        self.ctx["anth"].with_options.return_value.messages.create = create
+        return create
+
+    @staticmethod
+    def mark(prompt):  # the piece with the word "valid", or the one on standing
+        n = [m[1] for m in app.re.finditer(r"(?m)^\[(\d+)\] (.*)", prompt.split("QUESTION: ")[-1]) if "valid" in m[2] and "asks" not in m[2] or "standing" in m[2]][0]
+        return json.dumps({"case": 3, "asked": [], "ruling": [f"[{n}]"], "ruling2": [], "limits": [], "against": [], "sure": True})
+
+    @staticmethod
+    def write(_ctx, prompt, *_, **k):
+        """A reply on every scholar in the prompt, the forms of its numbers as odd as the real ones."""
+        out = []
+        for b in app.re.split(r"(?m)^## ", prompt.split("QUESTION: ")[-1])[1:]:
+            h, n, words = b.split(" |")[0], *app.re.search(r"\[(\d+)\] \(ruling\) (.*)", b).groups()
+            w = words.split()
+            out.append(f"## {h} | x\nFIT 3\n**POSITION** It is valid. [{n}, {n}]\nQUOTE [{n}]-[{n}] | {' '.join(w[:2])} ... {' '.join(w[2:4])}\nMEANING what he says\n"
+                       f"SHORT {h} | Sheikh {h} says it is valid [{n}]")
+        return "\n".join(out), 0.03
+
+    def answer(self, pick=None, write=None, q="q"):
+        self.picks(pick or self.mark)
+        self.ask = mock.Mock(side_effect=write or self.write)
+        self.timing = []
+        with mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch.object(app, "_panel_ask", self.ask), mock.patch("builtins.print"):
+            return app._near_answer(self.ctx, q, self.desk, self.timing)
+
+    def test_the_whole_answer(self):
+        text, usd = self.answer()
+        self.assertAlmostEqual(usd, 0.033)
+        self.assertEqual(text.count("\n## Sheikh "), 3)
+        self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]\n\n> his prayer is valid [2]", text)
+        self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
+        self.assertEqual({c["text"].split()[0] for c in self.desk.shown}, {"if", "his", "it"})
+        self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
+
+    def test_a_starred_scholar_comes_first(self):
+        self.desk.prefer = ["three"]
+        text, _ = self.answer()
+        self.assertLess(text.index("## Sheikh Three"), text.index("## Sheikh One"))
+
+    def test_nothing_is_written_when_few_rule_on_it(self):
+        self.assertEqual(self.answer('{"case": 0, "ruling": [], "sure": false}'), ("", 0.003))
+        self.assertEqual(self.answer("no JSON")[0], "")
+        self.assertEqual(self.ask.call_count, 0)
+
+    def test_an_unnamed_ruling_is_asked_for_again(self):
+        create = self.picks('{"case": 2, "ruling": [], "sure": true}')
+        who = app._near_find(self.ctx, "q", self.desk)[0]
+        with mock.patch.object(app, "claude_cost", return_value=0.001):
+            self.assertEqual(app._near_pick(self.ctx, "q", who), (None, 0.003))
+        self.assertEqual(create.call_count, 3)
+
+    def test_a_missing_scholar_is_asked_for_again(self):
+        def first_only(ctx, prompt, *a, **k):
+            text, usd = self.write(ctx, prompt)
+            return ("## " + text.split("## ")[1] if prompt.count("(ruling)") > 1 and self.ask.call_count == 1 else text), usd
+        text, usd = self.answer(write=first_only)
+        self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
+        self.assertAlmostEqual(usd, 0.063)
+
+    def test_a_dropped_scholar_stays_out(self):
+        text, _ = self.answer(write=lambda c, p, *a, **k: (self.write(c, p)[0].split("## 2")[0] + "## 2\nDROP\n## 3" + self.write(c, p)[0].split("## 3")[1], .03))
+        self.assertNotIn("Sheikh Two", text)
+        self.assertEqual(text.count("\n## "), 2)
+
+    def test_the_same_talk_posted_twice_is_read_once(self):
+        c = self.ctx["by_id"]
+        self.ctx["by_id"] = {**{k: x for k, x in c.items() if x["n"] == 1}, "bbbbbbbbbbb_0001": {**c["bbbbbbbbbbb_0001"], "text": c["aaaaaaaaaaa_0001"]["text"]}}
+        self.ctx["by_video"]["ch", "bbbbbbbbbbb"] = ["one"]
+        one = [x for x in app._near_find(self.ctx, "q", self.desk) if x["id"] == "one"][0]
+        same = c["aaaaaaaaaaa_0001"]["text"]
+        self.assertEqual(len({p["video_id"] for p, _ in one["pieces"] if p["text"] == same}), 1)
+
+    def test_questions_that_go_the_old_way(self):
+        for q, fits in (("is it valid to pray sitting", True), ("what does Shaykh One say", False), ("ما قول الشيخ في هذا", False)):
+            self.assertEqual(app._near_fits(self.ctx, q, self.desk), fits, q)
+        self.assertFalse(app._near_fits({**self.ctx, "meaning": {}}, "is it valid", self.desk))
+        self.assertFalse(app._near_fits(self.ctx, "is it valid", app._ArchiveDesk(self.ctx, "q", ["ch"], None, None)))
+
+    def test_the_switch(self):
+        """Off, nothing of it runs; on, its answer goes out with its sources; when it fails, today's way answers."""
+        def run(on, near):
+            with mock.patch.object(app, "PANEL_NEAR", on), mock.patch.object(app, "_near_answer", near), mock.patch("builtins.print"), \
+                    mock.patch.object(app, "_head_find", return_value=({"named": [], "pool": []}, 0.1)) as head, mock.patch.object(app, "_head_clips", return_value=[]), \
+                    mock.patch.object(app, "_panel_answer", return_value=("Today's answer.", 0.2)), mock.patch.object(app, "source_json", side_effect=lambda c, x, n: {"n": n}):
+                got = list(app._agent_answer_stream(self.ctx, "is it valid", mode="standard"))
+            return "".join(p for k, p in got if k == "delta"), [p["n"] for k, p in got if k == "source"], got[-1][1]["usd"], head.call_count
+
+        def near(_ctx, _q, desk, _timing):
+            desk.line(LINES[0])
+            return "Sheikh One says so. [1]", 0.01
+        never = mock.Mock(side_effect=AssertionError)
+        self.assertEqual(run(False, never)[0], "Today's answer.")
+        never.assert_not_called()
+        text, sources, usd, heads = run(True, near)
+        self.assertEqual((text, sources, usd, heads), ("Sheikh One says so. [1]", [1], 0.01, 0))
+        for bad in (mock.Mock(side_effect=TimeoutError()), mock.Mock(return_value=("", 0.05))):
+            text, sources, usd, heads = run(True, bad)
+            self.assertEqual((text, heads), ("Today's answer.", 1))
+        self.assertAlmostEqual(usd, 0.35)
+
+
 class OneWriter(unittest.TestCase):
     """The one writer for all scholars: what is marked, what it is given, and how its answer is taken apart."""
 
