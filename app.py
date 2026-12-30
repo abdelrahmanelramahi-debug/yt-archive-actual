@@ -6240,20 +6240,7 @@ def _video_words(ctx, vid, slug, allowed):
 
 # A caption can lose or gain a "not" and still read well, so nothing in it shows the ruling is turned round.
 # A talk uploaded twice was captioned twice, though: where the two captions of a quoted line disagree on a
-# "not" or on the verdict itself, one of them is wrong. Only there, Gemini listens to the few seconds around
-# it in both uploads (it opens a public YouTube link itself). It is a second opinion, not proof: a line it
-# doesn't settle is given back as unclear.
-LISTEN_MODEL = "gemini-3.8-flash"
-LISTEN_USD = (1.5, 7.5)   # dollars per million tokens in and out: the price from January 2027, twice December's
-LISTEN_USD_CALL = 0.02    # set aside for a call until its real cost is known
-# Off since 30 Dec 2026: on 10 fresh lines it caught 2 turned rulings but called 6 right ones unclear.
-LISTEN_USD_DAY = float(os.environ.get("LISTEN_USD_DAY", "0"))  # listening stops for the day (UTC) here; 0: no comparing either
-LISTEN_WAIT = 25          # seconds one check_quotes call waits for all its listening
-LISTEN_MAX = 3            # lines listened to in one call, each in two uploads
-LISTEN_BEFORE, LISTEN_AFTER = 9, 8  # seconds around the word
-LISTEN_PROMPT = ("Write down exactly what is said in this audio, word for word, in Arabic. Don't correct, summarise, "
-                 "translate or explain. Where a word can't be made out, write [غير واضح]. Give only the words.")
-_listen = {"lock": Lock(), "day": "", "usd": 0.0, "heard": {}}
+# "not" or on the verdict itself, one of them is wrong, and the line is given back as unclear, to be left out.
 _RULING = {w: g for g, ws in {
     "allowed": "يجوز تجوز جايز جايزه جاز حلال يحل تحل مشروع يشرع", "forbidden": "حرام محرم يحرم تحرم",
     "required": "واجب واجبه يجب تجب يلزم تلزم يلزمه يلزمك", "valid": "يصح تصح صحيح صحيحه يجزي تجزي يجزيه يقبل تقبل",
@@ -6299,12 +6286,6 @@ def _ruling_states(words):
     return before, after
 
 
-def _letters(words):
-    """Compared words without their spacing, and "that not" spelled one way (أن لا, ألا). The same letters are the same
-    speech, but only once _ruling_turned found nothing: بمجموعه ما صحيح and بمجموعهما صحيح have the same letters too."""
-    return "".join(words).replace("انلا", "الا")
-
-
 def _ruling_turned(x, y, dx=(), dy=()):
     """Whether two captions of the same few words, x and y, give opposite rulings: the same ruling word with a
     "not" in one and none in the other, or opposite verdicts among the words that differ (dx, dy). Any other
@@ -6343,9 +6324,7 @@ def _word_diffs(x, y):
 
 def _copy_clashes(ctx, videos, vid, a, b, allowed):
     """Where words a to b of a video are captioned with another ruling in a second upload of the same talk:
-    [((video, second), (video, second), this caption's words, the other's, place of the word in each)], one per place."""
-    if not LISTEN_USD_DAY:
-        return []
+    [((other video, second), its words)], one per place."""
     shown, times, said, _ = videos[vid]
     out, done = [], set()
     lo, hi = max(0, a - 15), min(len(said), b + 15)
@@ -6373,100 +6352,19 @@ def _copy_clashes(ctx, videos, vid, a, b, allowed):
             if not _ruling_turned(x[max(0, i - 4):i2 + 5], y[max(0, j - 4):j2 + 5], x[i:i2], y[j:j2]):
                 continue
             done.add(lo + i)
-            k = min(lo + i, len(times) - 1)
             o = min(base + j, len(o_times) - 1)
-            p, q = max(0, i - 6), i2 + 6
-            out.append(((vid, times[k]), (other, o_times[o]), x[p:q], y[max(0, j - 6):j2 + 6], (i - p, i2 - p),
-                        " ".join(o_shown[base + max(0, j - 6):base + j2 + 6])))
+            out.append(((other, o_times[o]), " ".join(o_shown[base + max(0, j - 6):base + j2 + 6])))
     return out
 
 
-def _listen_to(vid, second):
-    """What Gemini hears around one second of a public YouTube video, or None (no key, no money left today, or
-    no answer). Only the link and the times are sent."""
-    key = (vid, round(second))
-    today = time.strftime("%Y-%m-%d", time.gmtime())
-    with _listen["lock"]:
-        if key in _listen["heard"]:
-            return _listen["heard"][key]
-        if _listen["day"] != today:
-            _listen.update(day=today, usd=0.0)
-        if not os.environ.get("GEMINI_API_KEY", "").strip() or _listen["usd"] + LISTEN_USD_CALL > LISTEN_USD_DAY:
-            return None
-        _listen["usd"] += LISTEN_USD_CALL
-    body = {"contents": [{"parts": [
-        {"fileData": {"fileUri": "https://www.youtube.com/watch?v=" + vid},
-         "videoMetadata": {"startOffset": f"{max(0, int(second) - LISTEN_BEFORE)}s", "endOffset": f"{int(second) + LISTEN_AFTER}s"}},
-        {"text": LISTEN_PROMPT}]}],
-        "generationConfig": {"temperature": 0, "mediaResolution": "MEDIA_RESOLUTION_LOW", "maxOutputTokens": 4000}}
-    try:
-        req = urllib.request.Request(
-            f"https://generativelanguage.googleapis.com/v1beta/models/{LISTEN_MODEL}:generateContent",
-            json.dumps(body).encode("utf-8"),
-            {"Content-Type": "application/json", "x-goog-api-key": os.environ["GEMINI_API_KEY"].strip()})
-        with urllib.request.urlopen(req, timeout=LISTEN_WAIT) as r:
-            d = json.load(r)
-        u = d.get("usageMetadata") or {}
-        usd = (u.get("promptTokenCount", 0) * LISTEN_USD[0]
-               + (u.get("candidatesTokenCount", 0) + u.get("thoughtsTokenCount", 0)) * LISTEN_USD[1]) / 1e6
-        text = "".join(p.get("text", "") for p in d["candidates"][0]["content"]["parts"]).strip()
-    except Exception as e:  # what it cost isn't known, so what was set aside stays counted
-        print(f"[listen] skipped: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
-        return None
-    with _listen["lock"]:
-        _listen["usd"] += usd - LISTEN_USD_CALL
-        if len(_listen["heard"]) > 2000:
-            _listen["heard"].clear()
-        _listen["heard"][key] = text
-    return text
-
-
-def _heard_at(caption, place, heard):
-    """The words heard where `caption` (a few compared words) has the ones at `place`, beside the caption's own,
-    each with a few words around: (caption's, heard), or None when the hearing can't be lined up there."""
-    from difflib import SequenceMatcher
-    pairs = {b.a + k: b.b + k for b in SequenceMatcher(None, caption, heard, autojunk=False).get_matching_blocks()
-             for k in range(b.size)}
-    left = [k for k in pairs if place[0] - 4 <= k < place[0]]
-    right = [k for k in pairs if place[1] <= k < place[1] + 4]
-    if not right or (not left and place[1] not in right):
-        return None
-    q = min(right)
-    p = max(left) if left else place[0]  # what came before was heard differently: as many words, back from the next one
-    a = pairs[p] if left else pairs[q] - (q - p)
-    return caption[max(0, p - 3):q + 4], heard[max(0, a - 3):pairs[q] + 4]
-
-
-def _hear_clashes(clashes):
-    """{quote number: [what to say of it]} for the places _copy_clashes found. The hearings run side by side, and
-    the call waits LISTEN_WAIT seconds at most."""
-    if not clashes:
-        return {}
-    todo = list(dict.fromkeys(spot for c in clashes[:LISTEN_MAX] for spot in c[1:3]))
-    pool = ThreadPoolExecutor(len(todo))
-    jobs = {spot: pool.submit(_listen_to, *spot) for spot in todo}
-    wait_any(list(jobs.values()), timeout=LISTEN_WAIT)
-    pool.shutdown(wait=False, cancel_futures=True)
+def _clash_notes(clashes):
+    """{quote number: [what to say of it]} for the places _copy_clashes found: one note a quote."""
     out = {}
-    for n, one, two, mine, theirs, place, words in clashes:
-        backs, words_heard = [], []  # for each upload: whether what was heard there keeps the quoted ruling (None: can't tell)
-        for spot in (one, two):
-            text = jobs[spot].result() if spot in jobs and jobs[spot].done() else None
-            at = _heard_at(mine, place, _quote_words(re.sub(r"\[[^\]]*\]", " ", text))) if text else None  # [unclear] isn't speech
-            same = at and (_letters(at[0]) == _letters(at[1]) or any(a.keys() & b.keys() for a, b in zip(_ruling_states(at[0]), _ruling_states(at[1]))))
-            backs.append(False if at and _ruling_turned(*at, *at) else True if same else None)
-            words_heard += [" ".join(at[1])] if at else []
-        where = link(two[0], max(0, int(two[1]) - LISTEN_BEFORE))
-        said = f'Another upload of this talk is captioned differently here: "{words}" ({where}).'
-        if True in backs and False not in backs:
-            said += " A listening model heard the quoted ruling, so it is probably right."
-        else:
-            heard = " and ".join(f'"{w}"' for w in dict.fromkeys(words_heard))
-            said = ("UNCLEAR: " + said + (f" A listening model heard {heard} there: a second opinion, not to be quoted as his words." if heard else "")
-                    + " One of the two captions is wrong, and the quoted one isn't confirmed. "
-                    "Leave this line out of the answer, or use another place where he says it clearly.")
-        if n not in out or (said.startswith("UNCLEAR") and not out[n][0].startswith("UNCLEAR")):
-            out[n] = [said]  # one note a quote, the doubtful one first
+    for n, (vid, second), words in clashes:
+        where = link(vid, max(0, int(second) - MCP_QUOTE_LEAD))
+        out.setdefault(n, [f'UNCLEAR: another upload of this talk is captioned with a different ruling here: "{words}" ({where}). '
+                           "One of the two captions is wrong, and it isn't known which. Leave this line out of the answer, "
+                           "or use another place where he says it clearly."])
     return out
 
 
@@ -6513,7 +6411,7 @@ def _mcp_quotes(ctx, args, channels, names):
         if len(spots) > 1 and (max(spots) - min(spots) > 120 or spots != sorted(spots)):
             verdict += " Its parts are said far apart or in another order: quote them separately, each with its own link."
         blocks.append(f"[{i}] {verdict}" + "".join("\n" + x for x in lines))
-    notes = _hear_clashes(clashes)
+    notes = _clash_notes(clashes)
     blocks = [b + "".join("\n" + x for x in notes.get(i, [])) for i, b in enumerate(blocks, 1)]
     intro = ("Each quote checked against the transcript (made from speech, so its spelling can be off). Each link opens "
              "a few seconds before those words. This checks the words only, not who says them or whether he agrees with them:")
