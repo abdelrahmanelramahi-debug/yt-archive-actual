@@ -210,7 +210,7 @@ async function callTool(params: Record<string, unknown>, g: Grant): Promise<Tool
   if (!SEARCH_TOOLS.has(name)) return otherTool(name, args, g);
   let used;
   try {
-    used = await consumeMcp(g.sub, g.gen);
+    used = await consumeMcp(g.sub, g.gen, isAdminEmail(g.em));
   } catch {
     return toolText("Couldn't check your La Tafti allowance just now - try again in a moment.", true);
   }
