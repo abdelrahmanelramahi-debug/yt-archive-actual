@@ -20,7 +20,6 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-import numpy as np
 from fastapi import FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
@@ -38,15 +37,11 @@ ALLOW_ORIGINS = [o.strip() for o in os.environ.get("ALLOW_ORIGINS", "*").split("
 # real IP as X-Client-IP so the per-person limit works even though every call arrives from Vercel.
 MAX_PER_DAY = int(os.environ.get("MAX_PER_DAY", "300"))        # total questions across everyone / UTC day
 MAX_PER_IP_HOUR = int(os.environ.get("MAX_PER_IP_HOUR", "30"))  # questions per visitor per hour (not for admins)
-# Chat messages are far cheaper than a Research answer, so they have their own, roomier counters.
-MAX_CHAT_PER_DAY = int(os.environ.get("MAX_CHAT_PER_DAY", "1500"))
-MAX_CHAT_PER_IP_HOUR = int(os.environ.get("MAX_CHAT_PER_IP_HOUR", "120"))
 # Claude connector searches make no Claude call of ours (or one tiny one), so their limits are about the
 # server's load. They're counted per account, not per IP: every one arrives from Anthropic's servers.
 MAX_MCP_PER_DAY = int(os.environ.get("MAX_MCP_PER_DAY", "6000"))
 MAX_MCP_PER_USER_HOUR = int(os.environ.get("MAX_MCP_PER_USER_HOUR", "150"))
-_LIMITS = {"ask": (MAX_PER_DAY, MAX_PER_IP_HOUR), "chat": (MAX_CHAT_PER_DAY, MAX_CHAT_PER_IP_HOUR),
-           "mcp": (MAX_MCP_PER_DAY, MAX_MCP_PER_USER_HOUR)}
+_LIMITS = {"ask": (MAX_PER_DAY, MAX_PER_IP_HOUR), "mcp": (MAX_MCP_PER_DAY, MAX_MCP_PER_USER_HOUR)}
 _RATE = {"lock": threading.Lock(), "day": "", "count": {}, "who": {}}
 
 
@@ -58,7 +53,7 @@ def _is_admin(x_admin):
 
 def _rate_limited(who, kind="ask", hourly=True):
     """Returns a message if this request should be blocked, else None (and records the hit). `who` is
-    the visitor's IP (or an account, for the connector); `kind` picks the counters: ask | chat | mcp.
+    the visitor's IP (or an account, for the connector); `kind` picks the counters: ask | mcp.
     hourly=False (an admin's Research question) leaves out the hourly limit; the day's total still counts."""
     now = time.time()
     today = time.strftime("%Y-%m-%d", time.gmtime(now))
@@ -109,12 +104,6 @@ def _ctx():
     return ctx
 
 
-def _sources(ctx, candidates, cited):
-    """The cited moments as plain JSON the frontend can render as source cards (each with a short
-    transcript window). The one-shot /ask returns them all at once; the stream sends them one by one."""
-    return [brain.source_json(ctx, candidates[n - 1], n) for n in cited]
-
-
 @app.get("/health")
 def health():
     ctx = STATE.get("ctx")
@@ -134,25 +123,6 @@ def health():
     return {"ok": True, "ready": ctx is not None,
             "moments": ctx["total_moments"] if ctx else 0,
             "channels": len(ctx["scope"]) if ctx else 0, **diag}
-
-
-@app.get("/search")
-def search(q: str = Query(..., min_length=1), k: int = 20, x_brain_key: str = Header(None)):
-    """Fast semantic search (no Claude call): embed the query once and return the top-k moments."""
-    _check_key(x_brain_key)
-    ctx = _ctx()
-    hits = []
-    if ctx["mat"] is not None and ctx["embedder"] is not None:
-        qv = np.array(list(ctx["embedder"].query_embed([brain.query_text(ctx["model_name"], q)]))[0],
-                      dtype=np.float32)
-        qv /= np.linalg.norm(qv) + 1e-9
-        scores = ctx["mat"] @ qv
-        for i in np.argsort(-scores)[:max(1, min(k, 100))]:
-            c = ctx["chunks"][int(i)]
-            hits.append({"score": round(float(scores[int(i)]), 4), "timestamp": c["timestamp"],
-                         "title": c["title"], "channel": c.get("channel"), "date": c.get("date"),
-                         "url": c["url"], "text": c["text"][:300]})
-    return {"q": q, "results": hits}
 
 
 @app.get("/transcript")
@@ -185,16 +155,10 @@ class AskRequest(BaseModel):
     speakers: list[str] | None = None  # speaker ids to limit it to, within those channels; None/empty = everyone
     prefer: list[str] | None = None    # speaker ids this account starred: searched for as well, and shown first
     mode: str | None = None            # quick | standard | deep
-    style: str | None = None           # topical (default) | verbatim | moments | agent ("moments" by searching, on trial)
     channel_names: dict[str, dict[str, str]] | None = None  # slug -> {en, ar} admin name overrides
-    cand_max: int | None = None        # admin "custom" depth: moments to read in (clamped in the brain)
-    answer_max: int | None = None      # admin "custom" depth: answer length in tokens (clamped)
-    fresh: bool | None = None          # true = skip the answer cache and write a new answer
-    chat: bool | None = None           # true = chat mode: a short conversational reply (not cached)
-    history: list[dict[str, str]] | None = None  # chat: the conversation so far, [{role, content}]
 
 
-# Answer cache: the same question (same words, channels, depth and style) asked again is served from the
+# Answer cache: the same question (same words, channels and depth) asked again is served from the
 # saved answer - instant and free. Matching is EXACT after light normalisation (case, punctuation, spacing,
 # Arabic harakat and letter forms), never "similar": a reworded question can mean something different, so
 # it gets its own answer. Every entry is tied to the data + code version, so a publish or a code change
@@ -230,20 +194,18 @@ def _cache_version(ctx):
 
 
 def _norm_question(q):
-    t = brain._AR_DIAC.sub("", q or "").translate(brain._AR_TR).lower()
-    return " ".join(re.findall(r"\w+", t))
+    return " ".join(brain._quote_words(q))
 
 
 def _cache_key(req, q):
     import hashlib
     k = {"q": _norm_question(q), "ch": sorted(req.channels or []), "sp": sorted(req.speakers or []), "mode": req.mode or brain.DEFAULT_MODE,
-         "style": req.style or "topical", "names": req.channel_names or {}, "cm": req.cand_max, "am": req.answer_max,
-         "pf": req.prefer or []}
+         "names": req.channel_names or {}, "pf": req.prefer or []}
     return hashlib.sha256(json.dumps(k, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 def _cache_get(ctx, req, q):
-    if req.fresh or not _norm_question(q):
+    if not _norm_question(q):
         return None
     try:
         con = _cache_db()
@@ -301,23 +263,6 @@ def _run_job(job, ctx, q, req):
             job["cond"].notify_all()
 
     try:
-        if req.chat:  # chat: depends on the conversation, so never cached
-            for kind, payload in brain.chat_answer_stream(ctx, q, history=req.history, channels=req.channels,
-                                                          mode=req.mode, channel_names=req.channel_names,
-                                                          speakers=req.speakers, prefer=req.prefer):
-                if kind == "status":
-                    put("status", {"stage": payload})
-                elif kind == "delta":
-                    put("delta", {"text": payload})
-                elif kind == "source":
-                    put("source", payload)
-                elif kind == "videos":  # title-search matches, listed as links under the reply
-                    put("videos", {"groups": payload})
-                elif kind == "done":
-                    brain.add_spend("claude", payload["usd"], "web chat")
-                    put("done", {"coverage": payload["coverage"], "cost_usd": round(payload["usd"], 4),
-                                 "relevant": payload.get("relevant") or []})
-            return
         hit = _cache_get(ctx, req, q)
         if hit:  # asked before with the same data: replay the saved answer, no Claude call
             put("status", {"stage": "writing"})
@@ -328,7 +273,8 @@ def _run_job(job, ctx, q, req):
                          "relevant": hit.get("relevant") or []})
             return
         text, sources = [], []
-        for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max, speakers=req.speakers, prefer=req.prefer):
+        for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, channel_names=req.channel_names,
+                                                          speakers=req.speakers, prefer=req.prefer):
             if kind == "status":
                 put("status", {"stage": payload})
             elif kind == "delta":
@@ -361,8 +307,7 @@ def _start_job(ctx, q, req, uid):
     """Register a new answer job (dropping ones past JOB_TTL) and start writing it in the background."""
     now = time.time()
     job = {"id": uuid.uuid4().hex, "uid": uid or "", "t": now, "events": [], "done": False,
-           "cond": threading.Condition(), "q": q, "mode": req.mode or brain.DEFAULT_MODE,
-           "style": "moments" if req.style == "agent" else req.style or "topical"}  # same answer format, saved as such
+           "cond": threading.Condition(), "q": q, "mode": req.mode or brain.DEFAULT_MODE}
     with JOBS_LOCK:
         for k in [k for k, j in JOBS.items() if now - j["t"] > JOB_TTL]:
             del JOBS[k]
@@ -394,15 +339,14 @@ def ask_stream(req: AskRequest, request: Request, x_brain_key: str = Header(None
                x_client_ip: str = Header(None), x_user_id: str = Header(None), x_admin: str = Header(None)):
     """The deluxe Q&A streamed as Server-Sent Events: first 'job' (its id, for reconnecting), then
     'status' (searching/reading/writing), many 'delta' (answer text as it writes), the 'source's,
-    then 'done' (coverage + cost), 'empty' or 'error'. Same answer as /ask - the frontend falls back
-    to /ask when a stream can't be opened at all."""
+    then 'done' (coverage + cost), 'empty' or 'error'."""
     _check_key(x_brain_key)
     ctx = _ctx()
     q = (req.question or "").strip()
     if not q:
         raise HTTPException(status_code=400, detail="empty question")
     ip = (x_client_ip or (request.client.host if request.client else "") or "unknown").split(",")[0].strip()
-    blocked = _rate_limited(ip, "chat") if req.chat else _rate_limited(ip, hourly=not _is_admin(x_admin))
+    blocked = _rate_limited(ip, hourly=not _is_admin(x_admin))
     if blocked:
         raise HTTPException(status_code=429, detail=blocked)
     job = _start_job(ctx, q, req, x_user_id)
@@ -427,39 +371,6 @@ def ask_job(id: str = Query(..., min_length=8), after: int = 0, x_brain_key: str
         raise HTTPException(status_code=404, detail="that answer is no longer available")
     return StreamingResponse(_follow(job, after), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-
-
-@app.post("/ask")
-def ask(req: AskRequest, request: Request, x_brain_key: str = Header(None),
-        x_client_ip: str = Header(None), x_admin: str = Header(None)):
-    """The full deluxe Q&A for one question. Returns the cited answer + sources as JSON. The website
-    uses /ask/stream for a live answer and falls back to this when a stream can't be opened."""
-    _check_key(x_brain_key)
-    ctx = _ctx()
-    q = (req.question or "").strip()
-    if not q:
-        raise HTTPException(status_code=400, detail="empty question")
-    ip = (x_client_ip or (request.client.host if request.client else "") or "unknown").split(",")[0].strip()
-    blocked = _rate_limited(ip, hourly=not _is_admin(x_admin))
-    if blocked:
-        raise HTTPException(status_code=429, detail=blocked)
-    hit = _cache_get(ctx, req, q)
-    if hit:
-        return {"q": q, "empty": False, "answer": hit["answer"], "sources": hit["sources"],
-                "coverage": hit["coverage"], "cost_usd": 0.0, "cached": True, "relevant": hit.get("relevant") or []}
-    try:
-        res = brain.answer_question(ctx, q, channels=req.channels, mode=req.mode, style=req.style, channel_names=req.channel_names, cand_max=req.cand_max, answer_max=req.answer_max, speakers=req.speakers, prefer=req.prefer)
-    except Exception as e:
-        if brain.is_credit_error(e):
-            raise HTTPException(status_code=402, detail="Claude credit is used up")
-        raise HTTPException(status_code=500, detail=f"answer failed: {str(e)[:200]}")
-    if res["empty"]:
-        return {"q": q, "empty": True, "answer": None, "sources": [], "coverage": res["coverage"]}
-    brain.add_spend("claude", res["usd"], "web question")
-    sources = _sources(ctx, res["candidates"], res["cited"])
-    _cache_put(ctx, req, q, res["answer"], sources, res["coverage"], res.get("relevant"))
-    return {"q": q, "empty": False, "answer": res["answer"], "sources": sources,
-            "coverage": res["coverage"], "cost_usd": round(res["usd"], 4), "relevant": res.get("relevant") or []}
 
 
 MOMENTS_MAX = 5000  # refs per request: well above the deepest answer's relevant set
@@ -499,7 +410,6 @@ class McpResearch(BaseModel):
     sheikhs: list[str] | None = None  # only these people, as the user named them (or speaker ids)
     prefer: list[str] | None = None   # speaker ids this account starred
     mode: str | None = None
-    style: str | None = None
     channel_names: dict[str, dict[str, str]] | None = None
     wait: float | None = None     # seconds to wait for the answer before replying "still writing"
 
@@ -558,8 +468,7 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
         if blocked:
             return {"state": "error", "error": blocked}
         mode = req.mode if req.mode in brain.MODES else None
-        style = req.style if req.style in ("topical", "verbatim", "moments", "agent") else None
-        ask = AskRequest(question=q, channels=req.channels, mode=mode, style=style, channel_names=req.channel_names,
+        ask = AskRequest(question=q, channels=req.channels, mode=mode, channel_names=req.channel_names,
                          speakers=speakers, prefer=req.prefer)
         job = _start_job(ctx, q, ask, uid)
     deadline = time.time() + max(1.0, min(110.0, req.wait or MCP_RESEARCH_WAIT))
@@ -570,7 +479,7 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
                 break
             job["cond"].wait(timeout=left)
     stage, answer, sources, end, final = _job_result(job)
-    out = {"job_id": job["id"], "q": job.get("q", ""), "mode": job.get("mode"), "style": job.get("style")}
+    out = {"job_id": job["id"], "q": job.get("q", ""), "mode": job.get("mode"), "style": "moments"}  # the format it is saved as
     if end is None:
         return {**out, "state": "running", "stage": stage, "written": len(answer)}
     if end == "error":
