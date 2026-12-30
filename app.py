@@ -7112,6 +7112,7 @@ def _head_text(desk, found):
 # checked against the transcript here. A last short call then writes the verdict from the finished parts.
 PANEL_SCHOLARS = {"quick": 10, "standard": 12}  # writers at most
 PANEL_DOUBT = 6          # scholars in whom the readers saw no clear ruling, looked at by the quick model before a writer is paid for
+PANEL_CHOOSE = 40        # scholars at most among whom those places are given out, when more than that were seen to rule on it
 PANEL_FULL = 4           # of these, how many read widely: the starred and those closest to the question
 PANEL_READS = 2          # stretches of transcript each of them gets
 PANEL_MORE = 6           # further passages of his that mention most of the question, as they are
@@ -7150,6 +7151,17 @@ Give no POINT or up to three, only what helps the one asking and is clear in his
 
 {lines}"""
 
+PANEL_SEATS_PROMPT = """Someone asked an archive of Islamic lectures:
+{q}
+
+Below is one numbered passage from each of {k} speakers, from automatic captions: the place where a quick reader thought he answers it. Only {most} speakers can be shown. Choose the {most} whose own words here answer this very question most directly, most direct first: first those who rule on it, or reply to someone who asked it, with a clear verdict or what to do; then those who rule on nearly the same case. A speaker who only explains the general subject, tells a story, declines to answer or gives advice without a ruling comes after all of these, however often he uses the question's words. Judge only by what is said.
+
+{passages}
+
+Use the seats tool."""
+PANEL_SEATS_TOOL = {
+    "name": "seats", "description": "The speakers to show, most direct first.",
+    "input_schema": {"type": "object", "properties": {"n": {"type": "array", "items": {"type": "integer"}, "description": "Their numbers, most direct first."}}, "required": ["n"]}}
 PANEL_VERDICT_PROMPT = """Someone asked an archive of Islamic lectures:
 {q}
 
@@ -7274,6 +7286,35 @@ def _panel_ask(ctx, prompt, effort, timeout=PANEL_TIMEOUT, shape=None, calls=Non
     if calls is not None:
         calls.append((msg.usage.output_tokens, msg.stop_reason))
     return (text if msg.stop_reason == "end_turn" else ""), claude_cost(model, msg.usage)
+
+
+def _panel_seats(ctx, q, desk, found, groups, clear, first, most):
+    """(Who gets a writer when more scholars seem to rule on it than there are places, usd). Each was read by himself, and
+    the readers rate most of what they find the same, so his place went by how many of the question's words he uses.
+    Here the quick model sees them side by side. The starred keep their places; what it can't settle goes by the old order."""
+    rest = [k for k in clear if k not in first][:PANEL_CHOOSE]
+    free = most - (len(clear) - len([k for k in clear if k not in first]))
+    if free < 1 or len(rest) <= free:
+        return clear[:most], 0.0
+    def words(k):
+        n = next((n for n in groups[k] if n in found["close"]), groups[k][0])
+        c = found["pool"][n - 1]
+        window = desk.run("read_transcript", {"video_id": c["video_id"], "start": c["timestamp"], "minutes": 2})[1][0]
+        return f"{c['channel']}\n" + " ".join(" ".join((w.get("text") or "").split()) for w in window)[:HEAD_PASSAGE + 500]
+    model = ctx["settings"]["tag_model"]
+    try:
+        with ThreadPoolExecutor(max_workers=8) as ex:
+            shown = list(ex.map(words, rest))
+        data, usd = call_claude_tool(ctx["anth"].with_options(timeout=PANEL_TIMEOUT // 2, max_retries=1), model, PANEL_SEATS_PROMPT.format(
+            q=q, k=len(rest), most=free, passages="\n\n".join(f"[{i}] {x}" for i, x in enumerate(shown, 1))), PANEL_SEATS_TOOL, 600, **_no_thinking(model))
+    except Exception as e:
+        if is_credit_error(e):
+            raise
+        print(f"agent panel: places not chosen: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        return clear[:most], 0.0
+    chosen = [rest[n - 1] for n in dict.fromkeys(data.get("n") or []) if isinstance(n, int) and 0 < n <= len(rest)]
+    chosen = (chosen + [k for k in rest if k not in chosen])[:free]
+    return [k for k in clear if k in first] + chosen, usd
 
 
 def _panel_jobs(ctx, desk, found, given, others):
@@ -7446,7 +7487,11 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
     most = PANEL_SCHOLARS.get(mode, PANEL_SCHOLARS["standard"])
     # those in whom a reader saw a ruling on this or nearly the same, and the starred, get a writer. The rest fill the places left, once the
     # quick model has found that they rule on it: most of them turn out not to
-    clear = [k for k, ns in groups.items() if k in first or found["close"] & set(ns)][:most]
+    clear = [k for k, ns in groups.items() if k in first or found["close"] & set(ns)]
+    many = len(clear)
+    clear, seats = _panel_seats(ctx, q, desk, found, groups, clear, first, most)
+    if many > most:
+        timing.append((f"{len(clear)} of {many} given a place ${seats:.3f}", time.monotonic() - t))
     doubt = [k for k in groups if k not in clear][:PANEL_DOUBT] if len(clear) < most else []
     given = [groups[k] for k in clear + doubt]
     cut = [k if isinstance(k, str) else k[0] for k in groups if k not in clear + doubt]
@@ -7465,7 +7510,7 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
 
     with ThreadPoolExecutor(max_workers=len(jobs)) as ex:
         written = list(ex.map(write, range(len(jobs))))
-    usd = sum(cost for _, cost in written)
+    usd = seats + sum(cost for _, cost in written)
     lost = sum(p is None for p, _ in written)
     parts = [p for p, _ in written if p and p["fit"] > 1]
     if len(parts) < PANEL_DIRECT:  # a general rule comes last, and is labelled as one; beside many direct answers it only misleads

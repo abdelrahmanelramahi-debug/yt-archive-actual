@@ -295,6 +295,22 @@ class ByScholar(unittest.TestCase):
         job = app._panel_jobs({"by_video": {}}, desk, {"pool": pool, "picks": {}}, [[1, 2, 3, 4, 5]], [pool[5:]])[0]
         self.assertEqual(set(job[2]), {1, 2, 3, 4, 5, 6, 7, 8})
 
+    def seats(self, answer, first=()):
+        who = [f"s{i}" for i in range(1, 21)]
+        pool = [{**OTHER, "chunk_id": f"v_{i}", "video_id": f"v{i}", "channel": k} for i, k in enumerate(who)]
+        desk = mock.Mock(run=lambda _n, a: (None, ([next(c for c in pool if c["video_id"] == a["video_id"])], False)))
+        ctx = {"anth": mock.Mock(), "settings": {"tag_model": "claude-haiku-5-5"}}
+        with mock.patch.object(app, "call_claude_tool", side_effect=answer):
+            return app._panel_seats(ctx, "q", desk, {"pool": pool, "close": set(range(1, 21))}, {k: [i] for i, k in enumerate(who, 1)}, who, list(first), 12)
+
+    def test_places_go_to_the_most_direct_and_the_starred_keep_theirs(self):
+        got, usd = self.seats([({"n": [19, 17, 17, 99, 18]}, 0.01)], first=["s20"])
+        self.assertEqual((got[:5], len(got), usd), (["s20", "s19", "s17", "s18", "s1"], 12, 0.01))
+
+    def test_places_go_by_the_old_order_when_they_cant_be_chosen(self):
+        with mock.patch("builtins.print"):
+            self.assertEqual(self.seats(RuntimeError("busy")), ([f"s{i}" for i in range(1, 13)], 0.0))
+
     def test_scholars_the_writer_was_not_given_are_added(self):
         n = app.HEAD_PICKS
         told, added = self.also(f"Valid [1].\n\n## Two\nValid.\n\n> words [{n + 1}]")
