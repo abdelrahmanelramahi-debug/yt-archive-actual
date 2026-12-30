@@ -5637,7 +5637,7 @@ def _apply_channel_names(ctx, q, candidates, channel_names):
     the channel's name when it isn't his own. channel_names is {slug: {"en":.., "ar":..}}, the admin's
     names sent by the web (from Firestore); speakers.json and the terminal-set names are the fallback.
     Candidates are COPIED so the shared in-memory chunks are never mutated. Applying it here lets the name
-    flow through the excerpt headers, the findings, the verbatim grouping and the source cards."""
+    flow through the excerpt headers, the findings and the source cards."""
     ar = bool(re.search(r"[؀-ۿ]", q))  # the question's language
     out = []
     for c in candidates:
