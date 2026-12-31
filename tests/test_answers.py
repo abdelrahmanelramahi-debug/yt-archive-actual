@@ -342,12 +342,6 @@ class OneWriter(unittest.TestCase):
         with mock.patch("builtins.print"), self.assertRaisesRegex(RuntimeError, "a writer each"):
             self.answer("", mock.Mock(side_effect=TimeoutError()))
 
-    def test_no_writer_each_when_too_few_rule_on_it(self):
-        one = self.GOOD.split("## 2")[0] + "KIND practical"
-        self.assertIn("\n## Sheikh One", self.answer(one)[0])  # one who rules on it is enough
-        self.assertEqual(self.answer(one.replace("FIT 3", "FIT 1").replace("FIT 2", "FIT 1"))[0], "")
-        self.assertIn("too few rule on it for the panel", [x for x, _ in self.timing])
-
     def test_a_starred_scholar_left_out_is_named(self):
         self.found["first"] = [app._head_who(self.ctx, self.pool[0])]
         self.found["theirs"] = {self.found["first"][0]: [1]}

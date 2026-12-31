@@ -7306,8 +7306,7 @@ def _one_answer(ctx, q, desk, found, given, more, first, language, cut, groups, 
     packet, who, usd = _one_packet(ctx, q, desk, found, given + more, len(given))
     ruled = sum(bool(texts) for _, _, texts in who)
     timing.append((f"marked, {ruled} of {len(who)} rule on it ${usd:.3f}", time.monotonic() - t))
-    found["few"] = ruled < PANEL_MIN  # told apart from a reply that can't be used: a writer each would find no more, for three times the price
-    if found["few"]:
+    if ruled < PANEL_MIN:
         return "", usd
     t, calls = time.monotonic(), []
     try:
@@ -7323,10 +7322,7 @@ def _one_answer(ctx, q, desk, found, given, more, first, language, cut, groups, 
     timing.append((f"one writer, {len(parts)} parts, ${cost:.3f}, wrote {sum(n for n, _ in calls)} tokens" + (f", left out: {', '.join(lost)}" if lost else "")
                    + (f", found but not written: {', '.join(cut)}" if cut else ""), time.monotonic() - t))
     _panel_picked(found, groups, timing)
-    ruling = [i for i, p in enumerate(parts.values(), 1) if p["fit"] > 1]
-    # one who rules on it is enough once the writer has gone through them all; cut off, the others may only be missing
-    if len(ruling) < (1 if kind else PANEL_MIN) or not re.search(r"\w", opening):
-        found["few"] = bool(parts and kind)  # he wrote to the end, and that is all there is
+    if sum(p["fit"] > 1 for p in parts.values()) < PANEL_MIN or not re.search(r"\w", opening):
         return "", usd
     if _own_voice(opening):  # La Tafti has no say of its own
         t = time.monotonic()
@@ -7348,7 +7344,7 @@ def _one_answer(ctx, q, desk, found, given, more, first, language, cut, groups, 
     for ns, (name, _, texts), i in list(zip(given, who, range(len(who))))[:first]:
         if texts and i not in parts and found["picks"].keys() & set(ns):
             failed.append((name, f"[{next((n for n in texts if f'[{n}] (ruling' in packet), next(iter(texts)))}]"))
-    return _panel_page(ctx, q, opening, list(parts.values()), lead, ruling if len(ruling) == 1 else [], kind, failed), usd
+    return _panel_page(ctx, q, opening, list(parts.values()), lead, [], kind, failed), usd
 
 
 def _panel_numbers(p):
@@ -7483,9 +7479,6 @@ def _panel_answer(ctx, q, desk, found, timing, mode="standard"):
         seats += cost
         if text:
             return text, seats
-        if found.get("few"):
-            timing.append(("too few rule on it for the panel", time.monotonic() - t))
-            return "", seats
         timing.append(("one writer gave nothing usable, so a writer each", time.monotonic() - t))
         desk.shown, desk.number, t = [], {}, time.monotonic()  # the writers number their own lines
 
