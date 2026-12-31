@@ -7692,10 +7692,15 @@ def _near_find(ctx, q, desk, only=None, lines=()):
         return []
     rows = {who: x for who, x in _near_rows(ctx).items() if who in desk.people and only in (None, who)}
     scores = [{} for _ in vec]
-    for slug, (mat, _, _) in ctx["meaning"].items():
-        if only is None or any(slug == x for at in rows.values() for x, _ in at):
-            for mine, v in zip(scores, vec):
-                mine[slug] = np.concatenate([mat[a:a + 16384].astype(np.float32) @ v for a in range(0, len(mat), 16384)])
+    if only is None:
+        for slug, (mat, _, _) in ctx["meaning"].items():
+            scores[0][slug] = np.concatenate([mat[a:a + 16384].astype(np.float32) @ vec[0] for a in range(0, len(mat), 16384)])
+    for slug, at in rows.get(only) or ():  # his own talks are enough then
+        mat = ctx["meaning"][slug][0]
+        his = mat[at].astype(np.float32) @ vec.T
+        for k, mine in enumerate(scores):
+            mine[slug] = np.full(len(mat), -np.inf, dtype=np.float32)
+            mine[slug][at] = his[:, k]
     score = scores[0]
     best = {who: max(float(score[slug][at].max()) for slug, at in x) for who, x in rows.items()}
     order = sorted(best, key=lambda who: (who not in desk.prefer, -best[who]))[:NEAR_SCHOLARS]
@@ -7960,8 +7965,8 @@ def _near_limits(ctx, q, desk, who, marks, position):
                                       "an exception, or a wider rule of his that this case falls under. Give that as the ruling.)", found[0])
         return found[0]["pieces"], [i for k in ("ruling", "ruling2", "limits") for i in marks[k][:4]] if marks and marks["case"] else [], usd + cost
 
-    with ThreadPoolExecutor(max_workers=len(NEAR_LIMITS)) as ex:  # side by side: each alone misses his condition about every second time
-        done = list(ex.map(one, NEAR_LIMITS))
+    with ThreadPoolExecutor(max_workers=2 * len(NEAR_LIMITS)) as ex:  # each twice, side by side: one search alone misses his condition about every second time
+        done = list(ex.map(one, NEAR_LIMITS * 2))
     pieces, more, have = list(who["pieces"]), [], set()
     for theirs, ns, _ in done:
         more += [len(pieces) + n for n in ns if (key := (theirs[n - 1][0]["chunk_id"], theirs[n - 1][1])) not in have and not have.add(key)]
