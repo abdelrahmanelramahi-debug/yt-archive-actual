@@ -7637,7 +7637,10 @@ NEAR_NOTES = """NOTES in English, 40 words at most, the settling above on paper:
 """
 NEAR_WRITE_NOTED = NEAR_WRITE_PROMPT.replace("NAME (only for a number", NEAR_NOTES + "NAME (only for a number").replace(
     ", no notes, every scholar once", ", every scholar once").replace(
-    "POSITION his ruling in one sentence", "POSITION (with everything from NOTES that could change what the asker does) his ruling in one sentence")
+    "POSITION his ruling in one sentence", "POSITION (with everything from NOTES that could change what the asker does) his ruling in one sentence").replace(
+    "After the last scholar, a line each for up to three of them: first whoever was asked the asker's very case or rules on that very act, however briefly, then whose ruling is clearest; where they go different ways, one from each side:\n",
+    "After the last scholar, a line for each one with FIT 3 or 2:\n").replace(
+    "SHORT number | his name and his ruling in 25 words at most:", "SHORT number | one whole sentence that opens with his title and name and \"says\" (\"Shaykh X says ...\", in {language}), 25 words at most:")
 NEAR_WRITER = "gemini-3.8-flash"  # writes the parts and picks the quotes first, at about a third of Sonnet's price; whatever it leaves out, Sonnet does. "" for Sonnet alone
 
 
