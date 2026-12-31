@@ -163,14 +163,23 @@ class Near(unittest.TestCase):
         def say(prompt, model, timeout=0, most=0):
             if "RULING: " in prompt:
                 return self.mark(prompt), 0.002
-            self.assertIn("NOTES in English", prompt)
+            self.assertIn("NOTES in one line", prompt)
             text = "## " + self.write(None, prompt)[0].split("## ")[1]
             return text.replace("FIT", "NOTES his words, on this case; POSITION as asked\nFIT", 1), 0.004
+        def pick(prompt, bad=()):  # the second reader's marks; the last sentence of a request goes unread
+            if "careless writer" not in prompt:
+                return self.mark(prompt)
+            return "\n".join(f"{i} | " + ("**WRONG** | he never says so [2]" if i in bad else "OK") for i in range(1, prompt.count("\nSENTENCE: ") + 1))
         with mock.patch.dict(app.os.environ, {"GEMINI_API_KEY": "k"}):
             with mock.patch.object(app, "_gemini_say", side_effect=say):
-                text, _ = self.answer()
+                text, _ = self.answer(pick)
                 self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 1))
                 self.assertNotIn("NOTES", self.ask.call_args[0][1] + text)
+                asked = self.ask.call_args[0][1].count("\n## ")
+                self.assertIn("1 written again", self.answer(lambda p: pick(p, (1,)))[0] and self.timing[2][0])  # the doubted one is Sonnet's too
+                self.assertEqual(self.ask.call_args[0][1].count("\n## "), asked + 1)
+                self.assertEqual(self.answer()[0].count("\n## "), 3)  # no marks to be read: all are Sonnet's
+                self.assertEqual(self.ask.call_args[0][1].count("\n## "), 3)
             with mock.patch.object(app, "_gemini_say", side_effect=OSError("down")):
                 self.assertEqual(self.answer()[0].count("\n## "), 3)
         with mock.patch.object(app, "NEAR_WRITER", ""), mock.patch.object(app, "_gemini_say", side_effect=AssertionError):
