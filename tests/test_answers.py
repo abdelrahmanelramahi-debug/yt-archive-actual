@@ -158,6 +158,24 @@ class Near(unittest.TestCase):
         self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
         self.assertAlmostEqual(usd, 0.065)
 
+    def test_google_writes_first(self):
+        """Google's model writes and quotes; whoever it leaves out, and everything when it fails, is Sonnet's."""
+        def say(prompt, model, timeout=0, most=0):
+            if "RULING: " in prompt:
+                return self.mark(prompt), 0.002
+            self.assertIn("NOTES in English", prompt)
+            text = "## " + self.write(None, prompt)[0].split("## ")[1]
+            return text.replace("FIT", "NOTES his words, on this case; POSITION as asked\nFIT", 1), 0.004
+        with mock.patch.dict(app.os.environ, {"GEMINI_API_KEY": "k"}):
+            with mock.patch.object(app, "_gemini_say", side_effect=say):
+                text, _ = self.answer()
+                self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 1))
+                self.assertNotIn("NOTES", self.ask.call_args[0][1] + text)
+            with mock.patch.object(app, "_gemini_say", side_effect=OSError("down")):
+                self.assertEqual(self.answer()[0].count("\n## "), 3)
+        with mock.patch.object(app, "NEAR_WRITER", ""), mock.patch.object(app, "_gemini_say", side_effect=AssertionError):
+            self.assertEqual(self.answer()[0].count("\n## "), 3)
+
     def test_quotes(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
         parts = [{"whole": f"He rules {i}. [{i}]", "lines": {7: "nothing here at all", 9: words}, "marked": {7: "nothing here at all", 9: f"<<{words}>>"}, "on": {}} for i in range(6)]
