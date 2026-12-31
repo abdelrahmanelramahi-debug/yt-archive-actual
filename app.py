@@ -7567,6 +7567,7 @@ NEAR_WRITTEN = 20       # scholars written about
 NEAR_GROUP = 7          # scholars a writer, at most three writers at once: they work side by side to save time
 NEAR_PIECE = 26         # words a piece
 NEAR_QUOTE = 8, 60, 90  # words a quote: at least, at most, and at most when a second try is no shorter; 10 to 40 are asked for
+NEAR_AROUND = 45        # words shown on each side of the ones that decide it, to cut the quote from
 NEAR_TIMEOUT = 60       # a writer takes about 25 seconds
 NEAR_CHANNEL = " (a channel, not one person: the speaker's name is often in the video's title)"
 
@@ -7864,7 +7865,15 @@ def _near_quotes(ctx, q, parts, language):
 
     # the words in which he decides it, as the writer copied them, where they do stand in his lines
     across = lambda p: {n: x + (" " + p["lines"][p["on"][n]] if n in p["on"] else "") for n, x in p["lines"].items()}
-    keys = {i: _panel_place(p["key"], 0, across(p))[1].split() for i, p in enumerate(parts) if 3 <= len(p.get("key", "").split()) <= 15}
+    keys, near = {}, {}
+    for i, p in enumerate(parts):
+        if 3 <= len(p.get("key", "").split()) <= 15:
+            n, key = _panel_place(p["key"], 0, across(p))
+            text, keys[i] = across(p).get(n, "").split(), key.split()
+            at = next((k for k in range(len(text)) if text[k:k + len(keys[i])] == keys[i]), None)
+            if key and at is not None:
+                near[i] = f"\n[{n}] " + " ".join(text[max(0, at - NEAR_AROUND):at + len(keys[i]) + NEAR_AROUND])  # enough to cut the quote from, at a third of the price
+
 
     ruling = lambda i: re.sub(r"\s*\[\d+\]", "", parts[i]["whole"])
 
@@ -7873,8 +7882,8 @@ def _near_quotes(ctx, q, parts, language):
         for again in (False, True):  # once more for those that can't be found in his lines, are too long, or leave out the words that decide it
             if not wrong:
                 break
-            shown = "\n\n".join(f"## {k}\nRULING: " + ruling(i) + (f"\nDECIDED IN: {' '.join(keys[i])}" if keys.get(i) else "") + (f"\n(An earlier try was no good: {why}.)" if why else "") + "".join(
-                f"{' ' if n in parts[i]['on'].values() else chr(10)}[{n}] {x}" for n, x in parts[i]["marked"].items()) for k, (i, why) in enumerate(wrong.items(), 1))
+            shown = "\n\n".join(f"## {k}\nRULING: " + ruling(i) + (f"\nDECIDED IN: {' '.join(keys[i])}" if keys.get(i) else "") + (f"\n(An earlier try was no good: {why}.)" if why else "") + (near[i] if i in near and not again else "".join(
+                f"{' ' if n in parts[i]['on'].values() else chr(10)}[{n}] {x}" for n, x in parts[i]["marked"].items())) for k, (i, why) in enumerate(wrong.items(), 1))
             named = dict(enumerate(wrong, 1))  # numbered from 1 in every request: a model given 2, 6, 10 answers 1, 2, 3
             rows, cost = ask(NEAR_QUOTE_PROMPT.format(more=more, q=q, rulings=shown))
             usd += cost
