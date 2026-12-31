@@ -7937,16 +7937,17 @@ def _near_opening(shorts, order, differs):
     return [(i, "; ".join(x.rstrip(" .") for x in _sentences(said[i]))) for i in first]  # one sentence each: a second one ("Do yours first.") would stand there as our own words
 
 
-def _near_say(ctx, prompt, most=12000):
-    """The cheap writer's reply, "" when it was cut short, and its cost."""
-    if "/" not in NEAR_WRITER:
+def _near_say(ctx, prompt, most=12000, model=None):
+    """The cheap writer's reply, or another cheap model's, "" when it was cut short, and its cost."""
+    model = model or NEAR_WRITER
+    if "/" not in model:
         msg = ctx["anth"].with_options(timeout=NEAR_TIMEOUT, max_retries=2).messages.create(
-            model=NEAR_WRITER, max_tokens=most, messages=[{"role": "user", "content": prompt}], extra_body={"output_config": {"effort": NEAR_EFFORT}})
+            model=model, max_tokens=most, messages=[{"role": "user", "content": prompt}], extra_body={"output_config": {"effort": NEAR_EFFORT}})
         text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
-        return (text if msg.stop_reason == "end_turn" else ""), claude_cost(NEAR_WRITER, msg.usage)
+        return (text if msg.stop_reason == "end_turn" else ""), claude_cost(model, msg.usage)
     fixed, mark, rest = prompt.partition("\n\nQUESTION: ")  # the instructions, the same for every scholar, are stored once and then read at a twentieth of the price
     said = [{"type": "text", "text": fixed, "prompt_cache_breakpoint": {"mode": "explicit"}}] + ([{"type": "text", "text": mark + rest}] if mark else [])
-    body = {"model": NEAR_WRITER, "max_tokens": most, "messages": [{"role": "user", "content": said}], "reasoning": {"effort": NEAR_EFFORT},
+    body = {"model": model, "max_tokens": most, "messages": [{"role": "user", "content": said}], "reasoning": {"effort": NEAR_EFFORT},
             "prompt_cache_options": {"mode": "explicit", **({} if mark else {"prewarm": True})}, "prompt_cache_key": "near-writer",
             "providerOptions": {"gateway": {"zeroDataRetention": True}}}
     req = urllib.request.Request(NEAR_GATEWAY, json.dumps(body).encode("utf-8"), {
@@ -7960,7 +7961,7 @@ def _near_say(ctx, prompt, most=12000):
             if not left or e.code not in (429, 500, 502, 503, 529):
                 raise
             time.sleep(1.5 * (3 - left))
-    used, (dear, dearer) = reply["usage"], NEAR_GATEWAY_PRICES[NEAR_WRITER]
+    used, (dear, dearer) = reply["usage"], NEAR_GATEWAY_PRICES[model]
     first = reply["choices"][0]
     return ((first["message"].get("content") or "") if first.get("finish_reason") == "stop" else ""), used.get("cost") or (used["prompt_tokens"] * dear + used["completion_tokens"] * dearer) / 1e6
 
@@ -8011,6 +8012,9 @@ def _near_quotes(ctx, q, parts, language):
     def ask(prompt):
         cells = lambda text: [[x.strip() for x in row.strip().strip("|").split("|")] for row in text.splitlines()]
         try:
+            if "/" in NEAR_QUOTE_MODEL:
+                text, cost = _near_say(ctx, prompt, 4000, NEAR_QUOTE_MODEL)
+                return cells(text), cost
             msg = ctx["anth"].with_options(timeout=PANEL_TIMEOUT, max_retries=1).messages.create(
                 model=NEAR_QUOTE_MODEL, max_tokens=4000, messages=[{"role": "user", "content": prompt}], extra_body={"thinking": {"type": "between_tools"}})
         except Exception as e:
