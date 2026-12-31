@@ -189,6 +189,8 @@ class Near(unittest.TestCase):
         self.assertIn("## Sheikh Two\nHe says it holds. [2]", text)
         self.assertEqual((sorted(asked), self.ask.call_count), (["1", "2", "2", "3"], 0))
         self.assertIn("He says it holds", answer(good.replace("He says it holds", "يقول إن صلاته صحيحة"), good))  # the wrong language
+        self.assertIn("He says it holds. [2]\n", answer(good.replace("it holds.", "it holds. He does not mention cars."), good))
+        self.assertIn("## Sheikh Two\nHe says it holds. [2]", answer(good.replace("it holds.", "it holds. He does not mention cars."), "#\nDROP"))  # better than nothing
         self.assertEqual((answer("#\nDROP").count("\n## "), self.ask.call_count), (2, 0))  # twice unsure of him: not shown
         self.assertEqual((answer("no form").count("\n## "), self.ask.call_count), (3, 1))
         self.assertIn("Sheikh Two", self.ask.call_args[0][1])

@@ -7630,7 +7630,8 @@ NEAR_WRITE_ALONE = NEAR_WRITE_NOTED.replace("every scholar once, in the order be
     "For a scholar whose view, ruling or case you can't be sure of, or a channel whose speaker no title names, write only\n", """Another act, person or thing than the asker's is no reason to leave him out: the sentence says of what he rules, and FIT is 2 or 1.
 Only where you can't be sure what he rules, since the words that carry it are garbled, or whether it is his own view, or where no title names a channel's speaker, write only
 """).replace("Leave out no one whose ruling is clear. Never write that a scholar doesn't mention something.",
-             "The sentence tells what he says and stops there: nothing on what he doesn't address, or how his case differs from the asker's.") + "\n\nEvery sentence you write yourself is in {language}."
+             "The sentence tells what he says and stops there: nothing on what he doesn't address, or how his case differs from the asker's. "
+             "Where he rules on two things in two places, the sentence keeps them apart and names each: a penalty, a condition or an excuse he gives for one is never told of the other.") + "\n\nEvery sentence you write yourself is in {language}."
 NEAR_WRITER = "claude-haiku-5-5"  # writes each scholar in a call of his own, thinking a little, at about a sixth of Sonnet's price; what it can't put in the right form, Sonnet does. "" for Sonnet alone
 
 
@@ -7931,9 +7932,12 @@ def _near_say(ctx, prompt, most=6000):
     return (text if msg.stop_reason == "end_turn" else ""), claude_cost(NEAR_WRITER, msg.usage)
 
 
+_NEAR_SILENT = re.compile(r"\b(?:does not|doesn't|did not) (?:address|mention|discuss|specify)|(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتناول)")
+
+
 def _near_alone(ctx, q, card, language, arabic):
     """One scholar by the cheap writer: ({his place: his part, or None when he is left out}, [his opening sentence], usd), {} for no usable reply.
-    A scholar it leaves out, or writes in the other language, is asked for once more: the second time it often is sure of him."""
+    A scholar it leaves out, writes in the other language, or says is silent on something, is asked for once more: the second time it often is sure of him."""
     parts, shorts, usd = {}, [], 0.0
     for _ in range(2):
         try:
@@ -7947,8 +7951,10 @@ def _near_alone(ctx, q, card, language, arabic):
         got, said = _near_parts(text, [card], arabic)
         part = got.get(card[0])
         if part and (len(re.findall("[\u0600-\u06ff]", part["position"])) > len(re.findall("[A-Za-z]", part["position"]))) == arabic:
-            return got, said, usd
-        if not part and got:
+            if not _NEAR_SILENT.search(part["position"]):
+                return got, said, usd
+            parts, shorts = got, said  # good enough if the second try is no better
+        elif not part and got and not parts:
             parts = got
     return parts, shorts, usd
 
@@ -8027,7 +8033,7 @@ def _near_quotes(ctx, q, parts, language):
                     wrong.pop(i, None)
         return out, usd
 
-    many = min(4, -(-len(parts) // 4))
+    many = min(8, -(-len(parts) // 3)) if NEAR_WRITER else min(4, -(-len(parts) // 4))  # it thinks about each, so fewer in a call is faster
     with ThreadPoolExecutor(max_workers=max(1, many)) as ex:
         done = list(ex.map(one, [list(range(k, len(parts), many)) for k in range(many)]))
     return {i: x for out, _ in done for i, x in out.items()}, sum(usd for _, usd in done)
