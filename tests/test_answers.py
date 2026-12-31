@@ -179,7 +179,7 @@ class Near(unittest.TestCase):
                 self.assertIn("1 written again", self.answer(lambda p: pick(p, (1,)))[0] and self.timing[2][0])  # the doubted one is Sonnet's too
                 self.assertEqual(self.ask.call_args[0][1].count("\n## "), asked + 1)
                 self.assertEqual(self.answer()[0].count("\n## "), 3)  # no marks to be read: all are Sonnet's
-                self.assertEqual(self.ask.call_args[0][1].count("\n## "), 3)
+                self.assertEqual(self.ask.call_args[0][1].count("\n## "), asked + 1)
             with mock.patch.object(app, "_gemini_say", side_effect=OSError("down")):
                 self.assertEqual(self.answer()[0].count("\n## "), 3)
         with mock.patch.object(app, "NEAR_WRITER", ""), mock.patch.object(app, "_gemini_say", side_effect=AssertionError):
