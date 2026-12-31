@@ -91,7 +91,7 @@ class Near(unittest.TestCase):
         self.assertIn("quotes, 3 of 3", self.timing[-1][0])
         self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
         self.assertEqual({c["text"].split()[0] for c in self.desk.shown}, {"if", "his", "it"})
-        said = self.ctx["anth"].with_options.return_value.messages.create.call_args.kwargs["messages"][0]["content"]
+        said = [c.kwargs["messages"][0]["content"] for c in self.ctx["anth"].with_options.return_value.messages.create.call_args_list if "RULING: " in c.kwargs["messages"][0]["content"]][-1]
         self.assertIn("] he asks if it is valid <<his prayer is valid he need not repeat it>> but he must cover next time\n", said)  # a quote can start before its line, and end after it
         self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
 
@@ -104,6 +104,8 @@ class Near(unittest.TestCase):
         self.assertTrue(text.startswith("Sheikh 3 says it is valid."), text[:200])
         for bad in ("no order", '{"order": 5}', '{"order": [9], "differs": 12}'):  # then as they were
             self.assertEqual(app.re.findall(r"(?m)^## (.*)", self.answer(pick(bad))[0]), ["Sheikh One", "Sheikh Two", "Sheikh Three"], bad)
+        self.assertEqual(app._near_vote([([2, 0, 1], 0), ([2, 1, 0], 1), ([0, 2, 1], 0)], [0, 1, 2]), ([2, 0, 1], 0))
+        self.assertEqual(app._near_vote([([2, 0, 1], 0), ([2, 1, 0], -1)], [0, 1, 2])[1], None)
         said = [(0, "a"), (1, "b"), (2, "c"), (4, "e"), (0, "a again")]
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], None), [(2, "c"), (1, "b"), (0, "a")])
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 4), [(2, "c"), (1, "b"), (4, "e")])
