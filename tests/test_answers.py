@@ -85,7 +85,7 @@ class Near(unittest.TestCase):
 
     def test_the_whole_answer(self):
         text, usd = self.answer()
-        self.assertAlmostEqual(usd, 0.034)  # three readers, a writer, the quotes
+        self.assertAlmostEqual(usd, 0.035)  # three readers, a writer, the quotes, their check
         self.assertEqual(text.count("\n## Sheikh "), 3)
         self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]\n\n> his prayer is valid [2]", text)
         self.assertIn("quotes, 3 of 3", self.timing[-1][0])
@@ -140,7 +140,7 @@ class Near(unittest.TestCase):
             return ("## " + text.split("## ")[1] if prompt.count("(ruling)") > 1 and self.ask.call_count == 1 else text), usd
         text, usd = self.answer(write=first_only)
         self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
-        self.assertAlmostEqual(usd, 0.064)
+        self.assertAlmostEqual(usd, 0.065)
 
     def test_quotes(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
@@ -151,8 +151,35 @@ class Near(unittest.TestCase):
         with mock.patch.object(app, "claude_cost", return_value=0.001):
             said, usd = app._near_quotes(self.ctx, "q", parts, "English")
             self.assertEqual(said, {i: (9, good, f"T{i + 1}") for i in range(3)})  # his own words, in the line they stand in
-            self.assertEqual((create.call_count, round(usd, 3)), (4, .004))  # two askers, each once more for what it got wrong
+            self.assertEqual((create.call_count, round(usd, 3)), (6, .006))  # two askers, a check, and each once more for what it got wrong
             self.assertEqual(app._near_quotes(self.ctx, "q", parts, "Arabic")[0][0], (9, good, "-"))
+
+    def quoted(self, line, *replies):
+        """One ruling's quote when the models reply with these, one after the other: (quote, the prompts)."""
+        parts = [{"whole": "He allows it. [3]", "lines": {3: line}, "marked": {3: line}, "on": {}}]
+        create = self.picks("")
+        create.side_effect = [mock.Mock(content=[mock.Mock(type="text", text=x)]) for x in replies]
+        with mock.patch.object(app, "claude_cost", return_value=0.001):
+            said = app._near_quotes(self.ctx, "q", parts, "Arabic")[0]
+        self.assertEqual(create.call_count, len(replies))
+        return said.get(0, (0, ""))[1], [c.kwargs["messages"][0]["content"] for c in create.call_args_list]
+
+    def test_a_quote_without_the_ruling_is_chosen_again(self):
+        line = "they ask me about this very often and my answer to them is that it is allowed for the traveller"
+        first, second = "they ask me about this very often", "my answer to them is that it is allowed for the traveller"
+        first += " and my"
+        said, prompts = self.quoted(line, f"1 | 3 | {first}", "1 | no | that it is allowed", f"1 | 3 | {second}")
+        self.assertEqual(said, second)
+        self.assertIn("that it is allowed.)", prompts[2])
+        self.assertEqual(self.quoted(line, f"1 | 3 | {first}", "1 | no | that it is allowed", "1 | 3 | made up words that he never said there")[0], first)
+        self.assertEqual(self.quoted(line, f"1 | 3 | {second}", "1 | yes")[0], second)
+
+    def test_a_long_quote_only_when_a_second_try_is_long_too(self):
+        long, short = " ".join(f"word{i}" for i in range(80)), " ".join(f"word{i}" for i in range(20))
+        said, prompts = self.quoted(long, f"1 | 3 | {long}", f"1 | 3 | {short}")
+        self.assertEqual(said, short)
+        self.assertIn("it had 80 words", prompts[1])
+        self.assertEqual(self.quoted(long, f"1 | 3 | {long}", f"1 | 3 | {long}")[0], long)
 
     def test_a_quote_may_run_on_into_the_next_line(self):
         parts = [{"whole": "He allows it. [3]", "lines": {3: "about the traveller he shortens as long as his stay is not", 4: "more than twenty prayers and he who knows it is more prays in full"}, "on": {3: 4}}]
@@ -161,7 +188,7 @@ class Near(unittest.TestCase):
             create = self.picks(f"1 | 3 | {said} | T")
             with mock.patch.object(app, "claude_cost", return_value=0.001):
                 self.assertEqual(app._near_quotes(self.ctx, "q", parts, "English")[0], {0: (line, app.re.sub(r"<<|>>|\[4\] ", "", said), "T")})
-            self.assertIn("stay is not [4] more than", create.call_args.kwargs["messages"][0]["content"])
+            self.assertIn("stay is not [4] more than", create.call_args_list[0].kwargs["messages"][0]["content"])
 
     def test_a_dropped_scholar_stays_out(self):
         text, _ = self.answer(write=lambda c, p, *a, **k: (self.write(c, p)[0].split("## 2")[0] + "## 2\nDROP\n## 3" + self.write(c, p)[0].split("## 3")[1], .03))
