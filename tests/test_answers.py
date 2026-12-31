@@ -146,12 +146,15 @@ class Near(unittest.TestCase):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
         parts = [{"whole": f"He rules {i}. [{i}]", "lines": {7: "nothing here at all", 9: words}, "marked": {7: "nothing here at all", 9: f"<<{words}>>"}, "on": {}} for i in range(6)]
         good = "it is valid if he can not stand"
-        create = self.picks("\n".join(["RULINGS", f"1 | 9 | {good} | T1", f"[2] | [7] | {good} | T2", "3 | 9 | it is valld if he can not stand | T3",
-                                       "4 | 9 | they must all repeat it later | T4", f"5 | 9 | {words} | T5", "6 | 9", f"77 | 9 | {good} | x"]))
+        create = self.picks("\n".join(["RULINGS", f"1 | 9 | {good} | T1", f"[2] | [7] | {good} | T2", "3 | 9 | it is valld if he can not stand | T3", f"77 | 9 | {good} | x"]))
         with mock.patch.object(app, "claude_cost", return_value=0.001):
             said, usd = app._near_quotes(self.ctx, "q", parts, "English")
-            self.assertEqual(said, {i: (9, good, f"T{i + 1}") for i in range(3)})  # his own words, in the line they stand in
-            self.assertEqual((create.call_count, round(usd, 3)), (6, .006))  # two askers, a check, and each once more for what it got wrong
+            self.assertEqual(said, {i: (9, good, f"T{i // 2 + 1}") for i in range(6)})  # his own words, in the line they stand in, numbered from 1 in each request
+            self.assertEqual((create.call_count, round(usd, 3)), (4, .004))  # two askers, each with its check
+            for bad in ("1 | 9 | they must all repeat it later | T", f"1 | 9 | {words} | T", "1 | 9", "none"):
+                create = self.picks(bad)
+                self.assertEqual((app._near_quotes(self.ctx, "q", parts[:1], "English")[0], create.call_count), ({}, 2))
+            create = self.picks(f"1 | 9 | {good} | T1")
             self.assertEqual(app._near_quotes(self.ctx, "q", parts, "Arabic")[0][0], (9, good, "-"))
 
     def quoted(self, line, *replies):
@@ -168,11 +171,11 @@ class Near(unittest.TestCase):
         line = "they ask me about this very often and my answer to them is that it is allowed for the traveller"
         first, second = "they ask me about this very often", "my answer to them is that it is allowed for the traveller"
         first += " and my"
-        said, prompts = self.quoted(line, f"1 | 3 | {first}", "1 | no | that it is allowed", f"1 | 3 | {second}")
+        said, prompts = self.quoted(line, f"1 | 3 | {first}", "1 | NONE | that it is allowed", f"1 | 3 | {second}")
         self.assertEqual(said, second)
         self.assertIn("that it is allowed.)", prompts[2])
-        self.assertEqual(self.quoted(line, f"1 | 3 | {first}", "1 | no | that it is allowed", "1 | 3 | made up words that he never said there")[0], first)
-        self.assertEqual(self.quoted(line, f"1 | 3 | {second}", "1 | yes")[0], second)
+        self.assertEqual(self.quoted(line, f"1 | 3 | {first}", "1 | NONE | that it is allowed", "1 | 3 | made up words that he never said there")[0], first)
+        self.assertEqual(self.quoted(line, f"1 | 3 | {second}", "1 | it is allowed for the traveller")[0], second)
 
     def test_a_long_quote_only_when_a_second_try_is_long_too(self):
         long, short = " ".join(f"word{i}" for i in range(80)), " ".join(f"word{i}" for i in range(20))
