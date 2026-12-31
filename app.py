@@ -7640,10 +7640,10 @@ Only where you can't be sure what he rules, since the words that carry it are ga
 """).replace("Leave out no one whose ruling is clear. Never write that a scholar doesn't mention something.",
              "The sentence tells what he says and stops there: nothing on what he doesn't address, or how his case differs from the asker's. "
              "Where he rules on two things in two places, the sentence keeps them apart and names each: a penalty, a condition or an excuse he gives for one is never told of the other. "
-             "The ruling from the place nearest the asker's case comes first, and most often it is the only one; SHORT tells that one alone, and where CASE isn't SAME it names the case too (\"Shaykh X, speaking of ordinary prayer, says ...\"). "
+             "The ruling from the place nearest the asker's case comes first, and most often it is the only one; SHORT tells that one alone, and where CASE isn't SAME it names the case too (\"Shaykh X, speaking of ordinary prayer, says ...\"). SHORT ends with the [numbers] of the one place it rests on. "
              "What the asker plainly knows or does already isn't told as a ruling of its own.").replace(
     "FIT 3, 2 or 1\n", """FIT 3 if he rules on the asker's very act; 2 if on nearly the same, or if the asker learns from the sentence what to do, or whether it counts, in his own case: it doesn't matter that he says it of others, in a wider rule or in passing; 1 if it settles only a side of it, or another matter
-CASE what he rules on in the ruling told first, 3 to 12 words in {language}, as they would follow "speaking of", naming what sets it apart from the asker's: "ordinary prayer" where the asker asks of a special one, "promises in general", "a man who swore never to visit his uncle"; or only the word SAME, where he names all that the question turns on: that worship or deal, and what is done or has happened in it. That he says it of another person of the same kind, or adds a reason, is still SAME; another prayer, fast, sale or thing, or a rule for all of them, is not
+CASE what he rules on in the ruling told first, 3 to 12 words in {language}, as they would follow "speaking of", naming what sets it apart from the asker's: "ordinary prayer" where the asker asks of a special one, "promises in general", "a man who swore never to visit his uncle"; or only the word SAME, where he names all that the question turns on: that worship or deal, and what is done or has happened in it. That he says it of another person of the same kind, or adds a reason, is still SAME; another prayer, fast, sale or thing, or a rule for all of them, is not. This changes nothing in FIT: another man's like case, or a general rule that tells the asker what to do, stays a 2
 """).replace("Before you reply, hold each sentence once", NEAR_SLIPS + "Then go through his pieces once more for the asker's own act and thing (the cup in the hand, the days already prayed), the ones marked limit too: "
     "what he says of just that, allowing or forbidding, stands in both sentences, before any general word of his.\n\nBefore you reply, hold each sentence once") + "\n\nEvery sentence you write yourself is in {language}."
 NEAR_WRITER = "openai/gpt-6.1-terra"  # writes each scholar in a call of his own, at under half of Sonnet's price; what it can't put in the right form, or can't be reached for, Sonnet does. "" for Sonnet alone
@@ -7920,7 +7920,10 @@ def _near_parts(text, cards, arabic):
         fit = re.search(r"[123]", field("FIT"))
         name = field("NAME") or (re.match(r"\W*\d+[^\n]*\n\s*(?!\W*(?:NOTES|NAME|FIT|CASE|POSITION|QUOTE)\b)([^\n]{3,60})\n", block) or ["", ""])[1]
         parts[h] = {"fit": int(fit[0]) if fit else 2, "position": position, "quote": quote or cited, "key": key.strip(' "“”«»'), "name": re.sub(r"\[[\d, ]+\]", "", name).strip()}
-    shorts = [(int(h), re.sub(r"\s*\[[\d, ،\]\[–-]+\]", "", s).strip()) for h, s in re.findall(r"(?m)^\W*SHORT\W*(\d+)\W*\|\s*(.+)", text)]
+    shorts = []
+    for h, s in re.findall(r"(?m)^\W*SHORT\W*(\d+)\W*\|\s*(.+)", text):  # "sentence [n]", with the pieces it rests on where the writer names them
+        at = [int(n) for n in re.findall(r"\d+", " ".join(re.findall(r"\[[\d, ،–-]+\]", s))) if int(n) in have.get(int(h), ())]
+        shorts.append((int(h), re.sub(r"\s*\[[\d, ،\]\[–-]+\]", "", s).strip() + "".join(f" [{n}]" for n in dict.fromkeys(at))))
     return parts, [(h, _near_of(s, cases.get(h, ""), arabic)) for h, s in shorts if parts.get(h) and bool(re.search("[\u0600-\u06ff]{3}", s)) == arabic]
 
 
@@ -8220,8 +8223,14 @@ def _near_answer(ctx, q, desk, timing):
     for i, p in enumerate(parts):  # without one, the start of the words the ruling rests on
         p["n"], p["quote"], p["meaning"] = quotes.get(i) or (p["n"], " ".join(p["quote"].split()[:30]), "-")
     timing.append((f"quotes, {len(quotes)} of {len(parts)} ${cost:.3f}", time.monotonic() - t))
-    shorts = _near_opening([(places[h], x) for _, said, _ in done for h, x in said if h in places], order, differs)
-    opening = " ".join(f"{x.rstrip()}" + ("" if x.rstrip()[-1:] in ".!?؟" else ".") + f" [{(_panel_cites(parts[i]) or [parts[i]['n']])[0]}]" for i, x in shorts)
+    bare, rests = lambda x: re.sub(r"\s*\[\d+\]", "", x), {}
+    for h, _, _, numbers in cards:  # the link behind an opening sentence: the place it rests on, or both, if it was joined from two
+        said = next((x for _, all_said, _ in done for k, x in all_said if k == h), "")
+        at = list({c["video_id"]: desk.line({k: v for k, v in c.items() if k not in ("_at", "_seen")}) for n in reversed(re.findall(r"\[(\d+)\]", said)) for c in [numbers[int(n)][0]]}.values())[::-1]
+        if h in places and at:
+            rests[places[h]] = at[:2]
+    shorts = _near_opening([(places[h], bare(x)) for _, said, _ in done for h, x in said if h in places], order, differs)
+    opening = " ".join(f"{x.rstrip()}" + ("" if x.rstrip()[-1:] in ".!?؟" else ".") + "".join(f" [{n}]" for n in rests.get(i) or (_panel_cites(parts[i]) or [parts[i]['n']])[:1]) for i, x in shorts)
     parts, places = [parts[i] for i in order], {h: order.index(i) for h, i in places.items()}
     if sum(p["fit"] > 1 for p in parts) < PANEL_MIN or not opening or _own_voice(opening):
         return "", usd
