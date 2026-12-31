@@ -7921,7 +7921,7 @@ def _near_opening(shorts, order, differs):
     first = [i for i in order if i in said][:3]
     if differs in said and differs not in first:
         first = first[:2] + [differs]
-    return [(i, said[i]) for i in first]
+    return [(i, "; ".join(x.rstrip(" .") for x in _sentences(said[i]))) for i in first]  # one sentence each: a second one ("Do yours first.") would stand there as our own words
 
 
 def _near_say(ctx, prompt, most=6000):

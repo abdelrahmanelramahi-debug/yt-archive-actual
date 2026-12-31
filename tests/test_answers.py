@@ -111,6 +111,8 @@ class Near(unittest.TestCase):
         self.assertEqual(app._near_vote([([2, 0, 1], 0), ([2, 1, 0], -1)], [0, 1, 2])[1], None)
         said = [(0, "a"), (1, "b"), (2, "c"), (4, "e"), (0, "a again")]
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], None), [(2, "c"), (1, "b"), (0, "a")])
+        two = app._near_opening([(0, "Dr. Two: If he was able, his heirs pay. Do yours first.")], [0], None)[0][1]
+        self.assertEqual((two, app._own_voice(two)), ("Dr. Two: If he was able, his heirs pay; Do yours first", False))
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 4), [(2, "c"), (1, "b"), (4, "e")])
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 3), [(2, "c"), (1, "b"), (0, "a")])  # nobody wrote a short sentence for him
 
