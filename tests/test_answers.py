@@ -72,7 +72,7 @@ class Near(unittest.TestCase):
         for b in app.re.split(r"(?m)^## ", prompt.split("QUESTION: ")[-1])[1:]:
             h, n, words = b.split(" |")[0], *app.re.search(r"\[(\d+)\] \(ruling\) (.*)", b).groups()
             assert words
-            out.append(f"## {h} | x\nFIT 3\n**POSITION** It is valid. [{n}, {n}]\nQUOTE [{n}]-[{n}]\n"
+            out.append(f"## {h} | x\nFIT 3\n**POSITION** It is valid. [{n}, {n}]\nQUOTE [{n}]-[{n}] | {' '.join(words.split()[2:6])}\n"
                        f"SHORT {h} | Sheikh {h} says it is valid [{n}]")
         return "\n".join(out), 0.03
 
@@ -85,7 +85,7 @@ class Near(unittest.TestCase):
 
     def test_the_whole_answer(self):
         text, usd = self.answer()
-        self.assertAlmostEqual(usd, 0.035)  # three readers, a writer, the quotes, their check
+        self.assertAlmostEqual(usd, 0.035)  # three readers, a writer, the quotes, once more as they are short
         self.assertEqual(text.count("\n## Sheikh "), 3)
         self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]\n\n> his prayer is valid [2]", text)
         self.assertIn("quotes, 3 of 3", self.timing[-1][0])
@@ -150,16 +150,16 @@ class Near(unittest.TestCase):
         with mock.patch.object(app, "claude_cost", return_value=0.001):
             said, usd = app._near_quotes(self.ctx, "q", parts, "English")
             self.assertEqual(said, {i: (9, good, f"T{i // 2 + 1}") for i in range(6)})  # his own words, in the line they stand in, numbered from 1 in each request
-            self.assertEqual((create.call_count, round(usd, 3)), (4, .004))  # two askers, each with its check
+            self.assertEqual((create.call_count, round(usd, 3)), (2, .002))  # two askers
             for bad in ("1 | 9 | they must all repeat it later | T", f"1 | 9 | {words} | T", "1 | 9", "none"):
                 create = self.picks(bad)
                 self.assertEqual((app._near_quotes(self.ctx, "q", parts[:1], "English")[0], create.call_count), ({}, 2))
             create = self.picks(f"1 | 9 | {good} | T1")
             self.assertEqual(app._near_quotes(self.ctx, "q", parts, "Arabic")[0][0], (9, good, "-"))
 
-    def quoted(self, line, *replies):
+    def quoted(self, line, *replies, key=""):
         """One ruling's quote when the models reply with these, one after the other: (quote, the prompts)."""
-        parts = [{"whole": "He allows it. [3]", "lines": {3: line}, "marked": {3: line}, "on": {}}]
+        parts = [{"whole": "He allows it. [3]", "lines": {3: line}, "marked": {3: line}, "on": {}, "key": key}]
         create = self.picks("")
         create.side_effect = [mock.Mock(content=[mock.Mock(type="text", text=x)]) for x in replies]
         with mock.patch.object(app, "claude_cost", return_value=0.001):
@@ -171,11 +171,14 @@ class Near(unittest.TestCase):
         line = "they ask me about this very often and my answer to them is that it is allowed for the traveller"
         first, second = "they ask me about this very often", "my answer to them is that it is allowed for the traveller"
         first += " and my"
-        said, prompts = self.quoted(line, f"1 | 3 | {first}", "1 | NONE | that it is allowed", f"1 | 3 | {second}")
+        key = "it is allowed for the traveler"  # one word not as in the captions
+        said, prompts = self.quoted(line, f"1 | 3 | {first}", f"1 | 3 | {second}", key=key)
         self.assertEqual(said, second)
-        self.assertIn("that it is allowed.)", prompts[2])
-        self.assertEqual(self.quoted(line, f"1 | 3 | {first}", "1 | NONE | that it is allowed", "1 | 3 | made up words that he never said there")[0], first)
-        self.assertEqual(self.quoted(line, f"1 | 3 | {second}", "1 | it is allowed for the traveller")[0], second)
+        self.assertIn("DECIDED IN: it is allowed for the", prompts[0])
+        self.assertIn("without the words that decide it", prompts[1])
+        self.assertEqual(self.quoted(line, f"1 | 3 | {first}", "1 | 3 | made up words that he never said there", key=key)[0], first)
+        self.assertEqual(self.quoted(line, f"1 | 3 | {second}", key=key)[0], second)
+        self.assertEqual(self.quoted(line, f"1 | 3 | {first}", key="words that he never said")[0], first)  # not his: no matter
 
     def test_a_long_quote_only_when_a_second_try_is_long_too(self):
         long, short = " ".join(f"word{i}" for i in range(80)), " ".join(f"word{i}" for i in range(20))
