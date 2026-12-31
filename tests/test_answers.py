@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-import app  # noqa: E402
+import app
 
 
 def moment(vid, i, who, text):

@@ -40,10 +40,9 @@ class Copies(unittest.TestCase):
         data.mkdir(parents=True, exist_ok=True)
         with open(data / "chunks.jsonl", "w", encoding="utf-8") as f:
             for vid, minutes in videos.items():
-                for i, words in enumerate(minutes):
-                    f.write(json.dumps({"chunk_id": f"{vid}_{i:04d}", "video_id": vid, "title": "درس", "date": "2026-01-01",
+                f.writelines(json.dumps({"chunk_id": f"{vid}_{i:04d}", "video_id": vid, "title": "درس", "date": "2026-01-01",
                                         "timestamp": f"{i}:00", "url": f"https://youtu.be/{vid}?t={i * 60}",
-                                        "text": " ".join(words)}, ensure_ascii=False) + "\n")
+                                        "text": " ".join(words)}, ensure_ascii=False) + "\n" for i, words in enumerate(minutes))
 
     def test_reupload_with_a_new_intro_is_found(self):
         t = talk(1, 20)

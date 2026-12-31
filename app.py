@@ -27,21 +27,22 @@ import threading
 import time
 import urllib.request
 import warnings
-from urllib.parse import quote, unquote
 from collections import Counter, deque
-from concurrent.futures import ThreadPoolExecutor, as_completed, wait as wait_any
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import wait as wait_any
 from datetime import datetime, timedelta
 from itertools import combinations
 from pathlib import Path
+from queue import Empty, Queue
 from threading import Lock, Thread, local
-from queue import Queue, Empty
+from urllib.parse import quote, unquote
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 os.environ.setdefault("HF_HUB_VERBOSITY", "error")
 os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
 warnings.filterwarnings("ignore")
 
-from dotenv import load_dotenv  # noqa: E402
+from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent
 load_dotenv(ROOT / ".env")
@@ -408,8 +409,7 @@ def translit_ar(text):
 def slug_for(handle):
     h = unquote(handle.strip()).rstrip("/")
     for tail in ("/videos", "/streams", "/shorts", "/featured", "/live"):
-        if h.endswith(tail):
-            h = h[: -len(tail)]
+        h = h.removesuffix(tail)
     s = h.split("@")[-1] if "@" in h else h.split("/")[-1]
     s = re.sub(r"\s+", "_", translit_ar(s).strip())
     s = re.sub(r"[^A-Za-z0-9_-]", "", s)
@@ -426,8 +426,7 @@ def normalize_handle(text):
     if "youtube.com" in t or "youtu.be" in t:
         t = t.split("?")[0].rstrip("/")
         for tail in ("/videos", "/streams", "/shorts", "/featured", "/live"):
-            if t.endswith(tail):
-                t = t[: -len(tail)]
+            t = t.removesuffix(tail)
         m = re.search(r"youtube\.com/(@[^/]+)", t)
         if m:
             return unquote(m.group(1))
@@ -929,7 +928,7 @@ def _uploads_playlist(ch, key):
 
 def _playlist_id(url):
     """Pull a YouTube playlist id out of a URL (…list=PL…), or accept a bare id."""
-    from urllib.parse import urlparse, parse_qs
+    from urllib.parse import parse_qs, urlparse
     u = (url or "").strip()
     if "list=" in u:
         got = parse_qs(urlparse(u).query).get("list") or []
@@ -1600,7 +1599,7 @@ def gone_step(channels):
     """Update step, once a week: look for videos taken off YouTube and offer to take them out of the
     archive. The rest of the Update then drops them from the search, and the next Publish from the website."""
     rec, today = read_obj(GONE_PATH), datetime.now()
-    since = lambda day: (today - datetime.fromisoformat(day)).days  # noqa: E731
+    since = lambda day: (today - datetime.fromisoformat(day)).days
     if os.getenv("AUTO_YES") == "1" or rec.get("checked") and since(rec["checked"]) < GONE_EVERY_DAYS:
         return
     out, by_slug = rec.setdefault("videos", {}), {ch["slug"]: ch for ch in channels}
@@ -2923,8 +2922,7 @@ def build_all(channels, mapping):
             cpath = cpaths(ch)["data"] / "chunks.jsonl"
             if cpath.exists():
                 with open(cpath, encoding="utf-8") as f:
-                    for line in f:
-                        out.write(line)
+                    out.writelines(f)
     replace_file(all_tmp, ALL / "chunks.jsonl")
     write_json(ALL / "topics.json", dict(sorted(topics.items(), key=lambda kv: -len(kv[1]))))
     write_topic_pages(ALL / "topics", topics)
@@ -3417,8 +3415,7 @@ HADITH_BOOKS = [  # matching priority when the same hadith is in several books
     ("nasai", "Sunan an-Nasa'i", "سنن النسائي"), ("ibnmajah", "Sunan Ibn Majah", "سنن ابن ماجه"),
     ("malik", "Muwatta Malik", "موطأ مالك"), ("nawawi", "An-Nawawi's Forty", "الأربعون النووية"),
     ("qudsi", "Forty Hadith Qudsi", "الأربعون القدسية"), ("dehlawi", "Dehlawi's Forty", "أربعون الدهلوي")]
-_QUOTE_CUES = {norm_text(w) for w in "تعالى سبحانه وجل وعلا قوله الآية النبي رسول الرسول وسلم الحديث حديث "
-                                      "عنه عنها عنهما قال يقول".split()}
+_QUOTE_CUES = {norm_text(w) for w in ["تعالى", "سبحانه", "وجل", "وعلا", "قوله", "الآية", "النبي", "رسول", "الرسول", "وسلم", "الحديث", "حديث", "عنه", "عنها", "عنهما", "قال", "يقول"]}
 # Openers and closers said at nearly every lesson. They are hadith wording, but labelling every
 # lecture's first minute "Sunan Ibn Majah 1891" is noise, so a match made mostly of these is dropped.
 _QUOTE_FORMULAS = [
@@ -3556,8 +3553,9 @@ def _quote_match_video(job):
     """Find the verse / hadith runs in one video's chunks. Runs in a worker process.
     job = (video_id, [(chunk_id, text), ...]) -> (video_id, [match, ...]) where a match is
     {cid, s (stream), p0, p1 (source word span), t0, t1, w (matched words)}."""
-    import numpy as np
     from difflib import SequenceMatcher
+
+    import numpy as np
     vid, chunks = job
     X = _quote_index()
     words, owner = [], []
@@ -4408,7 +4406,7 @@ def time_estimate(settings, channels, todo_by=None):
     tag_mode = settings.get("tag_mode", "auto")
     est_batch = bool(n_tag) and tag_mode != "live" and (
         tag_mode == "batch" or rt or n_tag >= BATCH_TAG_THRESHOLD)
-    m = lambda x: f"{x / 60:.0f} min" if x >= 60 else "<1 min"  # noqa: E731
+    m = lambda x: f"{x / 60:.0f} min" if x >= 60 else "<1 min"
     parts = []
     if dl:
         parts.append(f"downloads {m(dl)}")
@@ -4490,9 +4488,7 @@ def update_overnight(settings):
 
 # ---------------------------------------------------------------- ask
 
-STOP = set("what when where which who whom whose does did have about with from that this they them their there "
-           "your into than then also just some more most very been were will would could should said says talk "
-           "talked talks video videos channel".split())
+STOP = set(["what", "when", "where", "which", "who", "whom", "whose", "does", "did", "have", "about", "with", "from", "that", "this", "they", "them", "their", "there", "your", "into", "than", "then", "also", "just", "some", "more", "most", "very", "been", "were", "will", "would", "could", "should", "said", "says", "talk", "talked", "talks", "video", "videos", "channel"])
 
 
 def answer_html(q, answer, picked, cited, names):
@@ -4755,7 +4751,7 @@ def _uncited_quotes(answer, candidates):
     their words. Their sources are sent all the same, and the page matches each quote to its source."""
     squeeze = lambda s: " ".join(_quote_words(s))
     texts, out = None, []
-    for block in re.findall(r"(?:^[ \t]*>.*(?:\n|$))+", answer, re.M):
+    for block in re.findall(r"(?:^[ \t]*>.*(?:\n|$))+", answer, re.MULTILINE):
         if _CITE_RE.search(block):
             continue
         want = " ".join(squeeze(block.split("\n")[0]).split()[:10])
@@ -5204,7 +5200,7 @@ def _deal(q, lists, terms=(), first=0):
     round the hits that say most of the search terms go first, for about the `first` places that will be
     filled; ties are drawn from the question, so asking again brings the same results."""
     lists = sorted((x for x in lists if x),
-                   key=lambda x: hashlib.md5(f"{q}|{x[0].get('_slug')}".encode("utf-8")).digest())
+                   key=lambda x: hashlib.md5(f"{q}|{x[0].get('_slug')}".encode()).digest())
     words, out = [" " + ph.strip('"*') for ph in _fts_phrases(terms)] if first else [], []
     for i in range(max(map(len, lists), default=0)):
         turn = [x[i] for x in lists if i < len(x)]
@@ -6246,10 +6242,10 @@ _RULING = {w: g for g, ws in {
     "required": "واجب واجبه يجب تجب يلزم تلزم يلزمه يلزمك", "valid": "يصح تصح صحيح صحيحه يجزي تجزي يجزيه يقبل تقبل",
     "void": "باطل باطله تبطل يبطل", "disliked": "مكروه يكره", "recommended": "مستحب يستحب", "innovation": "بدعه",
     "pure": "طاهر", "impure": "نجس"}.items() for w in ws.split()}
-_RULING_NEAR = set(_RULING) | set("باس حرج اشكال ينبغي يشترط يفطر ينقض تيمم يتيمم تتيمم يقع اثم ياثم كفاره".split())
-_RULING_THAT = set("يجب تجب واجب يلزم يلزمه يلزمك ينبغي يشترط يجوز تجوز يشرع يستحب".split())  # "must that he (not)..."
+_RULING_NEAR = set(_RULING) | set(["باس", "حرج", "اشكال", "ينبغي", "يشترط", "يفطر", "ينقض", "تيمم", "يتيمم", "تتيمم", "يقع", "اثم", "ياثم", "كفاره"])
+_RULING_THAT = set(["يجب", "تجب", "واجب", "يلزم", "يلزمه", "يلزمك", "ينبغي", "يشترط", "يجوز", "تجوز", "يشرع", "يستحب"])  # "must that he (not)..."
 _OPPOSITE = [{"allowed", "forbidden"}, {"valid", "void"}, {"recommended", "disliked"}, {"pure", "impure"}]
-_NOT = set("لا ما لم لن ليس ليست غير مو مب بلا".split())
+_NOT = set(["لا", "ما", "لم", "لن", "ليس", "ليست", "غير", "مو", "مب", "بلا"])
 
 
 def _bare_word(w):
@@ -6885,7 +6881,7 @@ _PANEL_SILENT = re.compile(
     r"^(?:(?:but|however|also),? )?(?:in (?:these|the) (?:lines|passages|captions),? )?(?:he|she|the speaker) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? "
     r"(?:(?:mention|address|discuss|speak|talk|answer|rule(?! out))\b|(?:say|state|specify)(?: in (?:these|the) lines)? whether\b)|(?:sa(?:ys|id) nothing|g(?:ives|ave) no (?:\w+ )?(?:ruling|answer|view))\b)"
     r"|^(?:the|these) (?:available |given )?(?:captions|lines|passages?|transcripts?) (?:do(?:es)? not|don[’']t|doesn[’']t|cut off|break off)\b"
-    r"|^و?(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتحدث|يتكلم|يصرح)", re.I)
+    r"|^و?(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتحدث|يتكلم|يصرح)", re.IGNORECASE)
 
 
 # The same in Arabic, where it is mostly tacked on: "…فتسقط عنه الفاتحة، ولم يذكر في هذه السطور لفظ كذا". Only where the
@@ -6898,24 +6894,24 @@ _PANEL_SILENT_AR = re.compile(
 # Never in a sentence with a condition: "excused if he forgot and did not mention Allah's name" is a ruling.
 _PANEL_SILENT_END = re.compile(
     r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:in (?:these|the) lines,? )?(?:he (?:sa(?:ys|id) nothing (?:about|on)|g(?:ives|ave) no (?:(?:\w+ )?ruling on|(?:further|other|specific|separate) (?:rulings?|answers?|instructions?|guidance|details?)\b)|(?:does|did) not (?:mention|address|discuss|speak about|rule on|(?:say|state|specify)(?: in (?:these|the) lines)? whether))"
-    r"|[\w' -]{1,40} (?:is|are) not mentioned in (?:these|the) lines)(?: [^.;,!?]*)?(?=[.!?]?$)", re.I)
+    r"|[\w' -]{1,40} (?:is|are) not mentioned in (?:these|the) lines)(?: [^.;,!?]*)?(?=[.!?]?$)", re.IGNORECASE)
 
 
 # "He doesn't speak of cigarettes here, only of a urine sample" has to stay: without it, his ruling on the sample
 # reads as his ruling on cigarettes.
-_PANEL_TURN = re.compile(r"\b(?:but|only|rather|instead|though|while|whereas)\b|[;؛]|لكن|[إا]نما|(?<!\w)(?:بل|فقط|غير أن|إلا أن)(?!\w)", re.I)
+_PANEL_TURN = re.compile(r"\b(?:but|only|rather|instead|though|while|whereas)\b|[;؛]|لكن|[إا]نما|(?<!\w)(?:بل|فقط|غير أن|إلا أن)(?!\w)", re.IGNORECASE)
 
 
 # "None of them rules on someone who already ate it": what was read is never all there is.
 _PANEL_NOBODY = re.compile(
     r"^(?:(?:but|however|also),? )?(?:none of (?:them|these|the (?:scholars|speakers))|no (?:scholar|speaker|one)(?: here)?|nobody(?: here)?|neither(?: of them)?) (?:\w+ )?"
     r"(?:(?:rules?|ruled)(?! (?:out|that|it))|address(?:es|ed)?|speaks?|spoke|mentions?|mentioned|discuss(?:es|ed)?|answers?|answered|(?:says?|said|states?|stated) (?:whether|anything)|(?:gives?|gave) (?:a|any) (?:\w+ )?(?:ruling|answer|view))\b"
-    r"|^و?(?:لم|لا) (?:يتكلم|يتحدث|يذكر|يتطرق|يتعرض|يفت|يفتي|يحكم|يجب|ينص|يصرح) (?:أحد|احد|أي)", re.I)
+    r"|^و?(?:لم|لا) (?:يتكلم|يتحدث|يذكر|يتطرق|يتعرض|يفت|يفتي|يحكم|يجب|ينص|يصرح) (?:أحد|احد|أي)", re.IGNORECASE)
 
 
 # How a ruling in our own voice begins: "Yes, you may, says X", «لا يجوز ... عند فلان»
 _OWN_VOICE = re.compile(
-    r"\W*(?:(?:yes|no|it(?: is|[’']s)|this is|that is|there is|you|your|do|don[’']t|keep|avoid)\b|(?:نعم|لا|ليس|ليست|يجوز|يصح|تصح|يحرم|يكره|يستحب|يجب|عليك|لك|هذا|هذه|هو|هي|صلاتك|صلاتكم|الصلاة|حكم)(?!\w))", re.I)
+    r"\W*(?:(?:yes|no|it(?: is|[’']s)|this is|that is|there is|you|your|do|don[’']t|keep|avoid)\b|(?:نعم|لا|ليس|ليست|يجوز|يصح|تصح|يحرم|يكره|يستحب|يجب|عليك|لك|هذا|هذه|هو|هي|صلاتك|صلاتكم|الصلاة|حكم)(?!\w))", re.IGNORECASE)
 
 
 def _own_voice(text):
@@ -6932,7 +6928,7 @@ def _panel_verdict(text):
 
 # "He must fulfil it, and he gave no permission to stop": on another case than the one asked, that is only silence.
 _PANEL_NO_LEAVE = re.compile(
-    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:he )?(?:g(?:ives|ave)|ma(?:kes|de)|mentions?|mentioned) no (?:\w+ )?(?:permission|allowance|exception|exemption|concession|excuse|leeway)\b[^.;!?]*(?=[.!?]?$)", re.I)
+    r"(?:[;,]| and| but)+ (?:(?:and|but|though) )?(?:he )?(?:g(?:ives|ave)|ma(?:kes|de)|mentions?|mentioned) no (?:\w+ )?(?:permission|allowance|exception|exemption|concession|excuse|leeway)\b[^.;!?]*(?=[.!?]?$)", re.IGNORECASE)
 
 
 def _panel_position(part):
@@ -6942,8 +6938,8 @@ def _panel_position(part):
     kept = [x for x in sentences if not _PANEL_SILENT.search(x) or _PANEL_TURN.search(x)]
     kept = [y for y in (x if re.search("[إا]نما|(?<!\\w)بل(?!\\w)", x) else _PANEL_SILENT_AR.sub("", x) for x in kept or sentences) if y.strip(" .؛;")] or sentences
     def trim(x):  # a condition is left alone, unless the words cut are about "these lines", which no ruling is
-        cond = re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.I)
-        return _PANEL_SILENT_END.sub(lambda m: m[0] if cond and not re.search(r"\b(?:these|the) lines\b", m[0], re.I) else "", x)
+        cond = re.search(r"\b(?:if|unless|when|who|whoever)\b", x, re.IGNORECASE)
+        return _PANEL_SILENT_END.sub(lambda m: m[0] if cond and not re.search(r"\b(?:these|the) lines\b", m[0], re.IGNORECASE) else "", x)
     if part.get("fit") in (1, 2):
         kept = [_PANEL_NO_LEAVE.sub("", x) for x in kept]
     return " ".join(map(trim, kept))
@@ -7259,8 +7255,8 @@ def _one_quote(words, n, texts):
 def _one_parts(text, who):
     """The one writer's answer taken apart: (opening, {place in `who`: part}, kind). A number that isn't among a scholar's
     own lines is taken out of his part, and a part whose quote can't be found in them isn't used."""
-    text = re.sub(r"^\W*KIND\W+(\w+).*$", "", text, flags=re.M) if (kind := re.search(r"^\W*KIND\W+(\w+)", text, re.M)) else text
-    opening, *blocks = re.split(r"^## +", text.strip(), flags=re.M)
+    text = re.sub(r"^\W*KIND\W+(\w+).*$", "", text, flags=re.MULTILINE) if (kind := re.search(r"^\W*KIND\W+(\w+)", text, re.MULTILINE)) else text
+    opening, *blocks = re.split(r"^## +", text.strip(), flags=re.MULTILINE)
     numbers = lambda x, texts: re.sub(r"\s*\[(\d+(?:\s*[,،]\s*\d+)*)\]", lambda m: "".join(
         f" [{n}]" for n in dict.fromkeys(map(int, re.findall(r"\d+", m[1]))) if n in texts), x).strip()
     parts = {}
@@ -7415,7 +7411,7 @@ class _AlsoRule:
             done = list(ex.map(check.part, late))
         self.usd += sum(usd for _, usd in done)
         late = [text.strip() for text, _ in done if text.strip()]
-        fold = [] if re.search(r"^---[ \t]*$", answer, re.M) else ["---"]
+        fold = [] if re.search(r"^---[ \t]*$", answer, re.MULTILINE) else ["---"]
         return "\n\n" + "\n\n".join([*fold, *late]) if late else ""
 
 
@@ -7656,7 +7652,7 @@ def _near_fits(ctx, q, desk):
     """Whether a question can go this way: it isn't about certain people, nor limited to some channels, which may have no meaning index."""
     if not ctx.get("meaning") or desk.speakers is not None or desk.channels:
         return False
-    if re.search(r"\b(?:sh(?:ei|ai|ay)kh?|dr|ibn|bin|according to)\b|الشيخ|الدكتور", q, re.I):  # a name can be spelled in many ways
+    if re.search(r"\b(?:sh(?:ei|ai|ay)kh?|dr|ibn|bin|according to)\b|الشيخ|الدكتور", q, re.IGNORECASE):  # a name can be spelled in many ways
         return False
     said = _name_key(q)
     return not any(len(k) > 4 and k in said for p in read_obj(SPEAKERS_PATH).get("speakers") or [] for k in map(_name_key, p.get("names") or []))
@@ -7834,7 +7830,7 @@ def _near_parts(text, cards, arabic):
         if not cited:
             position += " " + "".join(f"[{n}]" for n in quote[:3])
         fit = re.search(r"[123]", field("FIT"))
-        name = field("NAME") or (re.match(rf"\W*\d+[^\n]*\n\s*(?!\W*(?:NAME|FIT|POSITION|QUOTE)\b)([^\n]{{3,60}})\n", block) or ["", ""])[1]
+        name = field("NAME") or (re.match(r"\W*\d+[^\n]*\n\s*(?!\W*(?:NAME|FIT|POSITION|QUOTE)\b)([^\n]{3,60})\n", block) or ["", ""])[1]
         parts[h] = {"fit": int(fit[0]) if fit else 2, "position": position, "quote": quote or cited, "key": key.strip(' "“”«»'), "name": re.sub(r"\[[\d, ]+\]", "", name).strip()}
     shorts = [(int(h), re.sub(r"\s*\[[\d, ،\]\[–-]+\]", "", s).strip()) for h, s in re.findall(r"(?m)^\W*SHORT\W*(\d+)\W*\|\s*(.+)", text)]
     return parts, [(h, s) for h, s in shorts if parts.get(h) and bool(re.search("[\u0600-\u06ff]{3}", s)) == arabic]
@@ -8043,13 +8039,13 @@ def _agent_reminder(ctx, q):
 # The writer saying that the verdict is its own: "These are my applications of their rules".
 _AGENT_OWN = re.compile(
     r"\bmy (?:own )?(?:application|inference|analogy|conclusion|deduction|reasoning)s?\b|\bI(?: have|[’']ve|[’']m| am)? (?:appl(?:y|ied|ying)|infer(?:red|ring)?|conclud(?:e|ed|ing)|deduc(?:e|ed|ing)|extend(?:ed|ing)?)\b"
-    r"|(?<!\w)(?:و|ف)?(?:طبقت|طبّقت|أطبق|أطبّق|استنتجت|أستنتج)(?!\w)|(?:تطبيق|استنتاج|قياس|اجتهاد)(?:ي|ًا مني|اً مني| مني)(?!\w)", re.I)
+    r"|(?<!\w)(?:و|ف)?(?:طبقت|طبّقت|أطبق|أطبّق|استنتجت|أستنتج)(?!\w)|(?:تطبيق|استنتاج|قياس|اجتهاد)(?:ي|ًا مني|اً مني| مني)(?!\w)", re.IGNORECASE)
 
 
 def _agent_body(ctx, q, body):
     """The answer so far, or None while its opening is still being written. An opening in which the writer
     applies the scholars' rules to the case itself gives way to a plain "couldn't find": rulings come only from them."""
-    at = re.search(r"^## ", body, re.M)
+    at = re.search(r"^## ", body, re.MULTILINE)
     if not at:
         return None
     plain = {"English": "I couldn't find an answer to this exact question this time. Below are wider rules, each given by the scholar about something else.",
@@ -8097,7 +8093,7 @@ CHECK_FORMAT = {"type": "json_schema", "schema": {
             "line": {"type": "integer"}, "words": {"type": "string"}, "speaker": {"type": "string", "enum": ["scholar", "caller", "host", "reported"]},
             "limit": {"type": "string"}, "do": {"type": "string", "enum": ["leave", "change", "cut"]}, "text": {"type": "string"}}}}}}}
 # a note on the check itself, not something to show in an answer
-_CHECK_NOTE = re.compile(r"\b(?:the|this|that) (?:line|passages?|captions?|transcript)\b|\blines? \d|(?:هذا |هذه )?(?:السطر|الأسطر|المقاطع|التفريغ)\b", re.I)
+_CHECK_NOTE = re.compile(r"\b(?:the|this|that) (?:line|passages?|captions?|transcript)\b|\blines? \d|(?:هذا |هذه )?(?:السطر|الأسطر|المقاطع|التفريغ)\b", re.IGNORECASE)
 
 
 def _sentences(text):
@@ -8259,13 +8255,13 @@ class _SourceCheck:
         An opening without a single number is held until the end and checked against what the sections cite: such
         openings used to go out unchecked, and one of them gave a scholar another's view. `also`: as in `part`."""
         self.began = True
-        cuts = [m.start() for m in re.finditer(r"^(?:## |---[ \t]*$)", body, re.M) if m.start() > self.at] + ([len(body)] if last else [])
+        cuts = [m.start() for m in re.finditer(r"^(?:## |---[ \t]*$)", body, re.MULTILINE) if m.start() > self.at] + ([len(body)] if last else [])
         for end in cuts:
             if end > self.at:
                 if not self.at and not also and not _cited_numbers(body[:end], len(self.desk.shown)):
                     if not last:
                         break
-                    also = [n for part in re.split(r"^## ", body, flags=re.M)[1:] for n in _cited_numbers(part, len(self.desk.shown))[:2]]
+                    also = [n for part in re.split(r"^## ", body, flags=re.MULTILINE)[1:] for n in _cited_numbers(part, len(self.desk.shown))[:2]]
                     self.queue.append(self.pool.submit(self.part, body[:end], also))
                 else:
                     self.queue.append(self.pool.submit(self.part, body[self.at:end], also if not self.at else ()))
@@ -8283,7 +8279,7 @@ class _SourceCheck:
 
 def _slid_into_arabic(text):
     """Whether an answer meant to be in English is mostly Arabic, leaving out what it quotes."""
-    own = re.sub(r"“[^”]*”|^>.*$", "", text, flags=re.M)
+    own = re.sub(r"“[^”]*”|^>.*$", "", text, flags=re.MULTILINE)
     arabic = len(re.findall(r"[؀-ۿ]", own))
     return arabic > len(re.findall(r"[A-Za-z]", own))
 
@@ -8708,7 +8704,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                         t = time.monotonic()
                         new = also.missing(answer, check)
                         usd += also.usd
-                        timing.append((f"others, {len(also.parts)} of {len(also.who)} rule, {len(re.findall('^## ', new, re.M))} added", time.monotonic() - t))
+                        timing.append((f"others, {len(also.parts)} of {len(also.who)} rule, {len(re.findall('^## ', new, re.MULTILINE))} added", time.monotonic() - t))
                         if new:
                             answer += new
                             yield ("delta", new)
@@ -9075,8 +9071,9 @@ def _shingle_hashes(words, k=DUP_K):
     """Stable 64-bit hashes of the k-word runs of a transcript, sampled 1 in DUP_SAMPLE, as a sorted
     unique numpy array. numpy does the rolling hash; the words are keyed with crc32 rather than hash(),
     which changes every run, so fingerprints can be cached and compared across runs and processes."""
-    import numpy as np
     from zlib import crc32
+
+    import numpy as np
     n = len(words)
     if n < k:
         return np.zeros(0, dtype=np.uint64)
@@ -9144,7 +9141,7 @@ def _channel_fingerprints(ch, progress=None, pool=None):
         videos, parts, off = {}, [], 0
         for vid, (meta, h) in out.items():
             videos[vid] = {**{k: meta[k] for k in ("title", "words", "dur", "date", "mtime", "size")},
-                           "off": off, "n": int(len(h))}
+                           "off": off, "n": len(h)}
             parts.append(h)
             off += len(h)
         packed = np.concatenate(parts) if parts else np.zeros(0, dtype=np.uint64)
@@ -9161,8 +9158,9 @@ def find_duplicates(channels, contain=0.80, min_shared=10, min_distinct=15, prog
     flagged when its distinctive wording is largely contained in another. Returns a list of groups.
     min_shared / min_distinct are in whole-transcript runs; they are scaled to the sampled fingerprint."""
     import collections
-    import numpy as np
     from concurrent.futures import ProcessPoolExecutor
+
+    import numpy as np
     items = []
     workers = max(1, (os.cpu_count() or 2) - 1)
     with ProcessPoolExecutor(max_workers=workers) as pool:
@@ -9395,8 +9393,9 @@ def _copy_prints(ch):
     """Every kept run of a channel's transcripts, with when it is said: (video ids, minutes per video, runs per
     video, hashes, times). Saved beside the channel's data and reused while its chunks are unchanged. Runs in
     a worker process."""
-    import numpy as np
     from zlib import crc32
+
+    import numpy as np
     src, base = cpaths(ch)["data"] / "chunks.jsonl", cpaths(ch)["base"]
     if not src.exists():
         return ch["slug"]
@@ -9477,8 +9476,9 @@ def _same_stretches(ta, tb, shorter):
 def find_copies(channels):
     """Which minutes of which videos are the same talk: [[video, other video, start, end, distance]], in
     seconds of the first. Transcripts are read once, on all cores; after that only changed channels are."""
-    import numpy as np
     from concurrent.futures import ProcessPoolExecutor
+
+    import numpy as np
     big = lambda ch: -((cpaths(ch)["data"] / "chunks.jsonl").stat().st_size if (cpaths(ch)["data"] / "chunks.jsonl").exists() else 0)
     with ProcessPoolExecutor(max_workers=max(1, min(4, (os.cpu_count() or 2) - 1))) as pool:
         list(pool.map(_copy_prints, sorted(channels, key=big)))
@@ -9755,7 +9755,7 @@ def channel_menu(settings):
     ch = settings["channels"][int(k) - 1]
     while True:
         say(f"\n{B}{channel_label(ch)}{X} ({ch['handle']})")
-        onoff = lambda b: f"{G}on{X}" if b else f"{D}off{X}"  # noqa: E731
+        onoff = lambda b: f"{G}on{X}" if b else f"{D}off{X}"
         n_failed = len(load_failed(ch))
         k = choose("Pick (Enter to go back)", [
             (1, f"Videos: {onoff(ch.get('videos', True))}"),
@@ -10626,7 +10626,7 @@ def meaning_bulk(settings, missing, cap):
         queue += [(slug, ids[a:a + MEANING_BULK_SIZE]) for a in range(0, len(ids), MEANING_BULK_SIZE)]
     total, added, t0 = sum(map(len, missing.values())) + len(sent), 0, time.time()
     cap += sum(j["usd"] for j in jobs.values())  # an earlier limit covered these
-    usd = lambda: sum(j["usd"] for j in jobs.values()) + spent  # noqa: E731
+    usd = lambda: sum(j["usd"] for j in jobs.values()) + spent
     spent, hold, failures = 0.0, 0.0, 0
 
     def merge(slug):
