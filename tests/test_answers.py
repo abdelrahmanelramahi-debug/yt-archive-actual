@@ -51,9 +51,12 @@ class Near(unittest.TestCase):
         self.vec = mock.patch.object(app, "_ar_query_vecs", return_value=np.array([[1, 0]], dtype=np.float32))
         self.vec.start()
         self.addCleanup(self.vec.stop)
+        alone = mock.patch.object(app, "NEAR_WRITER", "")  # Sonnet for all of them; test_each_scholar_alone has the cheap writer
+        alone.start()
+        self.addCleanup(alone.stop)
 
     def picks(self, reply):
-        create = mock.Mock(side_effect=lambda **k: mock.Mock(content=[mock.Mock(type="text", text=reply(k["messages"][0]["content"]) if callable(reply) else reply)], usage=None))
+        create = mock.Mock(side_effect=lambda **k: mock.Mock(content=[mock.Mock(type="text", text=reply(k["messages"][0]["content"]) if callable(reply) else reply)], usage=None, stop_reason="end_turn"))
         self.ctx["anth"] = mock.Mock()
         self.ctx["anth"].with_options.return_value.messages.create = create
         return create
@@ -158,43 +161,38 @@ class Near(unittest.TestCase):
         self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
         self.assertAlmostEqual(usd, 0.065)
 
-    def test_google_writes_first(self):
-        """Google's model writes and quotes; whoever it leaves out, and everything when it fails, is Sonnet's."""
-        again, down = [], []
+    def test_each_scholar_alone(self):
+        """The cheap writer has a call for each scholar; one it leaves out is asked for once more, one it gets out of shape is Sonnet's."""
+        asked = []
 
-        def say(prompt, model, timeout=0, most=0):
-            if "RULING: " in prompt:
-                return self.mark(prompt), 0.002
-            self.assertIn("NOTES in one line", prompt)
-            if "BEFORE: " in prompt:
-                again.append(prompt)
-                if down:
-                    raise OSError("down")
-            text = "## " + self.write(None, prompt.split("\n\nEach of these")[0])[0].split("## ")[1]
-            return text.replace("FIT", "NOTES his words, on this case; POSITION as asked\nFIT", 1), 0.004
-        def pick(prompt, bad=()):  # the second reader's marks; the last sentence of a request goes unread
-            if "careless writer" not in prompt:
-                return self.mark(prompt)
-            return "\n".join(f"{i} | " + ("**WRONG** | he never says so [2]" if i in bad else "OK") for i in range(1, prompt.count("\nSENTENCE: ") + 1))
-        with mock.patch.dict(app.os.environ, {"GEMINI_API_KEY": "k"}):
-            with mock.patch.object(app, "_gemini_say", side_effect=say):
-                text, _ = self.answer(pick)
-                self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 1))
-                self.assertNotIn("NOTES", self.ask.call_args[0][1] + text)
-                asked = self.ask.call_args[0][1].count("\n## ")
-                again.clear()
-                text, _ = self.answer(lambda p: pick(p, (1,)))
-                self.assertIn("1 written again", self.timing[2][0])
-                self.assertEqual((len(again), self.ask.call_args[0][1].count("\n## ")), (1, asked))
-                self.assertIn("BEFORE: It is valid. [2][2]\nDOUBT: he never says so [2]", again[0])
-                self.assertEqual(self.answer()[0].count("\n## "), 3)  # no marks to be read: they stand
-                down[:] = [1]  # the second time nothing comes: Sonnet has him too
-                self.assertEqual(self.answer(lambda p: pick(p, (1,)))[0].count("\n## "), 3)
-                self.assertEqual(self.ask.call_args[0][1].count("\n## "), asked + 1)
-            with mock.patch.object(app, "_gemini_say", side_effect=OSError("down")):
-                self.assertEqual(self.answer()[0].count("\n## "), 3)
-        with mock.patch.object(app, "NEAR_WRITER", ""), mock.patch.object(app, "_gemini_say", side_effect=AssertionError):
-            self.assertEqual(self.answer()[0].count("\n## "), 3)
+        def say(two):
+            def reply(prompt):
+                if "NOTES in one line" not in prompt:
+                    return self.mark(prompt)
+                self.assertEqual(prompt.count("(ruling) "), 1)
+                h = app.re.search(r"(?m)^## (\d+) \|", prompt.split("QUESTION: ")[-1])[1]
+                asked.append(h)
+                if h == "2" and two:
+                    return two[min(asked.count("2"), len(two)) - 1].replace("#", "## 2", 1).replace("@", app.re.search(r"\[(\d+)\] \(ruling\)", prompt)[1])
+                return self.write(None, prompt)[0].replace("FIT", "NOTES his words, on this case; POSITION as asked\nFIT", 1)
+            return reply
+
+        def answer(*two, **k):
+            asked.clear()
+            with mock.patch.object(app, "NEAR_WRITER", "quick"):
+                return self.answer(say(two), **k)[0]
+        text = answer()
+        self.assertEqual((text.count("\n## "), sorted(asked), self.ask.call_count), (3, ["1", "2", "3"], 0))
+        self.assertNotIn("NOTES", text)
+        good = "#\nFIT 3\nPOSITION (from NOTES): He says it holds. [@]\nQUOTE @ | his prayer is valid"
+        text = answer("#\nDROP", good)
+        self.assertIn("## Sheikh Two\nHe says it holds. [2]", text)
+        self.assertEqual((sorted(asked), self.ask.call_count), (["1", "2", "2", "3"], 0))
+        self.assertIn("He says it holds", answer(good.replace("He says it holds", "يقول إن صلاته صحيحة"), good))  # the wrong language
+        self.assertEqual((answer("#\nDROP").count("\n## "), self.ask.call_count), (2, 0))  # twice unsure of him: not shown
+        self.assertEqual((answer("no form").count("\n## "), self.ask.call_count), (3, 1))
+        self.assertIn("Sheikh Two", self.ask.call_args[0][1])
+        self.assertNotIn("Sheikh One", self.ask.call_args[0][1])
 
     def test_quotes(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
