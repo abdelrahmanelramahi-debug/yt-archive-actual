@@ -132,6 +132,40 @@ class Near(unittest.TestCase):
         self.assertLess(text.index("\n---\n"), text.index("## Sheikh One"))
         self.assertEqual(self.answer(write=lambda *a, **k: (self.write(*a, **k)[0].replace("FIT 3", "FIT 1"), 0.03))[0], "")
 
+    def test_the_one_who_rules_on_it_is_searched_for_limits(self):
+        """What limits his ruling may stand in another lesson, which the question's own meaning doesn't find."""
+        import numpy as np
+        far = [moment("ddddddddddd", i, "", x) for i, x in enumerate(["a lesson on something else", "whoever must be kept by you is not covered by it", "and so it goes"])]
+        self.ctx["by_id"].update({c["chunk_id"]: c for c in far})
+        self.ctx["by_video"][("ch", "ddddddddddd")] = ["two"]
+        mat, ids, vids = self.ctx["meaning"]["ch"]
+        self.ctx["meaning"]["ch"] = (np.vstack([mat, np.array([[-5, 1], [-5, 2], [-5, 1]], dtype=np.float32)]), ids + [c["chunk_id"] for c in far], np.append(vids, [c["video_id"] for c in far]))
+        self.vec.stop()
+        self.vec = mock.patch.object(app, "_ar_query_vecs", side_effect=lambda qs: np.array([[0, 1] if x.startswith("line") else [1, 0] for x in qs], dtype=np.float32))
+        self.vec.start()
+        def pick(prompt):
+            if "HIS ANSWER: " in prompt:
+                self.assertIn("HIS ANSWER: It is valid.", prompt)
+                return '{"lines": ["line one", "line two"]}'
+            if "already answered" in prompt:
+                n = next(m[1] for m in app.re.finditer(r"(?m)^\[(\d+)\] (.*)", prompt.split("QUESTION: ")[-1]) if "must be kept" in m[2])
+                return json.dumps({"case": 1, "asked": [], "ruling": [n], "ruling2": [], "limits": [], "against": [], "sure": True})
+            return self.mark(prompt)
+        def write(_ctx, prompt, *a, **k):
+            if "(limit) whoever must be kept" in prompt:
+                self.assertEqual(prompt.split("QUESTION: ")[-1].count("\n## "), 1)
+                return "## 2 | x\nFIT 3\nPOSITION It is valid, except for whoever you must keep. [1]\nQUOTE 2 | x\nSHORT 2 | Sheikh Two says it is valid, except for whoever you must keep.", 0.02
+            r, usd = self.write(_ctx, prompt, *a, **k)
+            return "\n## ".join(b if b.startswith(("2", "## 2")) else b.replace("FIT 3", "FIT 1") for b in r.split("\n## ")), usd
+        two = next(i for i, x in enumerate(app._near_find(self.ctx, "q", self.desk), 1) if x["id"] == "two")
+        self.assertEqual(two, 2)
+        text, usd = self.answer(pick, write)
+        self.assertTrue(text.startswith("Sheikh Two says it is valid, except for whoever you must keep. ["), text[:200] + str(self.timing))
+        self.assertIn("## Sheikh Two\nHis answer: It is valid, except for whoever you must keep.", text)
+        self.assertEqual(text.count("\n## Sheikh "), 3)
+        text, _ = self.answer(lambda p: "no JSON" if "HIS ANSWER: " in p else pick(p), write)  # without it, his answer stands as it was
+        self.assertTrue(text.startswith("Sheikh 2 says it is valid."), text[:200])
+
     def test_nothing_is_written_when_few_rule_on_it(self):
         self.assertEqual(self.answer('{"case": 0, "ruling": [], "sure": false}'), ("", 0.003))
         self.assertEqual(self.answer("no JSON")[0], "")
