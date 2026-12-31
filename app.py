@@ -7949,7 +7949,7 @@ def _near_say(ctx, prompt, most=12000, model=None):
     said = [{"type": "text", "text": fixed, "prompt_cache_breakpoint": {"mode": "explicit"}}] + ([{"type": "text", "text": mark + rest}] if mark else [])
     body = {"model": model, "max_tokens": most, "messages": [{"role": "user", "content": said}], "reasoning": {"effort": NEAR_EFFORT},
             "prompt_cache_options": {"mode": "explicit", **({} if mark else {"prewarm": True})}, "prompt_cache_key": "near-writer",
-            "providerOptions": {"gateway": {"zeroDataRetention": True}}}
+            "providerOptions": {"gateway": {"zeroDataRetention": True, "disallowPromptTraining": True}}}
     req = urllib.request.Request(NEAR_GATEWAY, json.dumps(body).encode("utf-8"), {
         "Authorization": "Bearer " + os.environ["AI_GATEWAY_API_KEY"], "Content-Type": "application/json"})
     for left in (2, 1, 0):

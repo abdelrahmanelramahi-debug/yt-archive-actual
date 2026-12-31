@@ -209,7 +209,7 @@ class Near(unittest.TestCase):
             self.assertEqual(app._near_say(self.ctx, "p")[0], "")
             with self.assertRaises(app.urllib.error.HTTPError):  # Sonnet writes then
                 app._near_say(self.ctx, "p")
-            self.assertTrue(app.json.loads(ask.call_args[0][0].data)["providerOptions"]["gateway"]["zeroDataRetention"])
+            self.assertEqual(app.json.loads(ask.call_args[0][0].data)["providerOptions"]["gateway"], {"zeroDataRetention": True, "disallowPromptTraining": True})
             ask.side_effect = [said("a"), said("")]
             app._near_say(self.ctx, "the rules\n\nQUESTION: q")
             app._near_warm(self.ctx, "English")
