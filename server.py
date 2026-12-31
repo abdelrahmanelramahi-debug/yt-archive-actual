@@ -414,7 +414,7 @@ class McpResearch(BaseModel):
 
 
 MCP_RESEARCH_WAIT = 50  # one connector call waits this long at most; Claude calls again to keep waiting
-_SSE_RE = re.compile(r"event: (\w+)\ndata: (.*)\n\n$", re.DOTALL)
+_SSE_RE = re.compile(r"event: (\w+)\ndata: (.*)\n\n$", re.S)
 
 
 def _job_result(job):

@@ -13,7 +13,7 @@ def dockerfile_sources():
     """Every file the Dockerfile copies from the repo into the image."""
     text = re.sub(r"\\\r?\n", " ", (ROOT / "Dockerfile").read_text(encoding="utf-8"))
     out = []
-    for args in re.findall(r"^\s*(?:COPY|ADD)\s+(.+)$", text, re.MULTILINE | re.IGNORECASE):
+    for args in re.findall(r"^\s*(?:COPY|ADD)\s+(.+)$", text, re.M | re.I):
         if "--from=" in args:
             continue
         words = json.loads(args) if args.lstrip().startswith("[") else args.split()
