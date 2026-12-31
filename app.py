@@ -7559,7 +7559,7 @@ _near_lock = Lock()
 # project's search-tests/sceptic/picked-words-2026-12-30/README.md). No search is planned: the question's meaning alone ranks every
 # scholar's own talks. For each of the closest scholars the quick model marks numbered pieces of about 26 words (his ruling, the case he was
 # asked about, every condition), and the writer sees those pieces only. It names its quotes by number, so no word of them is written anew.
-PANEL_NEAR = False      # True: this first, and today's way when it can't answer
+PANEL_NEAR = True       # True: this first, and today's way when it can't answer
 NEAR_SCHOLARS = 22      # read by the quick model, closest first
 NEAR_PLACES = 12        # places in his talks that each reader sees, in minutes of the transcript
 NEAR_WIDE = 4           # of these, the closest get a minute before and two after; the others one after
@@ -7873,7 +7873,6 @@ def _near_quotes(ctx, q, parts, language):
             at = next((k for k in range(len(text)) if text[k:k + len(keys[i])] == keys[i]), None)
             if key and at is not None:
                 near[i] = f"\n[{n}] " + " ".join(text[max(0, at - NEAR_AROUND):at + len(keys[i]) + NEAR_AROUND])  # enough to cut the quote from, at a third of the price
-
 
     ruling = lambda i: re.sub(r"\s*\[\d+\]", "", parts[i]["whole"])
 
