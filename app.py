@@ -7660,6 +7660,10 @@ number | WRONG | in 25 words at most: what it says that he doesn't, or leaves ou
 QUESTION: {q}
 
 {cards}"""
+NEAR_AGAIN = """
+
+Each of these was written once before, and a second reader doubted the sentence. He can be wrong too, or ask for a detail that changes nothing for the asker: hold his doubt against the pieces. Where he is right, write it right; where he isn't, the sentence stays as it was. Reply in the form above, for each.
+"""
 NEAR_WRITER = "gemini-3.8-flash"  # writes the parts and picks the quotes first, at about a third of Sonnet's price; whatever it leaves out, Sonnet does. "" for Sonnet alone
 
 
@@ -7902,7 +7906,7 @@ def _near_parts(text, cards, arabic):
 
 def _near_doubts(ctx, q, cards, parts):
     """The sentences of the cheap writer that a second reader finds fault with, and what each says wrong: ({place: fault}, usd).
-    The quick model reads them, thinking; what it leaves unread counts as doubted too."""
+    The quick model reads them, thinking. A sentence it says nothing on stands."""
     todo = [c for c in cards if parts.get(c[0])]
     model, groups = ctx["settings"]["tag_model"], [todo[k::-(-len(todo) // 3)] for k in range(-(-len(todo) // 3))]
 
@@ -7916,12 +7920,12 @@ def _near_doubts(ctx, q, cards, parts):
                 extra_body={"output_config": {"effort": "medium"}})
             usd = claude_cost(model, msg.usage)
             text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
-            said = {int(n): (mark, why) for n, mark, why in re.findall(r"(?m)^\W*(\d+)\W*\|\W*(OK|WRONG)\b[\W]*(.*)", text)}
+            said = {int(n): (mark, why) for n, mark, why in re.findall(r"(?m)^\W*(\d+)\W*\|\W*(OK|WRONG)\b[ \t|*:]*(.*)", text)}
         except Exception as e:
             if is_credit_error(e):
                 raise
             print(f"agent near: no second reader: {type(e).__name__}: {str(e)[:200]}", flush=True)
-        return {c[0]: said[i][1] if i in said else "not read" for i, c in enumerate(cs, 1) if said.get(i, ("",))[0] != "OK"}, usd
+        return {c[0]: said[i][1] for i, c in enumerate(cs, 1) if said.get(i, ("",))[0] == "WRONG"}, usd
 
     if not groups:
         return {}, 0.0
@@ -8102,10 +8106,22 @@ def _near_answer(ctx, q, desk, timing):
                 print(f"agent near: nothing from a writer: {type(e).__name__}: {str(e)[:200]}", flush=True)
                 continue
             got, said = _near_parts(text, todo, arabic)
-            if google:  # what the second reader doubts, Claude writes afresh
+            if google:  # what the second reader doubts is written once more, his doubt beside it, by the same model: Sonnet doing it cost as much as all of it
                 doubts, usd = _near_doubts(ctx, q, todo, got)
-                got, said, more = {h: p for h, p in got.items() if h not in doubts}, [x for x in said if x[0] not in doubts], more + usd
+                more, bad = more + usd, [c for c in todo if c[0] in doubts]
                 doubted.extend(doubts)
+                if bad:
+                    fresh, new = {}, []
+                    try:
+                        text, usd = _gemini_say(NEAR_WRITE_NOTED.format(language=language, q=q, cards="\n\n".join(c[2] for c in bad)) + NEAR_AGAIN
+                                                + "\n".join(f"## {c[0]}\nBEFORE: {got[c[0]]['position']}\nDOUBT: {doubts[c[0]]}" for c in bad), NEAR_WRITER)
+                        more += usd
+                        fresh, new = _near_parts(text, bad, arabic)
+                    except Exception as e:
+                        print(f"agent near: nothing written again: {type(e).__name__} {getattr(e, 'code', '')}", flush=True)
+                    # one that doesn't come back is Claude's to write
+                    got = {**{h: p for h, p in got.items() if h not in doubts}, **fresh}
+                    said = [x for x in said if x[0] not in doubts] + new
             parts, shorts, cost = {**parts, **got}, shorts + said, cost + more
         return parts, shorts, cost
 
