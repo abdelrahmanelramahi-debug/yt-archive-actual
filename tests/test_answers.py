@@ -186,7 +186,7 @@ class Near(unittest.TestCase):
                 text, _ = self.answer(lambda p: pick(p, (1,)))
                 self.assertIn("1 written again", self.timing[2][0])
                 self.assertEqual((len(again), self.ask.call_args[0][1].count("\n## ")), (1, asked))
-                self.assertIn("BEFORE: It is valid. [2]\nDOUBT: he never says so [2]", again[0])
+                self.assertIn("BEFORE: It is valid. [2][2]\nDOUBT: he never says so [2]", again[0])
                 self.assertEqual(self.answer()[0].count("\n## "), 3)  # no marks to be read: they stand
                 down[:] = [1]  # the second time nothing comes: Sonnet has him too
                 self.assertEqual(self.answer(lambda p: pick(p, (1,)))[0].count("\n## "), 3)
