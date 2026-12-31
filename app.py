@@ -7639,7 +7639,9 @@ NEAR_WRITE_ALONE = NEAR_WRITE_NOTED.replace("every scholar once, in the order be
 Only where you can't be sure what he rules, since the words that carry it are garbled, or whether it is his own view, or where no title names a channel's speaker, write only
 """).replace("Leave out no one whose ruling is clear. Never write that a scholar doesn't mention something.",
              "The sentence tells what he says and stops there: nothing on what he doesn't address, or how his case differs from the asker's. "
-             "Where he rules on two things in two places, the sentence keeps them apart and names each: a penalty, a condition or an excuse he gives for one is never told of the other.") .replace("Before you reply, hold each sentence once", NEAR_SLIPS + "Before you reply, hold each sentence once") + "\n\nEvery sentence you write yourself is in {language}."
+             "Where he rules on two things in two places, the sentence keeps them apart and names each: a penalty, a condition or an excuse he gives for one is never told of the other.").replace(
+    "FIT 3, 2 or 1\n", """FIT 3 if he rules on the asker's very act; 2 if on nearly the same, or if the asker learns from the sentence what to do, or whether it counts, in his own case: it doesn't matter that he says it of others, in a wider rule or in passing; 1 if it settles only a side of it, or another matter
+""").replace("Before you reply, hold each sentence once", NEAR_SLIPS + "Before you reply, hold each sentence once") + "\n\nEvery sentence you write yourself is in {language}."
 NEAR_WRITER = "openai/gpt-6.1-terra"  # writes each scholar in a call of his own, at under half of Sonnet's price; what it can't put in the right form, or can't be reached for, Sonnet does. "" for Sonnet alone
 NEAR_EFFORT = "low"
 NEAR_GATEWAY = "https://ai-gateway.vercel.sh/v1/chat/completions"  # for a model named "maker/model": other makers' models, through hosts that keep nothing of what they are sent
@@ -7942,7 +7944,10 @@ def _near_say(ctx, prompt, most=12000):
             model=NEAR_WRITER, max_tokens=most, messages=[{"role": "user", "content": prompt}], extra_body={"output_config": {"effort": NEAR_EFFORT}})
         text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
         return (text if msg.stop_reason == "end_turn" else ""), claude_cost(NEAR_WRITER, msg.usage)
-    body = {"model": NEAR_WRITER, "max_tokens": most, "messages": [{"role": "user", "content": prompt}], "reasoning": {"effort": NEAR_EFFORT},
+    fixed, mark, rest = prompt.partition("\n\nQUESTION: ")  # the instructions, the same for every scholar, are stored once and then read at a twentieth of the price
+    said = [{"type": "text", "text": fixed, "prompt_cache_breakpoint": {"mode": "explicit"}}] + ([{"type": "text", "text": mark + rest}] if mark else [])
+    body = {"model": NEAR_WRITER, "max_tokens": most, "messages": [{"role": "user", "content": said}], "reasoning": {"effort": NEAR_EFFORT},
+            "prompt_cache_options": {"mode": "explicit", **({} if mark else {"prewarm": True})}, "prompt_cache_key": "near-writer",
             "providerOptions": {"gateway": {"zeroDataRetention": True}}}
     req = urllib.request.Request(NEAR_GATEWAY, json.dumps(body).encode("utf-8"), {
         "Authorization": "Bearer " + os.environ["AI_GATEWAY_API_KEY"], "Content-Type": "application/json"})
@@ -7957,7 +7962,18 @@ def _near_say(ctx, prompt, most=12000):
             time.sleep(1.5 * (3 - left))
     used, (dear, dearer) = reply["usage"], NEAR_GATEWAY_PRICES[NEAR_WRITER]
     first = reply["choices"][0]
-    return ((first["message"].get("content") or "") if first.get("finish_reason") == "stop" else ""), (used["prompt_tokens"] * dear + used["completion_tokens"] * dearer) / 1e6
+    return ((first["message"].get("content") or "") if first.get("finish_reason") == "stop" else ""), used.get("cost") or (used["prompt_tokens"] * dear + used["completion_tokens"] * dearer) / 1e6
+
+
+def _near_warm(ctx, language):
+    """Stores the cheap writer's instructions while the scholars' talks are still being read: its calls start together, too late to store them for one another. The cost."""
+    if "/" not in NEAR_WRITER:
+        return 0.0
+    try:
+        return _near_say(ctx, NEAR_WRITE_ALONE.partition("\n\nQUESTION: ")[0].format(language=language))[1]
+    except Exception as e:
+        print(f"agent near: instructions not stored: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        return 0.0
 
 
 _NEAR_SILENT = re.compile(r"\b(?:does not|doesn't|did not) (?:address|mention|discuss|specify)|(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يتناول)")
@@ -8065,16 +8081,17 @@ def _near_answer(ctx, q, desk, timing):
     timing.append((f"closest in meaning, {len(people)} scholars", time.monotonic() - t))
     if len(people) < PANEL_MIN:
         return "", 0.0
-    t = time.monotonic()
-    with ThreadPoolExecutor(max_workers=len(people)) as ex:
+    t, arabic = time.monotonic(), _agent_language(ctx, q) == "Arabic"
+    language = "Arabic" if arabic else "English" if _agent_language(ctx, q) == "English" else "the question's language"
+    with ThreadPoolExecutor(max_workers=len(people) + 1) as ex:
+        warm = ex.submit(_near_warm, ctx, language)
         read = list(ex.map(lambda who: _near_pick(ctx, q, who), people))
-    usd = sum(cost for _, cost in read)
+    usd = sum(cost for _, cost in read) + warm.result()
     cards, cut = _near_cards([(who, marks) for who, (marks, _) in zip(people, read)])
     timing.append((f"marked, {len(cards) + len(cut)} of {len(people)} rule on it ${usd:.3f}", time.monotonic() - t))
     if len(cards) < PANEL_MIN:
         return "", usd
-    t, arabic, calls = time.monotonic(), _agent_language(ctx, q) == "Arabic", []
-    language = "Arabic" if arabic else "English" if _agent_language(ctx, q) == "English" else "the question's language"
+    t, calls = time.monotonic(), []
 
     def one(cs):
         parts, shorts, cost = {}, [], 0.0

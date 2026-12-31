@@ -210,6 +210,13 @@ class Near(unittest.TestCase):
             with self.assertRaises(app.urllib.error.HTTPError):  # Sonnet writes then
                 app._near_say(self.ctx, "p")
             self.assertTrue(app.json.loads(ask.call_args[0][0].data)["providerOptions"]["gateway"]["zeroDataRetention"])
+            ask.side_effect = [said("a"), said("")]
+            app._near_say(self.ctx, "the rules\n\nQUESTION: q")
+            app._near_warm(self.ctx, "English")
+            one, warm = [app.json.loads(c[0][0].data) for c in ask.call_args_list[-2:]]
+            self.assertEqual([x["text"] for x in one["messages"][0]["content"]], ["the rules", "\n\nQUESTION: q"])
+            self.assertTrue("prewarm" not in one["prompt_cache_options"] and warm["prompt_cache_options"]["prewarm"])
+            self.assertTrue(app.NEAR_WRITE_ALONE.format(language="English", q="q", cards="c").startswith(warm["messages"][0]["content"][0]["text"] + "\n\nQUESTION: q"))
 
     def test_quotes(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
