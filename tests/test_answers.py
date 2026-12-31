@@ -95,6 +95,20 @@ class Near(unittest.TestCase):
         self.assertIn("] he asks if it is valid <<his prayer is valid he need not repeat it>> but he must cover next time\n", said)  # a quote can start before its line, and end after it
         self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
 
+    def test_the_asked_case_comes_first(self):
+        """The quick model's order counts for the parts and the opening, and one who rules otherwise is in the opening."""
+        def pick(order):
+            return lambda prompt: order if prompt.startswith("Below are a question and what") else self.mark(prompt)
+        text, _ = self.answer(pick('{"order": [3, "1"], "differs": 0}'))
+        self.assertEqual(app.re.findall(r"(?m)^## (.*)", text), ["Sheikh Three", "Sheikh One", "Sheikh Two"])
+        self.assertTrue(text.startswith("Sheikh 3 says it is valid."), text[:200])
+        for bad in ("no order", '{"order": 5}', '{"order": [9], "differs": 12}'):  # then as they were
+            self.assertEqual(app.re.findall(r"(?m)^## (.*)", self.answer(pick(bad))[0]), ["Sheikh One", "Sheikh Two", "Sheikh Three"], bad)
+        said = [(0, "a"), (1, "b"), (2, "c"), (4, "e"), (0, "a again")]
+        self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], None), [(2, "c"), (1, "b"), (0, "a")])
+        self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 4), [(2, "c"), (1, "b"), (4, "e")])
+        self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 3), [(2, "c"), (1, "b"), (0, "a")])  # nobody wrote a short sentence for him
+
     def test_the_writer_gets_the_words_after_the_last_minute_read(self):
         """A condition can be the first words of a minute the quick model wasn't given."""
         with mock.patch.object(app, "NEAR_WIDE", 0), mock.patch.object(app, "NEAR_PLACES", 1), mock.patch.object(app, "_near_find", wraps=app._near_find):
