@@ -199,6 +199,14 @@ class Near(unittest.TestCase):
         self.assertIn("Sheikh Two", self.ask.call_args[0][1])
         self.assertNotIn("Sheikh One", self.ask.call_args[0][1])
 
+    def test_a_scholar_asked_it_but_called_beside_the_question(self):
+        reply = lambda fit: (f"## 1\nFIT {fit}\nPOSITION: He says it holds, {fit}. [4]\nQUOTE 4 | it holds\nSHORT 1 | One says it holds. [4]", .01)
+        card = lambda mark: (1, "One", f"[4] ({mark}) he may", [4])
+        for mark, fits, fit, calls in (("asked", (1, 2), 2, 2), ("ruling, asked", (1, 1), 1, 2), ("ruling", (1, 2), 1, 1), ("asked", (2, 1), 2, 1)):
+            with mock.patch.object(app, "_near_say", side_effect=[reply(f) for f in fits]) as say:
+                got = app._near_alone(self.ctx, "q", card(mark), "English", False)
+            self.assertEqual((got[0][1]["fit"], say.call_count), (fit, calls))
+
     def test_another_makers_writer(self):
         said = lambda text, end="stop": mock.MagicMock(**{"__enter__.return_value": io.BytesIO(app.json.dumps(
             {"usage": {"prompt_tokens": 1000, "completion_tokens": 200}, "choices": [{"finish_reason": end, "message": {"content": text}}]}).encode())})

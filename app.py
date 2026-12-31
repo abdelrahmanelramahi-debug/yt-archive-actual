@@ -8024,7 +8024,8 @@ _NEAR_SILENT = re.compile(r"\b(?:does not|doesn't|did not) (?:address|mention|di
 
 def _near_alone(ctx, q, card, language, arabic):
     """One scholar by the cheap writer: ({his place: his part, or None when he is left out}, [his opening sentence], usd), {} for no usable reply.
-    A scholar it leaves out, writes in the other language, or says is silent on something, is asked for once more: the second time it often is sure of him."""
+    A scholar it leaves out, writes in the other language, or says is silent on something, is asked for once more: the second time it often is sure of him.
+    So is one who was asked something like it, by the quick reader's mark, but whom it calls beside the question."""
     parts, shorts, usd = {}, [], 0.0
     for _ in range(2):
         try:
@@ -8038,9 +8039,11 @@ def _near_alone(ctx, q, card, language, arabic):
         got, said = _near_parts(text, [card], arabic)
         part = got.get(card[0])
         if part and (len(re.findall("[\u0600-\u06ff]", part["position"])) > len(re.findall("[A-Za-z]", part["position"]))) == arabic:
-            if not _NEAR_SILENT.search(part["position"]):
+            best = parts.get(card[0])
+            if not _NEAR_SILENT.search(part["position"]) and (part["fit"] > 1 or best or not re.search(r"\((?:\w+, )*asked\b", card[2])):
                 return got, said, usd
-            parts, shorts = got, said  # good enough if the second try is no better
+            if not best or part["fit"] > best["fit"]:
+                parts, shorts = got, said  # good enough if the second try is no better
         elif not part and got and not parts:
             parts = got
     return parts, shorts, usd
