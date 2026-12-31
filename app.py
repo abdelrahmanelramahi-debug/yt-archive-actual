@@ -7635,7 +7635,7 @@ NEAR_SLIPS = """Four slips to look for in every sentence before you write it:
 
 """
 NEAR_WRITE_ALONE = NEAR_WRITE_NOTED.replace("every scholar once, in the order below", "for the one scholar below").replace(
-    "For a scholar whose view, ruling or case you can't be sure of, or a channel whose speaker no title names, write only\n", """Another act, person or thing than the asker's is no reason to leave him out: the sentence says of what he rules, and FIT is 2 or 1.
+    "For a scholar whose view, ruling or case you can't be sure of, or a channel whose speaker no title names, write only\n", """Another act, person or thing than the asker's is no reason to leave him out: the sentence says of what he rules, and FIT is 2 or 1. Nor is it a reason that he gives no plain "allowed" or "forbidden": where he objects to the act, blames those who do it or tells them what to do instead, that is told as he puts it ("he objects to ..., saying ..."). Garbled lines beside clear ones aren't either: what the clear ones say is told, and the rest left out.
 Only where you can't be sure what he rules, since the words that carry it are garbled, or whether it is his own view, or where no title names a channel's speaker, write only
 """).replace("Leave out no one whose ruling is clear. Never write that a scholar doesn't mention something.",
              "The sentence tells what he says and stops there: nothing on what he doesn't address, or how his case differs from the asker's. "
@@ -7643,7 +7643,8 @@ Only where you can't be sure what he rules, since the words that carry it are ga
              "The ruling from the place nearest the asker's case comes first, and most often it is the only one; SHORT tells that one alone, and where CASE isn't SAME it names the case too (\"Shaykh X, speaking of ordinary prayer, says ...\"). SHORT ends with the [numbers] of the one place it rests on. "
              "What the asker plainly knows or does already isn't told as a ruling of its own.").replace(
     "FIT 3, 2 or 1\n", """FIT 3 if he rules on the asker's very act; 2 if the asker learns from the sentence what to do, or whether it counts, in his own case, once he reads of what it was said: nearly the same act, the same act or fault in a like worship or deal (another fast, another kind of alms), the same thing asked by someone else, a wider rule, a word in passing; 1 only if his question stays open after it: another matter, or a side of it that he didn't ask about
-CASE what he rules on in the ruling told first, 3 to 12 words in {language}, as they would follow "speaking of", naming what sets it apart from the asker's: "ordinary prayer" where the asker asks of a special one, "promises in general", "a man who swore never to visit his uncle"; or only the word SAME, where he names all that the question turns on: that worship or deal, and what is done or has happened in it. That he says it of another person of the same kind, or adds a reason, is still SAME; another prayer, fast, sale or thing, or a rule for all of them, is not.
+CASE what he rules on in the ruling told first, 3 to 12 words in {language}, as they would follow "speaking of", naming what sets it apart from the asker's: "ordinary prayer" where the asker asks of a special one, "promises in general", "a man who swore never to visit his uncle"; or only the word SAME, where he names all that the question turns on: that worship or deal, and what is done or has happened in it. That he says it of another person of the same kind, or adds a reason, is still SAME; another prayer, fast, sale or thing, or a rule for all of them, is not. The titles count: a rule from a lesson on one worship is said of that one ("the fast of Ramadan", in a lesson on Ramadan or on the chapter of fasting), unless he says that it holds for others too.
+BESIDES only if the sentence is to tell a second ruling of his, from another place: what he says that one of, 3 to 12 words, as he and the caller there name it ("reading outside prayer", "a patient who is unconscious", "the fast of Ramadan"); where the asker asks of an act in prayer, fasting or ihram and this one isn't in it, that stands there too ("outside prayer"); else NONE. In the sentence the second ruling opens with these words ("of reading outside prayer, he says ..."). Where you can't name it, or it is only advice to that other person, the second ruling stays out.
 """).replace("Before you reply, hold each sentence once", NEAR_SLIPS + "Then go through his pieces once more for the asker's own act and thing (the cup in the hand, the days already prayed), the ones marked limit too: "
     "what he says of just that, allowing or forbidding, stands in both sentences, before any general word of his.\n\nBefore you reply, hold each sentence once") + "\n\nEvery sentence you write yourself is in {language}."
 NEAR_WRITER = "openai/gpt-6.1-terra"  # writes each scholar in a call of his own, at under half of Sonnet's price; what it can't put in the right form, or can't be reached for, Sonnet does. "" for Sonnet alone
@@ -7889,7 +7890,7 @@ def _near_parts(text, cards, arabic):
     """One writer's answer taken apart: ({place: part, or None for one it left out}, [(place, opening sentence)]). It
     names pieces in many forms ("[3][4]", "3-5", "[3, 4]"), and may leave out a heading."""
     have, parts, cases = {h: numbers for h, _, _, numbers in cards}, {}, {}
-    heading = r"(?m)^\W*(?:NOTES|NAME|FIT|CASE|POSITION|QUOTE)\b"
+    heading = r"(?m)^\W*(?:NOTES|NAME|FIT|CASE|BESIDES|POSITION|QUOTE)\b"
     for block in re.split(r"(?m)^\W*##\s*", text)[1:]:
         m = re.match(r"\D{0,3}(\d+)", block)
         h = int(m[1]) if m else 0
@@ -7918,7 +7919,7 @@ def _near_parts(text, cards, arabic):
         if not cited:
             position += " " + "".join(f"[{n}]" for n in quote[:3])
         fit = re.search(r"[123]", field("FIT"))
-        name = field("NAME") or (re.match(r"\W*\d+[^\n]*\n\s*(?!\W*(?:NOTES|NAME|FIT|CASE|POSITION|QUOTE)\b)([^\n]{3,60})\n", block) or ["", ""])[1]
+        name = field("NAME") or (re.match(r"\W*\d+[^\n]*\n\s*(?!\W*(?:NOTES|NAME|FIT|CASE|BESIDES|POSITION|QUOTE)\b)([^\n]{3,60})\n", block) or ["", ""])[1]
         parts[h] = {"fit": int(fit[0]) if fit else 2, "position": position, "quote": quote or cited, "key": key.strip(' "“”«»'), "name": re.sub(r"\[[\d, ]+\]", "", name).strip()}
     shorts = []
     for h, s in re.findall(r"(?m)^\W*SHORT\W*(\d+)\W*\|\s*(.+)", text):  # "sentence [n]", with the pieces it rests on where the writer names them
