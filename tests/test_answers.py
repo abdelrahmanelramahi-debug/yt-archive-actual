@@ -1,4 +1,5 @@
 """How the terminal's and the website's answers are built and checked, with a stand-in for Claude."""
+import io
 import json
 import sys
 import threading
@@ -197,6 +198,18 @@ class Near(unittest.TestCase):
         self.assertEqual((answer("no form").count("\n## "), self.ask.call_count), (3, 1))
         self.assertIn("Sheikh Two", self.ask.call_args[0][1])
         self.assertNotIn("Sheikh One", self.ask.call_args[0][1])
+
+    def test_another_makers_writer(self):
+        said = lambda text, end="stop": mock.MagicMock(**{"__enter__.return_value": io.BytesIO(app.json.dumps(
+            {"usage": {"prompt_tokens": 1000, "completion_tokens": 200}, "choices": [{"finish_reason": end, "message": {"content": text}}]}).encode())})
+        busy = app.urllib.error.HTTPError("u", 429, "busy", {}, None)
+        with mock.patch.dict(app.os.environ, {"AI_GATEWAY_API_KEY": "k"}), mock.patch.object(app, "NEAR_WRITER", "openai/gpt-6.1-terra"), mock.patch.object(app.time, "sleep"), \
+                mock.patch.object(app.urllib.request, "urlopen", side_effect=[busy, said("DROP"), said("half a", "length"), app.urllib.error.HTTPError("u", 402, "no credit", {}, None)]) as ask:
+            self.assertEqual(app._near_say(self.ctx, "p"), ("DROP", 0.002))
+            self.assertEqual(app._near_say(self.ctx, "p")[0], "")
+            with self.assertRaises(app.urllib.error.HTTPError):  # Sonnet writes then
+                app._near_say(self.ctx, "p")
+            self.assertTrue(app.json.loads(ask.call_args[0][0].data)["providerOptions"]["gateway"]["zeroDataRetention"])
 
     def test_quotes(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
