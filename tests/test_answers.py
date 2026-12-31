@@ -233,6 +233,33 @@ class Near(unittest.TestCase):
             create = self.picks(f"1 | 9 | {good} | T1")
             self.assertEqual(app._near_quotes(self.ctx, "q", parts, "Arabic")[0][0], (9, good, "-"))
 
+    def test_another_makers_quotes(self):
+        good = "it is valid if he can not stand"
+        parts = [{"whole": "He rules. [9]", "lines": {9: f"he said {good} and went on"}, "marked": {9: good}, "on": {}}]
+        with mock.patch.dict(app.os.environ, {"AI_GATEWAY_API_KEY": "k"}), mock.patch.object(app, "claude_cost", return_value=0.001):
+            with mock.patch.object(app, "_near_say", return_value=(f"1 | 9 | {good} | T", .01)) as say:
+                self.assertEqual(app._near_quotes(self.ctx, "q", parts, "English")[0][0][2], "T")
+                self.assertEqual(say.call_args[0][3], app.NEAR_QUOTE_MODEL)
+            create = self.picks(f"1 | 9 | {good} | S")
+            with mock.patch.object(app, "_near_say", side_effect=app.urllib.error.HTTPError("u", 402, "no credit", {}, None)):  # Sonnet then
+                self.assertEqual(app._near_quotes(self.ctx, "q", parts, "English")[0][0][2], "S")
+            self.assertTrue(create.called)
+
+    def test_what_he_was_speaking_of(self):
+        case = "prayer in general"
+        for said, told in (("He says one may pray in shoes. [1][2]", "Speaking of prayer in general, he says one may pray in shoes. [1][2]"),
+                           ("Shaykh Dr. X al-Y says one may pray in shoes", "Shaykh Dr. X al-Y, speaking of prayer in general, says one may pray in shoes"),
+                           ("Explained at length: one may pray in shoes. [1]", "Explained at length: one may pray in shoes (he was speaking of prayer in general). [1]"),
+                           ("Asked about Dhuhr outside school, he says it is valid. [1]",) * 2, ("Of ordinary prayer, he says it is valid. [1]",) * 2):
+            self.assertEqual(app._near_of(said, case, False), told)
+        self.assertEqual(app._near_of("He says so. [1]", "", False), "He says so. [1]")
+        self.assertEqual(app._near_of("يقول إن الصلاة صحيحة. [1]", "الصلاة عموما", True), "يقول إن الصلاة صحيحة (وكلامه عن: الصلاة عموما). [1]")
+        self.assertEqual(app._near_of("سئل عن الصلاة في الحديقة، فقال: صحيحة. [1]", "الصلاة عموما", True), "سئل عن الصلاة في الحديقة، فقال: صحيحة. [1]")
+        part = "## 4\nNOTES x [1]\nNAME Shaykh X\nFIT 2\nCASE {}\nPOSITION He says it is valid. [1]\nQUOTE 1-1 | it is valid\n\nSHORT 4 | Shaykh X says it is valid."
+        for case, of in (("prayer in general", True), ("SAME", False), ("Same.", False), ("", False)):
+            parts, shorts = app._near_parts(part.format(case), [(4, "Shaykh X", "", [1])], False)
+            self.assertEqual(("speaking of" in parts[4]["position"].lower(), "speaking of" in shorts[0][1]), (of, of))
+
     def quoted(self, line, *replies, key=""):
         """One ruling's quote when the models reply with these, one after the other: (quote, the prompts)."""
         parts = [{"whole": "He allows it. [3]", "lines": {3: line}, "marked": {3: line}, "on": {}, "key": key}]
