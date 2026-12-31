@@ -1,5 +1,4 @@
 """How the terminal's and the website's answers are built and checked, with a stand-in for Claude."""
-import io
 import json
 import sys
 import threading
@@ -52,12 +51,9 @@ class Near(unittest.TestCase):
         self.vec = mock.patch.object(app, "_ar_query_vecs", return_value=np.array([[1, 0]], dtype=np.float32))
         self.vec.start()
         self.addCleanup(self.vec.stop)
-        alone = mock.patch.object(app, "NEAR_WRITER", "")  # Sonnet for all of them; test_each_scholar_alone has the cheap writer
-        alone.start()
-        self.addCleanup(alone.stop)
 
     def picks(self, reply):
-        create = mock.Mock(side_effect=lambda **k: mock.Mock(content=[mock.Mock(type="text", text=reply(k["messages"][0]["content"]) if callable(reply) else reply)], usage=None, stop_reason="end_turn"))
+        create = mock.Mock(side_effect=lambda **k: mock.Mock(content=[mock.Mock(type="text", text=reply(k["messages"][0]["content"]) if callable(reply) else reply)], usage=None))
         self.ctx["anth"] = mock.Mock()
         self.ctx["anth"].with_options.return_value.messages.create = create
         return create
@@ -95,27 +91,9 @@ class Near(unittest.TestCase):
         self.assertIn("quotes, 3 of 3", self.timing[-1][0])
         self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
         self.assertEqual({c["text"].split()[0] for c in self.desk.shown}, {"if", "his", "it"})
-        said = [c.kwargs["messages"][0]["content"] for c in self.ctx["anth"].with_options.return_value.messages.create.call_args_list if "RULING: " in c.kwargs["messages"][0]["content"]][-1]
+        said = self.ctx["anth"].with_options.return_value.messages.create.call_args.kwargs["messages"][0]["content"]
         self.assertIn("] he asks if it is valid <<his prayer is valid he need not repeat it>> but he must cover next time\n", said)  # a quote can start before its line, and end after it
         self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
-
-    def test_the_asked_case_comes_first(self):
-        """The quick model's order counts for the parts and the opening, and one who rules otherwise is in the opening."""
-        def pick(order):
-            return lambda prompt: order if prompt.startswith("Below are a question and what") else self.mark(prompt)
-        text, _ = self.answer(pick('{"order": [3, "1"], "differs": 0}'))
-        self.assertEqual(app.re.findall(r"(?m)^## (.*)", text), ["Sheikh Three", "Sheikh One", "Sheikh Two"])
-        self.assertTrue(text.startswith("Sheikh 3 says it is valid."), text[:200])
-        for bad in ("no order", '{"order": 5}', '{"order": [9], "differs": 12}'):  # then as they were
-            self.assertEqual(app.re.findall(r"(?m)^## (.*)", self.answer(pick(bad))[0]), ["Sheikh One", "Sheikh Two", "Sheikh Three"], bad)
-        self.assertEqual(app._near_vote([([2, 0, 1], 0), ([2, 1, 0], 1), ([0, 2, 1], 0)], [0, 1, 2]), ([2, 0, 1], 0))
-        self.assertEqual(app._near_vote([([2, 0, 1], 0), ([2, 1, 0], -1)], [0, 1, 2])[1], None)
-        said = [(0, "a"), (1, "b"), (2, "c"), (4, "e"), (0, "a again")]
-        self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], None), [(2, "c"), (1, "b"), (0, "a")])
-        two = app._near_opening([(0, "Dr. Two: If he was able, his heirs pay. Do yours first.")], [0], None)[0][1]
-        self.assertEqual((two, app._own_voice(two)), ("Dr. Two: If he was able, his heirs pay; Do yours first", False))
-        self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 4), [(2, "c"), (1, "b"), (4, "e")])
-        self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 3), [(2, "c"), (1, "b"), (0, "a")])  # nobody wrote a short sentence for him
 
     def test_the_writer_gets_the_words_after_the_last_minute_read(self):
         """A condition can be the first words of a minute the quick model wasn't given."""
@@ -137,6 +115,22 @@ class Near(unittest.TestCase):
         self.desk.prefer = ["three"]
         text, _ = self.answer()
         self.assertLess(text.index("## Sheikh Three"), text.index("## Sheikh One"))
+
+    def test_a_second_sentence_in_an_opening_line_is_kept_to_one(self):
+        text, _ = self.answer(write=lambda *a, **k: (lambda r: (r[0].replace("says it is valid [", "says it is valid. Do yours first. ["), r[1]))(self.write(*a, **k)))
+        self.assertTrue(text.startswith("Sheikh 1 says it is valid; Do yours first. [1]"), text[:200])
+
+    def test_one_who_rules_on_it_is_enough(self):
+        """The others, on a wider rule, stay below the fold and out of the opening."""
+        def write(*a, **k):
+            r, usd = self.write(*a, **k)
+            return "\n## ".join(b if b.startswith("2") else b.replace("FIT 3", "FIT 1") for b in r.split("\n## ")).replace("## 1 | x\nFIT 3", "## 1 | x\nFIT 1"), usd
+        text, _ = self.answer(write=write)
+        opening, first, *rest = text.split("\n\n")
+        self.assertTrue(opening.startswith("Sheikh 2 says it is valid.") and "Sheikh 1" not in opening and "Sheikh 3" not in opening, opening)
+        self.assertTrue(first.startswith("## Sheikh Two"), first)
+        self.assertLess(text.index("\n---\n"), text.index("## Sheikh One"))
+        self.assertEqual(self.answer(write=lambda *a, **k: (self.write(*a, **k)[0].replace("FIT 3", "FIT 1"), 0.03))[0], "")
 
     def test_nothing_is_written_when_few_rule_on_it(self):
         self.assertEqual(self.answer('{"case": 0, "ruling": [], "sure": false}'), ("", 0.003))
@@ -164,68 +158,6 @@ class Near(unittest.TestCase):
         self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
         self.assertAlmostEqual(usd, 0.065)
 
-    def test_each_scholar_alone(self):
-        """The cheap writer has a call for each scholar; one it leaves out is asked for once more, one it gets out of shape is Sonnet's."""
-        asked = []
-
-        def say(two):
-            def reply(prompt):
-                if "NOTES in one line" not in prompt:
-                    return self.mark(prompt)
-                self.assertEqual(prompt.count("(ruling) "), 1)
-                h = app.re.search(r"(?m)^## (\d+) \|", prompt.split("QUESTION: ")[-1])[1]
-                asked.append(h)
-                if h == "2" and two:
-                    return two[min(asked.count("2"), len(two)) - 1].replace("#", "## 2", 1).replace("@", app.re.search(r"\[(\d+)\] \(ruling\)", prompt)[1])
-                return self.write(None, prompt)[0].replace("FIT", "NOTES his words, on this case; POSITION as asked\nFIT", 1)
-            return reply
-
-        def answer(*two, **k):
-            asked.clear()
-            with mock.patch.object(app, "NEAR_WRITER", "quick"):
-                return self.answer(say(two), **k)[0]
-        text = answer()
-        self.assertEqual((text.count("\n## "), sorted(asked), self.ask.call_count), (3, ["1", "2", "3"], 0))
-        self.assertNotIn("NOTES", text)
-        good = "#\nFIT 3\nPOSITION (from NOTES): He says it holds. [@]\nQUOTE @ | his prayer is valid"
-        text = answer("#\nDROP", good)
-        self.assertIn("## Sheikh Two\nHe says it holds. [2]", text)
-        self.assertEqual((sorted(asked), self.ask.call_count), (["1", "2", "2", "3"], 0))
-        self.assertIn("He says it holds", answer(good.replace("He says it holds", "يقول إن صلاته صحيحة"), good))  # the wrong language
-        self.assertIn("He says it holds. [2]\n", answer(good.replace("it holds.", "it holds. He does not mention cars."), good))
-        self.assertIn("## Sheikh Two\nHe says it holds. [2]", answer(good.replace("it holds.", "it holds. He does not mention cars."), "#\nDROP"))  # better than nothing
-        self.assertEqual((answer("#\nDROP").count("\n## "), self.ask.call_count), (2, 0))  # twice unsure of him: not shown
-        self.assertEqual((answer("no form").count("\n## "), self.ask.call_count), (3, 1))
-        self.assertIn("Sheikh Two", self.ask.call_args[0][1])
-        self.assertNotIn("Sheikh One", self.ask.call_args[0][1])
-
-    def test_a_scholar_asked_it_but_called_beside_the_question(self):
-        reply = lambda fit: (f"## 1\nFIT {fit}\nPOSITION: He says it holds, {fit}. [4]\nQUOTE 4 | it holds\nSHORT 1 | One says it holds. [4]", .01)
-        card = lambda mark: (1, "One", f"[4] ({mark}) he may", [4])
-        for mark, fits, fit, calls in (("asked", (1, 2), 2, 2), ("ruling, asked", (1, 1), 1, 2), ("ruling", (1, 2), 1, 1), ("asked", (2, 1), 2, 1)):
-            with mock.patch.object(app, "_near_say", side_effect=[reply(f) for f in fits]) as say:
-                got = app._near_alone(self.ctx, "q", card(mark), "English", False)
-            self.assertEqual((got[0][1]["fit"], say.call_count), (fit, calls))
-
-    def test_another_makers_writer(self):
-        said = lambda text, end="stop": mock.MagicMock(**{"__enter__.return_value": io.BytesIO(app.json.dumps(
-            {"usage": {"prompt_tokens": 1000, "completion_tokens": 200}, "choices": [{"finish_reason": end, "message": {"content": text}}]}).encode())})
-        busy = app.urllib.error.HTTPError("u", 429, "busy", {}, None)
-        with mock.patch.dict(app.os.environ, {"AI_GATEWAY_API_KEY": "k"}), mock.patch.object(app, "NEAR_WRITER", "openai/gpt-6.1-terra"), mock.patch.object(app.time, "sleep"), \
-                mock.patch.object(app.urllib.request, "urlopen", side_effect=[busy, said("DROP"), said("half a", "length"), app.urllib.error.HTTPError("u", 402, "no credit", {}, None)]) as ask:
-            self.assertEqual(app._near_say(self.ctx, "p"), ("DROP", 0.002))
-            self.assertEqual(app._near_say(self.ctx, "p")[0], "")
-            with self.assertRaises(app.urllib.error.HTTPError):  # Sonnet writes then
-                app._near_say(self.ctx, "p")
-            self.assertEqual(app.json.loads(ask.call_args[0][0].data)["providerOptions"]["gateway"], {"zeroDataRetention": True, "disallowPromptTraining": True})
-            ask.side_effect = [said("a"), said("")]
-            app._near_say(self.ctx, "the rules\n\nQUESTION: q")
-            app._near_warm(self.ctx, "English")
-            one, warm = [app.json.loads(c[0][0].data) for c in ask.call_args_list[-2:]]
-            self.assertEqual([x["text"] for x in one["messages"][0]["content"]], ["the rules", "\n\nQUESTION: q"])
-            self.assertTrue("prewarm" not in one["prompt_cache_options"] and warm["prompt_cache_options"]["prewarm"])
-            self.assertTrue(app.NEAR_WRITE_ALONE.format(language="English", q="q", cards="c").startswith(warm["messages"][0]["content"][0]["text"] + "\n\nQUESTION: q"))
-
     def test_quotes(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
         parts = [{"whole": f"He rules {i}. [{i}]", "lines": {7: "nothing here at all", 9: words}, "marked": {7: "nothing here at all", 9: f"<<{words}>>"}, "on": {}} for i in range(6)]
@@ -240,33 +172,6 @@ class Near(unittest.TestCase):
                 self.assertEqual((app._near_quotes(self.ctx, "q", parts[:1], "English")[0], create.call_count), ({}, 2))
             create = self.picks(f"1 | 9 | {good} | T1")
             self.assertEqual(app._near_quotes(self.ctx, "q", parts, "Arabic")[0][0], (9, good, "-"))
-
-    def test_another_makers_quotes(self):
-        good = "it is valid if he can not stand"
-        parts = [{"whole": "He rules. [9]", "lines": {9: f"he said {good} and went on"}, "marked": {9: good}, "on": {}}]
-        with mock.patch.dict(app.os.environ, {"AI_GATEWAY_API_KEY": "k"}), mock.patch.object(app, "claude_cost", return_value=0.001):
-            with mock.patch.object(app, "_near_say", return_value=(f"1 | 9 | {good} | T", .01)) as say:
-                self.assertEqual(app._near_quotes(self.ctx, "q", parts, "English")[0][0][2], "T")
-                self.assertEqual(say.call_args[0][3], app.NEAR_QUOTE_MODEL)
-            create = self.picks(f"1 | 9 | {good} | S")
-            with mock.patch.object(app, "_near_say", side_effect=app.urllib.error.HTTPError("u", 402, "no credit", {}, None)):  # Sonnet then
-                self.assertEqual(app._near_quotes(self.ctx, "q", parts, "English")[0][0][2], "S")
-            self.assertTrue(create.called)
-
-    def test_what_he_was_speaking_of(self):
-        case = "prayer in general"
-        for said, told in (("He says one may pray in shoes. [1][2]", "Speaking of prayer in general, he says one may pray in shoes. [1][2]"),
-                           ("Shaykh Dr. X al-Y says one may pray in shoes", "Shaykh Dr. X al-Y, speaking of prayer in general, says one may pray in shoes"),
-                           ("Explained at length: one may pray in shoes. [1]", "Explained at length: one may pray in shoes (he was speaking of prayer in general). [1]"),
-                           ("Asked about Dhuhr outside school, he says it is valid. [1]",) * 2, ("Of ordinary prayer, he says it is valid. [1]",) * 2):
-            self.assertEqual(app._near_of(said, case, False), told)
-        self.assertEqual(app._near_of("He says so. [1]", "", False), "He says so. [1]")
-        self.assertEqual(app._near_of("يقول إن الصلاة صحيحة. [1]", "الصلاة عموما", True), "يقول إن الصلاة صحيحة (وكلامه عن: الصلاة عموما). [1]")
-        self.assertEqual(app._near_of("سئل عن الصلاة في الحديقة، فقال: صحيحة. [1]", "الصلاة عموما", True), "سئل عن الصلاة في الحديقة، فقال: صحيحة. [1]")
-        part = "## 4\nNOTES x [1]\nNAME Shaykh X\nFIT 2\nCASE {}\nPOSITION He says it is valid. [1]\nQUOTE 1-1 | it is valid\n\nSHORT 4 | Shaykh X says it is valid."
-        for case, of in (("prayer in general", True), ("SAME", False), ("Same.", False), ("", False)):
-            parts, shorts = app._near_parts(part.format(case), [(4, "Shaykh X", "", [1])], False)
-            self.assertEqual(("speaking of" in parts[4]["position"].lower(), "speaking of" in shorts[0][1]), (of, of))
 
     def quoted(self, line, *replies, key=""):
         """One ruling's quote when the models reply with these, one after the other: (quote, the prompts)."""
@@ -402,6 +307,11 @@ class OneWriter(unittest.TestCase):
             self.assertEqual(self.desk.shown, [])
         with mock.patch("builtins.print"), self.assertRaisesRegex(RuntimeError, "a writer each"):
             self.answer("", mock.Mock(side_effect=TimeoutError()))
+
+    def test_no_writer_each_when_too_few_rule_on_it(self):
+        one = self.GOOD.split("## 2")[0] + "KIND practical"
+        self.assertEqual(self.answer(one)[0], "")
+        self.assertIn("too few rule on it for the panel", [x for x, _ in self.timing])
 
     def test_a_starred_scholar_left_out_is_named(self):
         self.found["first"] = [app._head_who(self.ctx, self.pool[0])]

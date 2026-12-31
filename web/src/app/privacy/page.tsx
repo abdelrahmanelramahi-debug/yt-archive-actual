@@ -46,10 +46,7 @@ export default function PrivacyPage() {
       <h2>How your questions are processed</h2>
       <p>
         To produce an answer, your question is sent to our search service and to an AI provider
-        (Anthropic&rsquo;s Claude) which generates the answer from the relevant transcript excerpts. Parts of the
-        answer are written by an OpenAI model, which we reach through Vercel&rsquo;s AI Gateway: your question and
-        the excerpts go there without your name or email, on a setting under which neither company keeps them
-        or trains on them. To find
+        (Anthropic&rsquo;s Claude) which generates the answer from the relevant transcript excerpts. To find
         passages that match its meaning, and not only its words, the text of your search also goes to Google
         (the Gemini API), without your name or email. Under its terms Google doesn&rsquo;t use it to improve its
         products, and keeps it for a limited time to detect misuse. Please
@@ -76,7 +73,7 @@ export default function PrivacyPage() {
         Authentication). Your saved history is readable only by your own signed-in account, except an answer you
         choose to share: anyone with its link can read that one until you stop sharing it. We do not sell
         your data or share it with anyone except the providers needed to run the service (Google Firebase
-        and the Gemini API, Anthropic, OpenAI, and Vercel and our other hosting providers).
+        and the Gemini API, Anthropic, and our hosting providers).
       </p>
 
       <h2>Keeping and deleting your data</h2>
