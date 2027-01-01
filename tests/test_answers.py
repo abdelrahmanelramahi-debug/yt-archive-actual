@@ -253,6 +253,15 @@ class Near(unittest.TestCase):
         self.assertEqual(self.quoted(line, f"1 | 3 | {second}", key=key)[0], second)
         self.assertEqual(self.quoted(line, f"1 | 3 | {first}", key="words that he never said")[0], first)  # not his: no matter
 
+    def test_a_quote_that_starts_just_after_a_negation_is_looked_at_again(self):
+        line = "هذه العباده ما وردت عن النبي ولا عن الصحابه ولا عن السلف الصالح من بعدهم"
+        whole, cut = line.split(" ", 2)[2], line.split(" ", 3)[3]
+        said, prompts = self.quoted(line, f"1 | 3 | {cut}", f"1 | 3 | {whole}")
+        self.assertEqual(said, whole)
+        self.assertIn('the word just before it is "ما"', prompts[1])
+        self.assertEqual(self.quoted(line, f"1 | 3 | {cut}", f"1 | 3 | {cut}")[0], cut)  # it didn't belong
+        self.assertEqual(len(self.quoted(line, f"1 | 3 | {whole}")[1]), 1)
+
     def test_a_long_quote_only_when_a_second_try_is_long_too(self):
         long, short = " ".join(f"word{i}" for i in range(80)), " ".join(f"word{i}" for i in range(20))
         said, prompts = self.quoted(long, f"1 | 3 | {long}", f"1 | 3 | {short}")
