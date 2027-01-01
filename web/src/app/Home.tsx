@@ -230,7 +230,6 @@ function lightSource(s: Source) {
 type Channel = { slug: string; name: string; kind: string; en?: string; ar?: string; videos?: number; shared?: boolean };
 // someone to search: a person, or (person: false) a channel that isn't one person's
 type Speaker = { id: string; person: boolean; main: string | null; name: string; en?: string; ar?: string; slugs: string[]; videos: number };
-type Mode = { id: string; label: string };
 
 // A channel's display name in the current interface language: the admin override for that language,
 // then the other language's override, then the brain's own name.
@@ -400,27 +399,6 @@ function ThemeSelector() {
           ))}
         </div>
       )}
-    </div>
-  );
-}
-
-// Depth selector: Quick / Standard / Deep.
-function ModePicker({ modes, mode, onChange }: { modes: Mode[]; mode: string; onChange: (id: string) => void }) {
-  const { t } = useLang();
-  if (!modes.length) return null;
-  return (
-    <div className="inline-flex shrink-0 rounded-lg border border-line bg-raised/60 p-0.5 text-[12px]">
-      {modes.map((m) => (
-        <button
-          key={m.id}
-          type="button"
-          onClick={() => onChange(m.id)}
-          aria-pressed={mode === m.id}
-          className={`whitespace-nowrap rounded-md px-2.5 py-1 transition ${mode === m.id ? "bg-accent/12 font-medium text-accent" : "text-faint hover:text-ink"}`}
-        >
-          {t(`mode.${m.id}`)}
-        </button>
-      ))}
     </div>
   );
 }
@@ -639,115 +617,12 @@ function SpeakerPicker({
   );
 }
 
-// Compact depth selector holding the depths and the explainer. Opens up above the ask
-// bar on the phone landing; opens down once the controls sit at the top (after a question is asked).
-function ModeDropup({
-  modes,
-  mode,
-  onChange,
-  dropUp = true,
-}: {
-  modes: Mode[];
-  mode: string;
-  onChange: (id: string) => void;
-  dropUp?: boolean;
-}) {
-  const { t } = useLang();
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
-  const current = modes.find((m) => m.id === mode) ?? modes.find((m) => m.id === "deep");
-
-  useClickAway(open, ref, () => setOpen(false));
-
-  if (!modes.length) return null;
-  return (
-    <div className="relative" ref={ref}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="inline-flex items-center gap-2 rounded-xl border border-line bg-raised/70 px-3 py-1.5 text-[13px] font-medium text-ink transition hover:border-line2"
-      >
-        {current ? t(`mode.${current.id}`) : ""}
-        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" aria-hidden className="text-faint">
-          <path d={dropUp ? "m6 15 6-6 6 6" : "m6 9 6 6 6-6"} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      </button>
-      {open && (
-        <div
-          className={`absolute right-0 z-30 w-64 rounded-xl border border-line bg-raised p-1.5 ${
-            dropUp
-              ? "bottom-full mb-1.5 shadow-[0_-16px_40px_-16px_rgba(35,33,27,0.4)]"
-              : "top-full mt-1.5 shadow-[0_16px_40px_-16px_rgba(35,33,27,0.4)]"
-          }`}
-        >
-          {modes.map((m) => (
-            <button
-              key={m.id}
-              type="button"
-              onClick={() => {
-                onChange(m.id);
-                setOpen(false);
-              }}
-              className={`flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-1.5 text-[13px] transition ${
-                mode === m.id ? "bg-accent/10 text-accent" : "text-ink hover:bg-paper"
-              }`}
-            >
-              <span className="font-medium">{t(`mode.${m.id}`)}</span>
-              <span className="text-faint">{t(`depth.when.${m.id}`)}</span>
-            </button>
-          ))}
-          <p className="mt-1.5 border-t border-line px-2.5 pt-2 text-[12px] leading-relaxed text-muted">
-            {t("depth.note")}
-          </p>
-        </div>
-      )}
-    </div>
-  );
-}
-
 // A single headline figure, for the scale strip on the landing page.
 function Stat({ n, label }: { n: string; label: string }) {
   return (
     <div>
       <div className="font-serif text-[1.5rem] font-medium leading-none tracking-tight text-ink sm:text-[1.8rem]">{n}</div>
       <div className="mt-1.5 text-xs text-faint">{label}</div>
-    </div>
-  );
-}
-
-// Collapsible explainer for the depth modes, under the picker.
-function ModeExplainer({ modes }: { modes: Mode[] }) {
-  const { t } = useLang();
-  const [open, setOpen] = useState(false);
-  if (!modes.length) return null;
-  return (
-    <div className="mt-2">
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        className="inline-flex items-center gap-1.5 text-xs text-muted transition hover:text-ink"
-      >
-        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" aria-hidden>
-          <circle cx="12" cy="12" r="9" stroke="currentColor" strokeWidth="1.6" />
-          <path d="M12 11v5M12 8h.01" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-        </svg>
-        {t("depth.title")}
-      </button>
-      {open && (
-        <div className="fade-up mt-2 max-w-md rounded-xl border border-line bg-raised/60 p-3.5 text-[13px] leading-relaxed">
-          <p className="text-ink">
-            {t("depth.note")}
-          </p>
-          <div className="mt-2.5 space-y-1.5">
-            {modes.map((m) => (
-              <div key={m.id} className="flex items-baseline gap-2">
-                <span className="w-[4.5rem] shrink-0 font-medium text-ink">{t(`mode.${m.id}`)}</span>
-                <span className="text-muted">{t(`depth.when.${m.id}`)}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 }
@@ -766,7 +641,6 @@ export default function Home() {
   const [usedToday, setUsedToday] = useState(0);
   const [dailyCap, setDailyCap] = useState(DAILY_CAP); // per-account; an admin can raise it
   const [channels, setChannels] = useState<Channel[]>([]);
-  const [modes, setModes] = useState<Mode[]>([]);
   const [speakers, setSpeakers] = useState<Speaker[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set()); // speaker ids
   const [favourites, setFavourites] = useState<string[]>([]); // speaker ids this account starred, first starred first
@@ -775,7 +649,6 @@ export default function Home() {
   const [reconnecting, setReconnecting] = useState(false); // the answer being written lost its connection
   const [limitHit, setLimitHit] = useState(false); // the error shown is the daily limit: asking again won't help
   const [undo, setUndo] = useState<ChatDoc | null>(null); // the question just deleted
-  const [mode, setMode] = useState("standard");
   const [answerStyle, setAnswerStyle] = useState<AnswerStyle>(NEW); // the displayed answer's style
   const [streamSrcs, setStreamSrcs] = useState<Source[]>([]); // "moments" style: sources that came so far
   const [clips, setClips] = useState<Clip[]>([]); // the first moments found, shown until the answer starts
@@ -1165,7 +1038,7 @@ export default function Home() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user, user?.isAnonymous, authLoading]);
 
-  // load the channel list + depth modes for the pickers, once signed in. The token lets the server
+  // load the channel and speaker lists for the picker, once signed in. The token lets the server
   // hide admin-hidden channels from non-admins.
   useEffect(() => {
     if (!user) return;
@@ -1188,8 +1061,6 @@ export default function Home() {
           /* unreadable: everyone */
         }
         setSelected(new Set(kept.length ? kept : sps.map((s) => s.id)));
-        if (Array.isArray(d.modes) && d.modes.length) setModes(d.modes);
-        if (d.default_mode) setMode(d.default_mode);
         if (typeof d.total_moments === "number" && typeof d.total_videos === "number") {
           setTotals({ moments: d.total_moments, videos: d.total_videos });
         }
@@ -1237,7 +1108,7 @@ export default function Home() {
       return;
     }
     const headers = { "Content-Type": "application/json", Authorization: `Bearer ${token}` };
-    const payload = { question: text, mode, speakers: useSubset ? [...selected] : undefined, searched };
+    const payload = { question: text, speakers: useSubset ? [...selected] : undefined, searched };
     try {
       await streamAnswer(run, text, payload, headers, searched);
     } catch {
@@ -1688,17 +1559,11 @@ export default function Home() {
                   {speakers.length > 0 && (
                     <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={pickSpeakers} favourites={favourites} onStar={star} compact dropUp={landing || !!turns} />
                   )}
-                  <ModeDropup
-                    modes={modes}
-                    mode={mode}
-                    onChange={setMode}
-                    dropUp={landing || !!turns}
-                  />
                 </div>
               </div>
 
-              {/* desktop landing only: channel + scope (left); depth + explainer (right) */}
-              <div className={landing ? "mb-3 hidden gap-3 lg:flex lg:items-end lg:justify-between" : "hidden"}>
+              {/* desktop landing only: whose talks are searched */}
+              <div className={landing ? "mb-3 hidden gap-3 lg:flex lg:items-end" : "hidden"}>
                 <div className="flex flex-col items-start gap-2">
                   {noneSelected ? (
                     <p className="text-[13px] text-danger">{t("controls.pickOne")}</p>
@@ -1708,10 +1573,6 @@ export default function Home() {
                     </p>
                   )}
                   {speakers.length > 0 && <SpeakerPicker speakers={speakers} channels={channels} selected={selected} onChange={pickSpeakers} favourites={favourites} onStar={star} />}
-                </div>
-                <div className="flex flex-col items-end gap-2">
-                  <ModeExplainer modes={modes} />
-                  <ModePicker modes={modes} mode={mode} onChange={setMode} />
                 </div>
               </div>
 
