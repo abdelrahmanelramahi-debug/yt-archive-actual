@@ -269,12 +269,13 @@ class RepeatCounter(unittest.TestCase):
         import server
         rng = np.random.RandomState(1)
         a, b = rng.standard_normal((2, 768))
-        vecs = {"can i pray sitting": a, "may i sit to pray": a + 0.1 * b, "is cologne allowed": b}
+        vecs = {"Can I pray sitting?": a, "can i pray  sitting": a + 0.01 * b, "May I sit to pray?": a + 0.1 * b, "Is cologne allowed?": b}
         with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
                 mock.patch.object(server, "REPEATS_PATH", Path(tmp) / "r.db"), \
                 mock.patch.object(server.brain, "_ar_query_vecs", lambda qs: np.stack([vecs[q] for q in qs])):
             self.assertIsNone(server._count_repeat("Can I pray sitting?"))
-            self.assertEqual(server._count_repeat("can i pray  sitting"), 0)
+            self.assertLess(server._count_repeat("can i pray  sitting"), 5)
+            self.assertEqual(server._count_repeat("answered from the cache, so no vector is asked for", saved=True), 0)
             self.assertLess(server._count_repeat("May I sit to pray?"), 25)
             self.assertGreater(server._count_repeat("Is cologne allowed?"), 90)
             kept = (Path(tmp) / "r.db").read_bytes().lower()
@@ -282,8 +283,8 @@ class RepeatCounter(unittest.TestCase):
 
     def test_only_visitors_are_counted_and_trouble_is_quiet(self):
         import server
-        with mock.patch.object(server.brain, "answer_question_stream", lambda *a, **k: iter([("empty", None)])), \
-                mock.patch.object(server, "_cache_get", lambda *a: None), mock.patch.object(server, "_count_repeat") as count:
+        with mock.patch.object(server.brain, "answer_question_stream", lambda *a, **k: iter([("done", {"usd": 0, "coverage": {}})])), \
+                mock.patch.object(server.brain, "add_spend"), mock.patch.object(server, "_cache_get", lambda *a: None), mock.patch.object(server, "_count_repeat") as count:
             for flag in (False, True):
                 job = server._start_job({}, "q?", server.AskRequest(question="q?"), "u", count=flag)
                 list(server._follow(job, 0))
@@ -293,7 +294,7 @@ class RepeatCounter(unittest.TestCase):
                     time.sleep(0.02)
                 self.assertEqual(count.called, flag)
         saved = {"answer": "a", "sources": [], "coverage": {}}
-        for hit, stream, counted in ((saved, None, True), (None, lambda *a, **k: 1 / 0, False)):  # from the cache: a repeat; failed: not one
+        for hit, stream, counted in ((saved, None, True), (None, lambda *a, **k: 1 / 0, False), (None, lambda *a, **k: iter([("empty", None)]), False)):  # from the cache: a repeat; failed or empty: not one
             with mock.patch.object(server, "_cache_get", lambda *a: hit), mock.patch.object(server.brain, "answer_question_stream", stream), \
                     mock.patch.object(server, "_count_repeat") as count:
                 job = {"id": "j", "events": [], "done": False, "cond": server.threading.Condition(), "count": True}

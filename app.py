@@ -8352,6 +8352,7 @@ def _near_alone(ctx, q, card, language, arabic):
             if got[1]:  # not his words: asked again, it might only call them his
                 break
     return best, [], usd
+_NEGATIONS = set("ما لا لم لن ليس ليست غير وما ولا ولم ولن وليس فما فلا فلم فليس".split())
 
 
 def _near_quotes(ctx, q, parts, language):
@@ -8425,6 +8426,9 @@ def _near_quotes(ctx, q, parts, language):
                     wrong[i] = f"it had {size} words, and 10 to 40 are wanted" + ("; keep to the ones that decide it" if size > most else "")
                 elif undecided:
                     wrong[i] = f'it was "{words}", without the words that decide it'
+                elif not again and (cut := [*lines.get(next((k for k in on if on[k] == line), None), "").split(),
+                                            *across(parts[i])[line].split(words)[0].split()][-1:]) and cut[0] in _NEGATIONS:
+                    wrong[i] = f'the word just before it is "{cut[0]}": start with that word if it belongs to what he says here, otherwise give the same words again'
                 else:
                     wrong.pop(i, None)
         return out, usd

@@ -255,24 +255,28 @@ def _fingerprint(vec):
     return np.packbits(planes @ np.asarray(vec, dtype=np.float64) > 0).tobytes()
 
 
-def _count_repeat(q):
+def _count_repeat(q, saved=False):
     """Adds one question to the totals, and prints them now and then. Returns how many of the 256 signs differ from the nearest
-    earlier question's (0 = the same words), or None for the first one or on any trouble."""
+    earlier question's (0 = as good as the same words; always so for an answer given again from the cache), or None for the first one or on any trouble."""
     import random
     import sqlite3
     try:
-        vecs = brain._ar_query_vecs([_norm_question(q)]) if brain.need_key("GEMINI_API_KEY") else None
-        if vecs is None:
-            return None
-        new = _fingerprint(vecs[0])
+        new = None
+        if not saved:  # answered from the cache: the same words as before, and no vector is at hand
+            vecs = brain._ar_query_vecs([q]) if brain.need_key("GEMINI_API_KEY") else None  # the search's own vector: no second request
+            if vecs is None:
+                return None
+            new = _fingerprint(vecs[0])
         with _REPEATS_LOCK:
             con = sqlite3.connect(REPEATS_PATH, timeout=10)
             try:
                 con.execute("CREATE TABLE IF NOT EXISTS prints (id INTEGER PRIMARY KEY, p BLOB UNIQUE)")
                 con.execute("CREATE TABLE IF NOT EXISTS totals (signs INTEGER PRIMARY KEY, n INTEGER)")
-                n = int.from_bytes(new, "big")
-                near = min(((n ^ int.from_bytes(p, "big")).bit_count() for p, in con.execute("SELECT p FROM prints")), default=None)
-                con.execute("INSERT OR IGNORE INTO prints VALUES (?,?)", (random.getrandbits(62), new))
+                near = 0
+                if new:
+                    n = int.from_bytes(new, "big")
+                    near = min(((n ^ int.from_bytes(p, "big")).bit_count() for p, in con.execute("SELECT p FROM prints")), default=None)
+                    con.execute("INSERT OR IGNORE INTO prints VALUES (?,?)", (random.getrandbits(62), new))
                 con.execute("INSERT INTO totals VALUES (?,1) ON CONFLICT(signs) DO UPDATE SET n=n+1", (-1 if near is None else near,))
                 con.commit()
                 totals = dict(con.execute("SELECT signs, n FROM totals ORDER BY signs"))
@@ -316,7 +320,7 @@ def _run_job(job, ctx, q, req):
                 put("source", s)
             put("done", {"coverage": hit["coverage"], "cost_usd": 0.0, "cached": True,
                          "relevant": hit.get("relevant") or []})
-            answered = True
+            answered = "saved"
             return
         text, sources = [], []
         for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, channel_names=req.channel_names,
@@ -333,7 +337,6 @@ def _run_job(job, ctx, q, req):
                 put("source", payload)
             elif kind == "empty":
                 put("empty", {})
-                answered = True
             elif kind == "done":
                 answered = True
                 brain.add_spend("claude", payload["usd"], "web question")
@@ -350,7 +353,7 @@ def _run_job(job, ctx, q, req):
             job["done"] = True
             job["cond"].notify_all()
         if job.get("count") and answered:  # after the answer, so nobody waits for it; one that failed is asked again, which is no repeat
-            _count_repeat(q)
+            _count_repeat(q, answered == "saved")
 
 
 def _start_job(ctx, q, req, uid, count=False):
