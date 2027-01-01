@@ -103,13 +103,13 @@ class Near(unittest.TestCase):
         """The quick model's order counts for the parts and the opening, and one who rules otherwise is in the opening."""
         def pick(order):
             return lambda prompt: order if prompt.startswith("Below are a question and what") else self.mark(prompt)
-        text, _ = self.answer(pick('{"order": [3, "1"], "differs": 0}'))
+        text, _ = self.answer(pick('{"order": [3, "1"], "others": []}'))
         self.assertEqual(app.re.findall(r"(?m)^## (.*)", text), ["Sheikh Three", "Sheikh One", "Sheikh Two"])
         self.assertTrue(text.startswith("Sheikh 3 says it is valid."), text[:200])
-        for bad in ("no order", '{"order": 5}', '{"order": [9], "differs": 12}'):  # then as they were
+        for bad in ("no order", '{"order": 5}', '{"order": [9], "others": [12]}'):  # then as they were
             self.assertEqual(app.re.findall(r"(?m)^## (.*)", self.answer(pick(bad))[0]), ["Sheikh One", "Sheikh Two", "Sheikh Three"], bad)
-        self.assertEqual(app._near_vote([([2, 0, 1], 0), ([2, 1, 0], 1), ([0, 2, 1], 0)], [0, 1, 2]), ([2, 0, 1], 0))
-        self.assertEqual(app._near_vote([([2, 0, 1], 0), ([2, 1, 0], -1)], [0, 1, 2])[1], None)
+        self.assertEqual(app._near_vote([([2, 0, 1], {0}), ([2, 1, 0], {1}), ([0, 2, 1], {2, 1})], [0, 1, 2]), ([2, 0, 1], 0))  # the third began from the other side
+        self.assertEqual(app._near_vote([([2, 0, 1], {0}), ([2, 1, 0], set())], [0, 1, 2])[1], None)
         said = [(0, "a"), (1, "b"), (2, "c"), (4, "e"), (0, "a again")]
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], None), [(2, "c"), (1, "b"), (0, "a")])
         two = app._near_opening([(0, "Dr. Two: If he was able, his heirs pay. Do yours first.")], [0], None)[0][1]
@@ -196,6 +196,12 @@ class Near(unittest.TestCase):
         self.assertEqual((part["fit"], part["quote"], part["position"], short), (2, [4, 5], "Of travel, he says it is valid. [5]", "Of travel, Sheikh A says it is valid. [5]"))
         self.assertEqual(one("He says it is valid.", person=False)[1], "Sheikh B says it is valid. [5]")
         self.assertEqual(one("شارحا «الزاد»، يقول: تصح صلاته.", True)[1], "شارحا «الزاد»، يقول Sheikh A: تصح صلاته. [5]")
+        more = lambda said, arabic=False: one(f"{said}\nMORE 6 better not to; 99 no such piece; no number", arabic)
+        part, short = more("He says it is valid. Elsewhere he says it is better not to.")
+        self.assertEqual((part["position"], short), ("He says it is valid. [5] Elsewhere he says it is better not to. [6]", "Sheikh A says it is valid. Elsewhere he says it is better not to. [5] [6]"))
+        self.assertEqual(more("يقول إنها تصح، ويقول في موضع آخر إن تركها أولى.", True)[0]["position"], "يقول إنها تصح [5]، ويقول في موضع آخر إن تركها أولى. [6]")
+        self.assertEqual(more("He says it is valid.")[0]["position"], "He says it is valid. [5] [6]")
+        self.assertEqual(one("He says it is valid.\nMORE -")[0]["position"], "He says it is valid. [5]")
         self.assertIsNone(one("It is valid."))
         lines = {"lines": {9: "so it is valid if he could not find water and then"}, "on": {}, "n": 9, "told": "It is valid if he found none"}
         self.assertEqual(app._near_said({**lines, "said": "it is valid if he could not find water"}, False), (9, "it is valid if he could not find water", "It is valid if he found none"))
