@@ -8022,6 +8022,14 @@ def _near_linked(sentence, parts, line, first):
     return out
 
 
+def _near_named(text, name):
+    """An opening sentence with its scholar's name, where the writer left it out: "He says ..." first in an answer is nobody's, and after another's sentence it passes for his."""
+    nobody = re.match(r"He (?!who\b)(?=\w)|(?=(?:يقول|يرى|قال)\s)", text)
+    if not nobody or any(w in text for w in name.split() if len(w) > 2 and w not in ("Shaykh", "Sheikh", "Dr.", "bin", "الشيخ", "الدكتور", "أ.د.")):
+        return text
+    return name + (" " if nobody[0] else ": ") + text[nobody.end():]
+
+
 def _near_answer(ctx, q, desk, timing):
     """The whole answer this way: (its text, usd), the text "" when too few scholars rule on the question or something is missing."""
     t, steps = time.monotonic(), []
@@ -8106,7 +8114,7 @@ def _near_answer(ctx, q, desk, timing):
         places = {h: keep.index(i) for h, i in places.items() if i in keep}
         parts = [parts[i] for i in keep]
     shorts = [x[k] for k in (0, 1) for x in [[s for s in said if s[0] in places] for _, said, _ in done] if len(x) > k][:3]
-    shorts = [(h, s.rstrip() + ("" if s.rstrip()[-1:] in ".!?؟" else ".")) for h, s in shorts]
+    shorts = [(h, _near_named(s.rstrip() + ("" if s.rstrip()[-1:] in ".!?؟" else "."), parts[places[h]]["name"])) for h, s in shorts]
     seen = {h: (text, numbers) for h, _, text, numbers in cards}
     t = time.monotonic()
     with ThreadPoolExecutor(max_workers=1) as ex:  # beside the quotes, so nobody waits for it
