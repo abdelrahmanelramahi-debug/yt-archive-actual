@@ -350,6 +350,13 @@ class Near(unittest.TestCase):
         def unwritten(ctx, prompt, *a, **k):
             text, usd = self.write(ctx, prompt)
             return app.re.sub(r"(?s)## 2 \|.*?(?=## |\Z)", "", text), usd
+
+        def unquoted(prompt):
+            return "nothing" if "RULING: " in prompt else self.mark(prompt)
+        self.assertFalse(kept(pick=unquoted))
+        text, _ = self.answer(pick=unquoted)
+        self.assertNotIn("\n> ", text)  # raw lines may be another's words: the links stand alone
+        self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]", text)
         for people in (3, 2):
             self.assertTrue(kept(people=people))
             self.assertTrue(kept(pick=silent, people=people))

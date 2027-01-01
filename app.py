@@ -7359,7 +7359,7 @@ def _panel_numbers(p):
 def _panel_section(ctx, q, p, full):
     """A writer's part as it stands on the page; without `full`, no points under the quote."""
     general = {"English": " (A general rule of his.)", "Arabic": " (قاعدة عامة عنده.)"}.get(_agent_language(ctx, q), "")
-    out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), "", f"> {p['quote']} [{p['n']}]"]
+    out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), *(["", f"> {p['quote']} [{p['n']}]"] if p["quote"] else [])]  # without words of his that hold the ruling, its links stand alone
     same = bool(re.search(r"[؀-ۿ]", p["quote"])) == bool(re.search(r"[؀-ۿ]", p.get("meaning", "")))
     if p.get("meaning", "-").strip() not in ("", "-") and not same:  # in the quote's own language it would be a rewording set as his words
         out.append(f"> {p['meaning']}")
@@ -8137,8 +8137,9 @@ def _near_answer(ctx, q, desk, timing):
         quotes, cost = _near_quotes(ctx, q, parts, language)
         found, more = finding.result() if finding else ([], 0.0)
     usd += cost + more
-    for i, p in enumerate(parts):  # without one, the start of the words the ruling rests on
-        p["n"], p["quote"], p["meaning"] = quotes.get(i) or (p["n"], " ".join(p["quote"].split()[:30]), "-")
+    desk.thin = desk.thin or len(quotes) < len(parts) / 2  # the call failed, rather than one scholar's words
+    for i, p in enumerate(parts):  # where no try held the ruling, none: the start of his lines may be another voice, or say something else
+        p["n"], p["quote"], p["meaning"] = quotes.get(i) or (p["n"], "", "-")
     timing.append((f"quotes, {len(quotes)} of {len(parts)} ${cost:.3f}, links for {sum(map(bool, found))} of {len(shorts)} opening sentences ${more:.3f}", time.monotonic() - t))
     opening = []
     for (h, x), linked in zip(shorts, found):
