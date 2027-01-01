@@ -5889,6 +5889,11 @@ def _people(ctx, channels, names):
     return sorted(out, key=lambda p: -p[3])
 
 
+def _sons(name):
+    """Whose son a name says he is: "Aziz bin Farhan" -> {farhan}."""
+    return set(re.findall(r"(?<!\w)(?:ibn|bin|ا?بن) (\w+)", norm_text(name).replace("_", " ")))
+
+
 def mcp_sheikhs(ctx, asked, channels, names):
     """The speaker ids for the sheikhs a connector call names, as the user put them (English or Arabic) or
     by id: (ids, or None when it names none; error text or None). A name that fits nobody, or several
@@ -5907,6 +5912,8 @@ def mcp_sheikhs(ctx, asked, channels, names):
             found = ([p for p, forms in known if want in forms]                   # the very name
                      or [p for p, forms in known if any(want <= f for f in forms)]  # part of it
                      or [p for p, forms in known if any(len(f) > 1 and f <= want for f in forms)])  # more than it
+            # Ibn Taymiyyah isn't Abu Taymiyyah, nor Ibn Umar Umar al-Umar: "son of X" fits only a name that says so too
+            found = [p for p in found if _sons(a) <= _sons(p[1]) | _sons(p[2])]
         if len(found) != 1:
             said = f'"{a}" could be any of these' if found else f'Nobody in the archive goes by "{a}"'
             return None, (f"{said}. Nothing was searched. Call again with the right id in sheikhs (id | name | videos):\n"
@@ -6379,8 +6386,11 @@ def _mcp_quotes(ctx, args, channels, names):
     allowed = set(channels) if channels is not None else None
     videos, blocks, places, clashes = {}, [], [], []
     for i, q in enumerate(asked, 1):
-        vid, quote = _mcp_video_id(q.get("video_id")), str(q.get("quote") or "").strip()[:2000]
+        vid, quote = _mcp_video_id(q.get("video_id")), str(q.get("quote") or "").strip()
         entry = by_vid.get(vid)
+        if len(quote) > 2000:
+            blocks.append(f"[{i}] NOT CHECKED: too long. Give it in parts of at most 2,000 characters.")
+            continue
         if entry is None or (allowed is not None and entry[2] not in allowed):
             blocks.append(f"[{i}] NOT CHECKED: that video isn't in the archive.")
             continue
@@ -6392,17 +6402,23 @@ def _mcp_quotes(ctx, args, channels, names):
         if not parts or not said or sum(len(p) for p in parts) < 3:
             blocks.append(f"[{i}] NOT CHECKED: give at least three words of the quote.")
             continue
-        lines, worst, spots = [], 1.0, []
+        lines, worst, spots, heard = [], 1.0, [], []
         for p in parts:
             a, b, share = _find_words(p, said)
+            if said[a:b] != p:  # all its words in order, with one of his left out between them: that can be the "not"
+                share = min(share, .99)
             worst = min(worst, share)
+            heard += shown[a:b]
             if share >= MCP_QUOTE_CLOSE:
                 spots.append(times[a])
                 places.append((i, vid, times[a]))
                 clashes += [(i, *x) for x in _copy_clashes(ctx, videos, vid, a, b, allowed)]
                 at = max(0, int(times[a]) - MCP_QUOTE_LEAD)
                 lines.append(f"{link(vid, at)}" + ("" if share == 1 else "\nThe transcript says: " + " ".join(shown[a:b])))
-        if worst == 1:
+        amounts = lambda x: re.findall(r"\d+(?:[.,/٫٬]\d+)*[%٪]?", x)  # the words are compared without signs, so 1/2 passes for 1.2
+        if worst == 1 and amounts(re.sub(r"\(t=\d+\)", " ", quote)) != amounts(" ".join(heard)):
+            verdict = "DIFFERS: a number isn't as in the transcript, which says: " + " ".join(heard)
+        elif worst == 1:
             verdict = "EXACT: these words are in the transcript."
         elif worst >= MCP_QUOTE_CLOSE:
             verdict = "DIFFERS: quote the transcript's words instead of these."

@@ -917,6 +917,24 @@ class Quotes(unittest.TestCase):
         self.assertNotIn("word26 ", text)
         self.assertNotIn("word34 ", text)
 
+    def test_a_word_or_sign_left_out_is_not_exact(self):
+        row = [{"ts": "0:00:00", "text": "في هذه المكتبه لا يجوز للزائر ان يستعير ثلاثه كتب وعليه 1/2 درهم عن كل يوم"}]
+        with mock.patch.object(Quotes, "ROWS", row):
+            self.assertIn("[1] EXACT", self.ask("لا يجوز للزائر أن يستعير ثلاثة كتب وعليه 1/2 درهم")[0])
+            for quote in ("في هذه المكتبة يجوز للزائر أن يستعير ثلاثة كتب", "وعليه 1.2 درهم عن كل يوم"):
+                text = self.ask(quote)[0]
+                self.assertNotIn("EXACT", text)
+                self.assertIn("DIFFERS", text)
+            self.assertIn("too long", self.ask("كتب " * 600)[0])
+
+    def test_a_son_is_not_taken_for_another(self):
+        people = [("a", "Ustadh Abu Taymiyyah", "أبو تيمية", 9), ("u", "Shaykh Umar al-Umar", "عمر بن محمد العمر", 8),
+                  ("f", "Dr. Aziz Bin Farhan", "عزيز بن فرحان العنزي", 7), ("b", "Shaykh Ibn Baz", "الشيخ ابن باز", 6)]
+        with mock.patch.object(app, "_people", lambda *_: people):
+            for name, want in (("Ibn Taymiyyah", None), ("ابن تيمية", None), ("Ibn Umar", None), ("Abu Taymiyyah", ["a"]), ("Umar al-Umar", ["u"]),
+                               ("Aziz ibn Farhan", ["f"]), ("عزيز بن فرحان", ["f"]), ("Aziz Farhan", ["f"]), ("Bin Baz", ["b"]), ("ابن باز", ["b"]), ("a", ["a"])):
+                self.assertEqual(app.mcp_sheikhs({}, [name], None, None)[0], want, name)
+
     def test_near_quotes_share_one_stretch(self):
         text, _ = self.ask("minute 30 says word30", "minute 33 says word33", "minute 80 says word80")
         self.assertIn("Around [1], [2]:", text)
