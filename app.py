@@ -7949,7 +7949,7 @@ def _near_order(ctx, q, parts):
 
 def _near_vote(votes, same):
     """Several (order, those who rule otherwise than its first) made one: by the average place, and the closest one whom most of those
-    that name anyone     set against the first of that order, whichever of the two sides each reply began from."""
+    that name anyone set against the first of that order, whichever of the two sides each reply began from."""
     if not votes:
         return same, None
     order = sorted(same, key=lambda i: (sum(o.index(i) for o, _ in votes), i))
