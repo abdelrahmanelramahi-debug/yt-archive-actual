@@ -6881,6 +6881,15 @@ def _panel_place(words, n, texts):
     return (i, " ".join(texts[i].split()[at:at + size])) if size >= 8 else (None, "")
 
 
+_TURNS = re.compile(r"(?<!\w)[وف]?(?:لا|لم|لن|ما|ليس|ليست|لست|غير|بدون|بلا|إلا|الا|سوى|لولا)(?!\w)|\b(?:not|no|never|unless|except|without|cannot|\w+n['’]t)\b", re.I)
+
+
+def _panel_turned(copied, stands, line, arabic):
+    """Whether a quote, put right from the captions, turned on a "not": one came or went, so its translation was made from other words, or the word just before it there is one, which it leaves out."""
+    words = lambda x: Counter(w.lower().lstrip("وف").replace("إ", "ا") for w in _TURNS.findall(x))
+    return bool(re.search(r"(?<!\w)(?:[وف]?(?:لا|لم|لن|ليس)|not|never) $", line[:max(0, line.find(stands))], re.I)) or not arabic and copied.split() != stands.split() and words(copied) != words(stands)
+
+
 # Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
 _PANEL_SILENT = re.compile(
     r"^(?:(?:but|however|also),? )?(?:in (?:these|the) (?:lines|passages|captions),? )?(?:he|she|the speaker) (?:(?:do(?:es)?|did)(?: not|n[’']t)(?: \w+ly)? "
@@ -7974,7 +7983,7 @@ def _near_elsewhere(text, arabic):
 
 def _near_one(text, card, arabic):
     """The cheap writer's reply on one scholar taken apart: (his part, or None where it leaves him out, his opening sentence), or None for a reply that can't be used."""
-    if re.match(r"\W*DROP\b", text):
+    if re.match(r"\W*DROP\b", text) or re.search(r"(?mi)^\W*WHOSE\b\W*(?:another|(?:a |the )?caller)['’]?s", text):
         return None, ""
     field = lambda name: " ".join(re.search(rf"(?m)^\W*{name}\b\W{{0,3}}(.*)|\Z", text)[1].split()) if re.search(rf"(?m)^\W*{name}\b", text) else ""
     numbers, sentence, quote = card[3], re.sub(r"\s*\[[\d, –-]+\]", "", field("SENTENCE")).strip(), field("QUOTE").strip(' "“”«»')
@@ -8148,11 +8157,15 @@ def _near_checked(ctx, q, card, language, arabic, got):
     """A second look at one scholar's finished part, as if somebody else had written it: (the part, mended where it has to be, and his opening sentence), usd."""
     p = got[0]
     part = "\n".join([re.sub(r"\s*\[\d+\]", "", p["position"]), "Quote: " + p["said"]] + ([] if arabic else ["Translation: " + p["meaning"]]))
-    try:
-        text, usd = _near_say(ctx, NEAR_WRITE_ONE.format(language=language, q=q, cards=card[2]), 4000, NEAR_CHECKER, "\n\n" + NEAR_CHECK.replace("{language}", language) + part)
-    except Exception as e:
-        print(f"agent near: no second look: {type(e).__name__}: {str(e)[:200]}", flush=True)
-        return got, 0.0
+    text, usd = "", 0.0
+    for _ in range(2):  # a part isn't shown unread for one call that failed
+        try:
+            text, cost = _near_say(ctx, NEAR_WRITE_ONE.format(language=language, q=q, cards=card[2]), 4000, NEAR_CHECKER, "\n\n" + NEAR_CHECK.replace("{language}", language) + part)
+            usd += cost
+        except Exception as e:
+            print(f"agent near: no second look: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        if text:
+            break
     return _near_mended(text, card, arabic, got), usd
 
 
@@ -8238,7 +8251,7 @@ def _near_quotes(ctx, q, parts, language):
                 if line in on and words not in lines[line] and words in lines[on[line]]:
                     line = on[line]
                 size, (least, most, limit) = len(words.split()), NEAR_QUOTE
-                if size <= 3 or size < .7 * len(cells[2].split()):
+                if size <= 3 or size < .7 * len(cells[2].split()) or _panel_turned(cells[2], words, across(parts[i]).get(line, ""), arabic):
                     wrong[i] = "it wasn't copied word for word"
                     continue
                 undecided = sum(w not in words.split() for w in keys.get(i, [])) > .3 * len(keys.get(i, []))
@@ -8267,6 +8280,8 @@ def _near_said(p, arabic):
     if line in p["on"] and words not in p["lines"][line] and words in p["lines"][p["on"][line]]:
         line = p["on"][line]
     size, asked = len(words.split()), len(p["said"].split())
+    if line is not None and _panel_turned(p["said"], words, across.get(line, ""), arabic):
+        return None  # asked for afresh
     return (line, words, "-" if arabic else p["told"]) if NEAR_QUOTE[0] <= size <= NEAR_QUOTE[1] and .9 * asked <= size <= 1.1 * asked else None
 
 

@@ -255,6 +255,15 @@ class Near(unittest.TestCase):
         self.assertEqual(app._near_said({**lines, "said": "it is valid if he could not find water"}, False), (9, "it is valid if he could not find water", "It is valid if he found none"))
         self.assertIsNone(app._near_said({**lines, "said": "it is valid ... could not find the sea or a well there at all"}, False))
         self.assertIsNone(app._near_said({**lines, "said": ""}, False))
+        line = "من سافر الى بلد واقام فيها لا يجوز له ان يقصر الصلاه ما دام مقيما"
+        turned = {"lines": {9: line}, "on": {}, "n": 9, "told": "Whoever travels there and stays may shorten the prayer"}
+        self.assertEqual(app._near_said({**turned, "said": line}, False)[1], line)
+        without = {**turned, "said": line.replace("لا ", "")}  # "لا" comes back from the captions, and the translation lacks it
+        self.assertEqual((app._near_said(without, False), app._near_said(without, True)[1]), (None, line))
+        cut = {**turned, "said": line.split("لا ")[1]}  # it starts just after his "لا"
+        self.assertEqual((app._near_said(cut, False), app._near_said(cut, True)), (None, None))
+        for whose, kept in (("another's", False), ("a caller's", False), ("the book's", True), ("his own", True)):
+            self.assertEqual(bool(one(f"He says it is valid.\nWHOSE {whose}")[0]), kept, whose)
 
     def test_a_second_look_at_a_part(self):
         numbers = {n: ({"video_id": v}, w) for n, v, w in ((4, "a", "he asks if it is valid"), (5, "a", "it is valid if he could not find water"), (8, "b", "it is valid and he is asked about a flat"), (12, "c", "it is better not to"))}
@@ -277,6 +286,8 @@ class Near(unittest.TestCase):
         self.assertEqual(part["position"], "He says it is valid. Elsewhere, he says it is better not to. [5]")
         for unusable in (("It is valid.", "-", "-", "5"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5"), ("He says it is valid.", "-", "-", "99"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5, 99"), ("He says it is valid.", "-", "-", "-")):
             self.assertEqual(look(*unusable, "-", "-"), got, unusable)
+        with mock.patch.object(app, "_near_say", side_effect=[TimeoutError(), (reply.format("Of travel, he says it is valid there.", "-", "-", "5", "-", "-"), .01)]):  # asked once more
+            self.assertIn("valid there", app._near_checked(self.ctx, "q", card, "English", False, got)[0][0]["position"])
         with mock.patch.object(app, "_near_say", side_effect=TimeoutError()):
             self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), (got, 0.0))
 
