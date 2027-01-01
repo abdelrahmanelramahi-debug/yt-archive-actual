@@ -450,6 +450,10 @@ class Near(unittest.TestCase):
         self.assertEqual(create.call_count, len(replies))
         return said.get(0, (0, ""))[1], [c.kwargs["messages"][0]["content"] for c in create.call_args_list]
 
+    def test_a_part_without_a_quote_keeps_its_links(self):
+        part = {"name": "Shaykh A", "position": "He says it is allowed. [3]", "fit": 3, "quote": "", "n": 3, "meaning": "-", "points": []}
+        self.assertEqual(app._panel_section({"lang": "Answer in English."}, "May I?", part, False), "## Shaykh A\nHe says it is allowed. [3]")
+
     def test_a_quote_without_the_ruling_is_chosen_again(self):
         line = "they ask me about this very often and my answer to them is that it is allowed for the traveller"
         first, second = "they ask me about this very often", "my answer to them is that it is allowed for the traveller"

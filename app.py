@@ -7397,7 +7397,7 @@ def _panel_numbers(p):
 def _panel_section(ctx, q, p, full):
     """A writer's part as it stands on the page; without `full`, no points under the quote."""
     general = {"English": " (A general rule of his.)", "Arabic": " (قاعدة عامة عنده.)"}.get(_agent_language(ctx, q), "")
-    out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), "", f"> {p['quote']} [{p['n']}]"]
+    out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), *(["", f"> {p['quote']} [{p['n']}]"] if p["quote"] else [])]  # without words of his that hold the ruling, its links stand alone
     same = bool(re.search(r"[؀-ۿ]", p["quote"])) == bool(re.search(r"[؀-ۿ]", p.get("meaning", "")))
     if p.get("meaning", "-").strip() not in ("", "-") and not same:  # in the quote's own language it would be a rewording set as his words
         out.append(f"> {p['meaning']}")
@@ -7721,7 +7721,9 @@ piece number | his words that decide it, copied, 3 to 12 | what he speaks of the
   keep: he says it of the very thing the part says it of, and it is his, or told as the book's. name: he says it of another thing, person or occasion than a reader of the part would think, and someone in the visitor's case should still hear it, with that case named. book: it is read, and the part tells it as his own. idle: true, but someone in the visitor's case, just as they asked it, would do nothing differently for it: another occasion, other people, the same thing again, a proof. A limit of the first ruling, or that it is better not to, is never idle; anything after "Elsewhere" is, unless it says something the first sentence doesn't on the visitor's own act. drop: what he speaks of there is "?" or another act or occasion, and the visitor would be misled or none the wiser; or no piece says it
   A claim that gives two views as open is wrong where he goes on to prefer one: then his preference is told. One that leaves out the "if" he says it with ("better to sell it, if the buyer knows of it") is wrong too: in MENDED it gets its "if". So is one that only points to what someone has to know to act on it ("within the set limit", "under the known conditions") where he says what that is: in MENDED it is said
   A condition of one act is never a condition of the act beside it: what he says of a sheep isn't said of a hen, though he names both in one lesson. "He must pay", said of a loan, isn't said of a gift
-MISSING what the part leaves out that someone in the visitor's case would do wrong without, two lines at most, in the same form, and only what would be "keep": said by him, as his own view or told as the book's, of that very act. What it needs to be allowed or to count; what ends it; whom it isn't for; that it is better not to. Most parts lack nothing: then "-"
+TALKS a line for each talk in the pieces (each has its title in quotation marks), also those that the part doesn't use, two for a talk that holds two such things:
+piece number | his words there on the visitor's own act that rule on it or say when it holds, how soon, what ends it, what else has to be done with it, whom it isn't for, or that it is better not to, copied, 3 to 12; "-" if it has none | told if the part says that, same if it changes nothing for someone who goes by the part, new if someone in the visitor's case who knew it would do something else, or something more, or not do it
+MISSING the "new" ones, two lines at most, those first that would change most for the visitor, in the form of CLAIMS, and only what would be "keep" there: said by him, as his own view or told as the book's, of that very act. "-" only if no line of TALKS is new
 NEARER the numbers of pieces where he rules on a case clearly nearer to the visitor's than the one the part tells first, and what he rules there, in 15 words at most; or -
 MENDED "-" if every claim is keep and right as it stands, and MISSING and NEARER are "-". Else the part again with only that put right, in {language}: one sentence of 55 words at most with "he says" in it ("يقول" in Arabic), never a bare ruling, the nearer ruling first; and only where a claim of another place is worth it one more sentence, 35 words at most, that opens with "Elsewhere, of <his case there>, he says" or "وفي موضع آخر، في <المسألة>، يقول". A "name" claim is told with its case, a "book" one as the book's ("Explaining <the book>, he says ..."), an "idle" or "drop" one is left out. Every "keep" claim stays, in the same words. Never a sentence on what he doesn't say
 PROVES what the part's first sentence rules first (the new first sentence, where there is one), in 2 to 6 words: then the words of the part's quote that say just that, copied, 2 to 8, or "no" where the quote doesn't say it. A reader who sees the quote alone must find that ruling in it: one that only says which view is stronger, tells the exception, the reason or what follows from it, or answers the second thing the sentence tells, doesn't
@@ -8037,7 +8039,7 @@ def _near_elsewhere(text, arabic):
     return list(dict(got).items())[:2]
 
 
-_NEAR_LABEL = r"(?m)^[^\w\n]*(?:NAMED?|TURNS|PLACES?|WHOSE|FIT|CASE|MORE|SENTENCE|ELSEWHERE|VERDICT|QUOTE|TRANSLATION|TELLS|CLAIMS|MISSING|NEARER|MENDED|PROVES|PIECES|DROP)\b"
+_NEAR_LABEL = r"(?m)^[^\w\n]*(?:NAMED?|TURNS|PLACES?|WHOSE|FIT|CASE|MORE|SENTENCE|ELSEWHERE|VERDICT|QUOTE|TRANSLATION|TELLS|CLAIMS|TALKS|MISSING|NEARER|MENDED|PROVES|PIECES|DROP)\b"
 
 
 def _near_field(text, name):
@@ -8223,7 +8225,7 @@ def _near_mended(text, card, arabic, got):
     p, numbers = got[0], card[3]
     links, requoted = [[int(n) for n in re.findall(r"\d+", x)] for x in re.findall(r"(?:\s*\[\d+\])+", p["position"])], False
     if len(told) < 6:  # right as it stands, if it says so
-        if not re.search(r"(?m)^\W*MENDED\b[ :|\n]*[-–—]", text) or re.search(r"(?m)\|\s*(?:name|book|drop)\W*$", text.partition("CLAIMS")[2].partition("MISSING")[0]):
+        if not re.search(r"(?m)^\W*MENDED\b[ :|\n]*[-–—]", text) or re.search(r"(?m)\|\s*(?:name|book|drop)\W*$", text.partition("CLAIMS")[2].partition("TALKS")[0].partition("MISSING")[0]):
             return None  # it found a fault, and didn't mend it
         if len(quote) < 6 or quote in p["said"]:
             return got
@@ -8258,7 +8260,7 @@ def _near_claims(text, numbers):
     """What the second look found a part to tell, and where he says it: [(piece, his words)], without what it would leave out. The piece is the one his words
     do stand in: it is sometimes named one or two off."""
     out = []
-    for cells in ([x.strip(' "“”«»') for x in row.split("|")] for row in text.partition("CLAIMS")[2].partition("MISSING")[0].splitlines()):
+    for cells in ([x.strip(' "“”«»') for x in row.split("|")] for row in text.partition("CLAIMS")[2].partition("TALKS")[0].partition("MISSING")[0].splitlines()):
         n = [int(x) for x in re.findall(r"\d+", cells[0])]
         if len(cells) < 5 or not n or re.search("idle|drop", cells[4]):
             continue
@@ -8623,8 +8625,8 @@ def _near_answer(ctx, q, desk, timing):
         quotes.update({rest[k]: x for k, x in found.items()})
         order, shorts, linked, more = opening.result()
     usd += cost + more
-    for i, p in enumerate(parts):  # without one, the start of the words the ruling rests on
-        p["n"], p["quote"], p["meaning"] = quotes.get(i) or (p["n"], " ".join(p["quote"].split()[:30]), "-")
+    for i, p in enumerate(parts):  # where no try held the ruling, none: the start of his lines may be another voice, or say something else
+        p["n"], p["quote"], p["meaning"] = quotes.get(i) or (p["n"], "", "-")
     timing.append((f"quotes, {len(quotes)} of {len(parts)} ${cost:.3f}, links for {sum(map(bool, linked.values()))} of {len(linked)} opening sentences ${more:.3f}", time.monotonic() - t))
     opening = []
     for i, x in shorts:
