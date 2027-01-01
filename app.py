@@ -7830,10 +7830,10 @@ def _near_cards(read):
         # an answer often runs on after the words marked: "as for her, let her repeat them" came last, after how to do tayammum
         add(marks["ruling"][:10], "ruling", 1, 6)
         add(marks["ruling2"][:6], "ruling", 1, 6)
-        add(marks["asked"][-2:], "asked")
+        add(marks["asked"][-2:], "asked", 0, 4)  # the answer follows the question, also where the quick reader took it for something else
         for n in marks["limits"][:12]:
             add([n], "limit", 0, 1)
-        add(marks["against"][:3], "against")
+        add(marks["against"][:5], "against", 0, 4)
         if kind:
             out.append((h, who, kind, marks))
     out.sort(key=lambda x: (-x[3]["case"], not x[3]["sure"]))
