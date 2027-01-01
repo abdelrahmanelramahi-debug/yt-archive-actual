@@ -7608,7 +7608,7 @@ NEAR_WIDE = 4           # of these, the closest get a minute before and two afte
 NEAR_WRITTEN = 20       # scholars written about
 NEAR_SHOWN = 16         # scholars in an answer: all who rule on the asker's very case, then those on one near it while there is room
 NEAR_FEW = 4            # with fewer than these, a wider rule makes up the number
-NEAR_OPENING = 90       # words: an opening longer than that goes without what the scholars say elsewhere, which stands in their parts
+NEAR_OPENING = 90       # words: one over 110 names two scholars, not three, and, if it has to, goes without what they say elsewhere, which stands in their parts
 NEAR_GROUP = 7          # scholars a writer, at most three writers at once: they work side by side to save time
 NEAR_PIECE = 26         # words a piece
 NEAR_QUOTE = 8, 60, 90  # words a quote: at least, at most, and at most when a second try is no shorter; 10 to 40 are asked for
@@ -8146,7 +8146,7 @@ def _near_opening(shorts, order, differs):
     if differs in said and differs not in first:
         first = first[:2] + [differs]
     words = lambda: len(re.sub(r"\[\d+\]", "", " ".join(said[i] for i in first)).split())
-    while len(first) > 2 and words() > NEAR_OPENING:  # two are enough then: the closest, and the other side where there is one; all have their parts below
+    while len(first) > 2 and words() > NEAR_OPENING + 20:  # two are enough then: the closest, and the other side where there is one; all have their parts below
         first.remove(next(i for i in reversed(first) if i != differs))
     if words() > NEAR_OPENING + 20:  # last, since a condition can stand there
         said = {i: x[:cut.start()].rstrip(" ;؛,،") if (cut := _NEAR_ELSEWHERE.search(x)) and cut.start() else x for i, x in said.items()}
