@@ -62,6 +62,8 @@ class Near(unittest.TestCase):
     def mark(prompt):  # the piece with the word "valid", or the one on standing; or a quote
         if "RULING: " in prompt:
             return "\n".join(f"{b.split()[0]} | [{(m := app.re.search(r'(?m)^.(\d+). .*(if he can he must|his prayer is valid|it is valid with)', b))[1]}] | {m[2]} | what he says" for b in prompt.split("\n## ")[1:])
+        if "SENTENCE 1: " in prompt:  # where each thing the opening says can be heard: here, all of it in one place
+            return "\n".join(f"{i} | {s} | [{app.re.search(r'(?m)^.(\d+). .ruling.', rest)[1]}]" for i, s, rest in app.re.findall(r"(?s)SENTENCE (\d+): ([^\n]+)\n(.*?)(?=\nSENTENCE|\Z)", prompt))
         n = [m[1] for m in app.re.finditer(r"(?m)^\[(\d+)\] (.*)", prompt.split("QUESTION: ")[-1]) if "valid" in m[2] and "asks" not in m[2] or "standing" in m[2]][0]
         return json.dumps({"case": 3, "asked": [], "ruling": [f"[{n}]"], "ruling2": [], "limits": [], "against": [], "sure": True})
 
@@ -85,7 +87,7 @@ class Near(unittest.TestCase):
 
     def test_the_whole_answer(self):
         text, usd = self.answer()
-        self.assertAlmostEqual(usd, 0.035)  # three readers, a writer, the quotes, once more as they are short
+        self.assertAlmostEqual(usd, 0.036)  # three readers, a writer, the links, the quotes, once more as they are short
         self.assertEqual(text.count("\n## Sheikh "), 3)
         self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]\n\n> his prayer is valid [2]", text)
         self.assertIn("quotes, 3 of 3", self.timing[-1][0])
@@ -94,6 +96,24 @@ class Near(unittest.TestCase):
         said = self.ctx["anth"].with_options.return_value.messages.create.call_args.kwargs["messages"][0]["content"]
         self.assertIn("] he asks if it is valid <<his prayer is valid he need not repeat it>> but he must cover next time\n", said)  # a quote can start before its line, and end after it
         self.assertIn("] he asks if it is valid\n", self.ask.call_args[0][1])  # the words before a ruling go with it
+
+    def test_each_thing_the_opening_says_has_its_own_link(self):
+        """A sentence joined from two talks used to have the link of the first only."""
+        sentence = "Sheikh Two: it is valid, if he must; better left."
+        self.picks("1 | Sheikh Two: it is valid, | [4]\n1 | if he must; | 7, 4\n1 | better left. | 0")
+        with mock.patch.object(app, "claude_cost", return_value=0.001):
+            (parts,), usd = app._near_links(self.ctx, "q", [(sentence, "## 2 | Two\n[4] x\n[7] y", {4: 1, 7: 1})])
+        self.assertEqual((parts, usd), ([("Sheikh Two: it is valid,", [4]), ("if he must;", [7, 4]), ("better left.", [])], 0.001))
+        self.assertEqual(app._near_linked(sentence, parts, {4: 1, 7: 2}.get, 1), "Sheikh Two: it is valid [1], if he must [2] [1]; better left. [1]")
+        self.assertEqual(app._near_linked(sentence, parts, lambda n: 1, 1), sentence + " [1]")  # one place for it all: one link
+
+    def test_a_reply_on_links_that_changes_the_sentence_is_not_used(self):
+        for reply in ("1 | Sheikh Two: it is not valid. | 4", "1 | Sheikh Two: it is | 4", "1 | Sheikh Two: it is valid. | 9", "nothing"):
+            self.picks(reply)
+            with mock.patch.object(app, "claude_cost", return_value=0.001):
+                self.assertEqual(app._near_links(self.ctx, "q", [("Sheikh Two: it is valid.", "## 2 | Two\n[4] x", {4: 1})])[0], [None], reply)
+        text, _ = self.answer(lambda p: "nothing" if "SENTENCE 1: " in p else self.mark(p))  # the link it had before
+        self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
 
     def test_the_writer_gets_the_words_after_the_last_minute_read(self):
         """A condition can be the first words of a minute the quick model wasn't given."""
@@ -140,7 +160,7 @@ class Near(unittest.TestCase):
             return ("## " + text.split("## ")[1] if prompt.count("(ruling)") > 1 and self.ask.call_count == 1 else text), usd
         text, usd = self.answer(write=first_only)
         self.assertEqual((text.count("\n## "), self.ask.call_count), (3, 2))
-        self.assertAlmostEqual(usd, 0.065)
+        self.assertAlmostEqual(usd, 0.066)
 
     def test_quotes(self):
         words = "he said yes it is valid if he can not stand and then he went on " + "word " * 80
