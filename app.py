@@ -6855,6 +6855,18 @@ def _panel_fields(text):
     return out
 
 
+_UNITS = r"(?<!\w)[وبف]?(?:[أاإ]حد[ىي]?|اثن(?:ا|ي|تا|تي)|ثلاث[ةه]?|[أا]ربع[ةه]?|خمس[ةه]?|ست[ةه]?|سبع[ةه]?|ثمان(?:ي[ةه]?)?|تسع[ةه]?)\s*$"
+
+
+def _whole_number(x, before, after):
+    """Whether words cut out of a line between `before` and `after` cut no number in two: "100" out of "1000",
+    "100.5", "100 %" or "1 / 2", or three (ثلاثة) out of thirteen (ثلاثة عشر)."""
+    if x[0].isdigit() and re.search(r"\d(?:[.,٫٬]|\s*[/⁄∕]\s*)?$", before) or x[-1].isdigit() and re.match(r"[.,٫٬]?\d|\s*[/⁄∕]\s*\d|\s*[%٪]", after):
+        return False
+    ten = r"\s*عشر[ةه]?(?!\w)"
+    return not (re.search(_UNITS, x) and re.match(ten, after) or re.match(ten, x) and re.search(_UNITS, before))
+
+
 def _panel_place(words, n, texts):
     """The line of `texts` ({number: line}) a writer's quote stands in, and its words exactly as they stand
     there: (number, words), or (None, ""). Tried in line `n` first. A quote with a word changed or skipped
@@ -6864,27 +6876,24 @@ def _panel_place(words, n, texts):
     lines = [i for i in ([n] if n in texts else []) + [i for i in texts if i != n]]
     if not want:
         return None, ""
-    # "100" doesn't stand in "1000", "1/2", "100.5" or "100 %", nor "three" in "thirteen" (ثلاثة عشر)
-    units = r"(?:أحد|إحدى|اثنا|اثني|اثنتا|ثلاثة?|أربعة?|خمسة?|ستة?|سبعة?|ثمانية?|ثماني|تسعة?)"
-    whole = lambda x, line: re.search((r"(?<!\d)(?<!\d[.,/٫٬])(?<!\d / )" if x[0].isdigit() else "") + re.escape(x)
-                                      + (r"(?![.,٫٬]?\d)(?!\s?/\s?\d)(?!\s?[%٪])" if x[-1].isdigit() else
-                                         r"(?!\s?عشرة?(?!\w))" if re.search(rf"(?<!\w)[وبف]?{units}$", x) else ""), line)
+    whole = lambda x, line: any(_whole_number(x, line[:m.start()], line[m.end():]) for m in re.finditer(re.escape(x), line))
     at = next((i for i in lines if whole(want, texts[i])), None)
     if at:
         return at, want
     a = want.split()
+    amounts = lambda x: re.findall(r"\d+", x)  # its translation was made from his words, so a repair may not change a number
     for i in lines:
         b = texts[i].split()
         same = [m for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks() if m.size > 1]
         if same and sum(m.size for m in same) >= 0.7 * len(a):
             span = b[same[0].b:same[-1].b + same[-1].size]
-            if len(span) <= 1.4 * len(a) and whole(" ".join(span), texts[i]):
+            if len(span) <= 1.4 * len(a) and amounts(" ".join(span)) == amounts(want) and whole(" ".join(span), texts[i]):
                 return i, " ".join(span)
     # a quote that runs over into the next line: the longest run of its words that stands in one line
     size, i, at = max((m.size, i, m.b) for i in lines
                       for m in [SequenceMatcher(None, a, texts[i].split(), autojunk=False).find_longest_match(0, len(a), 0, len(texts[i].split()))])
     span = " ".join(texts[i].split()[at:at + size])
-    return (i, span) if size >= 8 and whole(span, texts[i]) else (None, "")
+    return (i, span) if size >= 8 and amounts(span) == amounts(want) and whole(span, texts[i]) else (None, "")
 
 
 _TURNS = re.compile(r"(?<!\w)[وف]?(?:لا|لم|لن|ما|ليس|ليست|لست|غير|بدون|بلا|إلا|الا|سوى|لولا)(?!\w)|\b(?:not|no|never|unless|except|without|cannot|\w+n['’]t)\b", re.I)
