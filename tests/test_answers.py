@@ -91,6 +91,7 @@ class Near(unittest.TestCase):
         self.assertEqual(text.count("\n## Sheikh "), 3)
         self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]\n\n> his prayer is valid [2]", text)
         self.assertIn("quotes, 3 of 3", self.timing[-1][0])
+        self.assertRegex(self.timing[0][0], r"^closest in meaning, 3 scholars \(Google [\d.]+, ranking [\d.]+, reading the talks [\d.]+\)$")
         self.assertTrue(text.startswith("Sheikh 1 says it is valid. [1] Sheikh 2 says it is valid. [2]"), text[:200])
         self.assertEqual({c["text"].split()[0] for c in self.desk.shown}, {"if", "his", "it"})
         said = self.ctx["anth"].with_options.return_value.messages.create.call_args.kwargs["messages"][0]["content"]
@@ -233,7 +234,21 @@ class Near(unittest.TestCase):
         for q, fits in (("is it valid to pray sitting", True), ("what does Shaykh One say", False), ("ما قول الشيخ في هذا", False)):
             self.assertEqual(app._near_fits(self.ctx, q, self.desk), fits, q)
         self.assertFalse(app._near_fits({**self.ctx, "meaning": {}}, "is it valid", self.desk))
-        self.assertFalse(app._near_fits(self.ctx, "is it valid", app._ArchiveDesk(self.ctx, "q", ["ch"], None, None)))
+
+    def test_a_visitor_with_hidden_channels_gets_it_too(self):
+        """Visitors' questions list every channel but the hidden ones. That list is no reason for the slow way, and nothing hidden is read."""
+        import numpy as np
+        secret = {**moment("ddddddddddd", 1, "", "a hidden talk where it is valid"), "_slug": "hidden"}
+        self.ctx["by_id"][secret["chunk_id"]] = secret
+        self.ctx["meaning"]["hidden"] = np.array([[1, 0]], dtype=np.float32), [secret["chunk_id"]], np.array(["ddddddddddd"])
+        self.ctx["by_video"]["hidden", "ddddddddddd"] = ["one"]
+        visitor, few = (app._ArchiveDesk(self.ctx, "q", x, None, None) for x in (["ch"], ["hidden"]))
+        talks = lambda desk: {c["video_id"] for who in app._near_find(self.ctx, "q", desk) for c, _ in who["pieces"]}
+        self.assertIn("ddddddddddd", talks(self.desk))
+        self.assertEqual(talks(visitor), {"aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"})
+        with mock.patch.object(app, "NEAR_SCHOLARS", 3):
+            self.assertTrue(app._near_fits(self.ctx, "is it valid", visitor))
+            self.assertFalse(app._near_fits(self.ctx, "is it valid", few))  # hardly anyone to choose from
 
     def test_the_switch(self):
         """Off, nothing of it runs; on, its answer goes out with its sources; when it fails, today's way answers."""
