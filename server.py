@@ -240,6 +240,57 @@ def _cache_put(ctx, req, q, answer, sources, coverage, relevant=None):
         pass
 
 
+# How often do visitors ask what somebody has asked before? Saving checked answers is only worth it if they often do.
+# For each question only a fingerprint is kept: 256 yes/no signs of its vector, which hold no words, with no account, no time
+# and no order. (Whoever has the file could still check a guess: was something like this ever asked?) Beside them stand
+# totals: how near each new question came to the nearest earlier one. Admins' own questions are left out. One person asking
+# twice counts as a repeat, so the totals are an upper limit.
+REPEATS_PATH = brain.OUTPUT / "repeat_counts.db"
+_REPEATS_LOCK = threading.Lock()
+
+
+def _fingerprint(vec):
+    import numpy as np
+    planes = np.random.RandomState(2027).standard_normal((256, len(vec)))
+    return np.packbits(planes @ np.asarray(vec, dtype=np.float64) > 0).tobytes()
+
+
+def _count_repeat(q, saved=False):
+    """Adds one question to the totals, and prints them now and then. Returns how many of the 256 signs differ from the nearest
+    earlier question's (0 = as good as the same words; always so for an answer given again from the cache), or None for the first one or on any trouble."""
+    import random
+    import sqlite3
+    try:
+        new = None
+        if not saved:  # answered from the cache: the same words as before, and no vector is at hand
+            vecs = brain._ar_query_vecs([q]) if brain.need_key("GEMINI_API_KEY") else None  # the search's own vector: no second request
+            if vecs is None:
+                return None
+            new = _fingerprint(vecs[0])
+        with _REPEATS_LOCK:
+            con = sqlite3.connect(REPEATS_PATH, timeout=10)
+            try:
+                con.execute("CREATE TABLE IF NOT EXISTS prints (id INTEGER PRIMARY KEY, p BLOB UNIQUE)")
+                con.execute("CREATE TABLE IF NOT EXISTS totals (signs INTEGER PRIMARY KEY, n INTEGER)")
+                near = 0
+                if new:
+                    n = int.from_bytes(new, "big")
+                    near = min(((n ^ int.from_bytes(p, "big")).bit_count() for p, in con.execute("SELECT p FROM prints")), default=None)
+                    con.execute("INSERT OR IGNORE INTO prints VALUES (?,?)", (random.getrandbits(62), new))
+                con.execute("INSERT INTO totals VALUES (?,1) ON CONFLICT(signs) DO UPDATE SET n=n+1", (-1 if near is None else near,))
+                con.commit()
+                totals = dict(con.execute("SELECT signs, n FROM totals ORDER BY signs"))
+            finally:
+                con.close()
+        asked = sum(totals.values())
+        if asked % 10 == 0:  # the log stamps the time, so a line for every question would show when each was asked and how near it came
+            print(f"[repeats] asked {asked}; signs differing from the nearest earlier question: {totals}", flush=True)
+        return near
+    except Exception as e:
+        print(f"[repeats] not counted: {type(e).__name__}", flush=True)
+        return None
+
+
 def _sse(event, data):
     """Format one Server-Sent Event. ensure_ascii=False keeps Arabic answers compact."""
     return f"event: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -259,6 +310,7 @@ def _run_job(job, ctx, q, req):
             job["events"].append(_sse(event, data))
             job["cond"].notify_all()
 
+    answered = False
     try:
         hit = _cache_get(ctx, req, q)
         if hit:  # asked before with the same data: replay the saved answer, no Claude call
@@ -268,6 +320,7 @@ def _run_job(job, ctx, q, req):
                 put("source", s)
             put("done", {"coverage": hit["coverage"], "cost_usd": 0.0, "cached": True,
                          "relevant": hit.get("relevant") or []})
+            answered = "saved"
             return
         text, sources = [], []
         for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, channel_names=req.channel_names,
@@ -285,6 +338,7 @@ def _run_job(job, ctx, q, req):
             elif kind == "empty":
                 put("empty", {})
             elif kind == "done":
+                answered = True
                 brain.add_spend("claude", payload["usd"], "web question")
                 put("done", {"coverage": payload["coverage"], "cost_usd": round(payload["usd"], 4),
                              "relevant": payload.get("relevant") or [],
@@ -298,13 +352,15 @@ def _run_job(job, ctx, q, req):
         with job["cond"]:
             job["done"] = True
             job["cond"].notify_all()
+        if job.get("count") and answered:  # after the answer, so nobody waits for it; one that failed is asked again, which is no repeat
+            _count_repeat(q, answered == "saved")
 
 
-def _start_job(ctx, q, req, uid):
+def _start_job(ctx, q, req, uid, count=False):
     """Register a new answer job (dropping ones past JOB_TTL) and start writing it in the background."""
     now = time.time()
     job = {"id": uuid.uuid4().hex, "uid": uid or "", "t": now, "events": [], "done": False,
-           "cond": threading.Condition(), "q": q, "mode": req.mode or brain.DEFAULT_MODE}
+           "cond": threading.Condition(), "count": count, "q": q, "mode": req.mode or brain.DEFAULT_MODE}
     with JOBS_LOCK:
         for k in [k for k, j in JOBS.items() if now - j["t"] > JOB_TTL]:
             del JOBS[k]
@@ -346,7 +402,7 @@ def ask_stream(req: AskRequest, request: Request, x_brain_key: str = Header(None
     blocked = None if _is_admin(x_admin) else _rate_limited(ip)
     if blocked:
         raise HTTPException(status_code=429, detail=blocked)
-    job = _start_job(ctx, q, req, x_user_id)
+    job = _start_job(ctx, q, req, x_user_id, count=not _is_admin(x_admin))
 
     def gen():
         yield _sse("job", {"id": job["id"]})
@@ -467,7 +523,7 @@ def mcp_research(req: McpResearch, x_brain_key: str = Header(None), x_user_id: s
         mode = req.mode if req.mode in brain.MODES else None
         ask = AskRequest(question=q, channels=req.channels, mode=mode, channel_names=req.channel_names,
                          speakers=speakers, prefer=req.prefer)
-        job = _start_job(ctx, q, ask, uid)
+        job = _start_job(ctx, q, ask, uid, count=not _is_admin(x_admin))
     deadline = time.time() + max(1.0, min(110.0, req.wait or MCP_RESEARCH_WAIT))
     with job["cond"]:
         while not job["done"]:

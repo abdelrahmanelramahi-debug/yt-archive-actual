@@ -5889,6 +5889,11 @@ def _people(ctx, channels, names):
     return sorted(out, key=lambda p: -p[3])
 
 
+def _sons(name):
+    """Whose son a name says he is: "Aziz bin Farhan" -> {farhan}."""
+    return set(re.findall(r"(?<!\w)(?:ibn|bin|ا?بن) (\w+)", norm_text(name).replace("_", " ")))
+
+
 def mcp_sheikhs(ctx, asked, channels, names):
     """The speaker ids for the sheikhs a connector call names, as the user put them (English or Arabic) or
     by id: (ids, or None when it names none; error text or None). A name that fits nobody, or several
@@ -5907,6 +5912,8 @@ def mcp_sheikhs(ctx, asked, channels, names):
             found = ([p for p, forms in known if want in forms]                   # the very name
                      or [p for p, forms in known if any(want <= f for f in forms)]  # part of it
                      or [p for p, forms in known if any(len(f) > 1 and f <= want for f in forms)])  # more than it
+            # Ibn Taymiyyah isn't Abu Taymiyyah, nor Ibn Umar Umar al-Umar: "son of X" fits only a name that says so too
+            found = [p for p in found if _sons(a) <= _sons(p[1]) | _sons(p[2])]
         if len(found) != 1:
             said = f'"{a}" could be any of these' if found else f'Nobody in the archive goes by "{a}"'
             return None, (f"{said}. Nothing was searched. Call again with the right id in sheikhs (id | name | videos):\n"
@@ -6379,8 +6386,11 @@ def _mcp_quotes(ctx, args, channels, names):
     allowed = set(channels) if channels is not None else None
     videos, blocks, places, clashes = {}, [], [], []
     for i, q in enumerate(asked, 1):
-        vid, quote = _mcp_video_id(q.get("video_id")), str(q.get("quote") or "").strip()[:2000]
+        vid, quote = _mcp_video_id(q.get("video_id")), str(q.get("quote") or "").strip()
         entry = by_vid.get(vid)
+        if len(quote) > 2000:
+            blocks.append(f"[{i}] NOT CHECKED: too long. Give it in parts of at most 2,000 characters.")
+            continue
         if entry is None or (allowed is not None and entry[2] not in allowed):
             blocks.append(f"[{i}] NOT CHECKED: that video isn't in the archive.")
             continue
@@ -6392,17 +6402,23 @@ def _mcp_quotes(ctx, args, channels, names):
         if not parts or not said or sum(len(p) for p in parts) < 3:
             blocks.append(f"[{i}] NOT CHECKED: give at least three words of the quote.")
             continue
-        lines, worst, spots = [], 1.0, []
+        lines, worst, spots, heard = [], 1.0, [], []
         for p in parts:
             a, b, share = _find_words(p, said)
+            if said[a:b] != p:  # all its words in order, with one of his left out between them: that can be the "not"
+                share = min(share, .99)
             worst = min(worst, share)
+            heard += shown[a:b]
             if share >= MCP_QUOTE_CLOSE:
                 spots.append(times[a])
                 places.append((i, vid, times[a]))
                 clashes += [(i, *x) for x in _copy_clashes(ctx, videos, vid, a, b, allowed)]
                 at = max(0, int(times[a]) - MCP_QUOTE_LEAD)
                 lines.append(f"{link(vid, at)}" + ("" if share == 1 else "\nThe transcript says: " + " ".join(shown[a:b])))
-        if worst == 1:
+        amounts = lambda x: re.findall(r"\d+(?:[.,/٫٬]\d+)*[%٪]?", x)  # the words are compared without signs, so 1/2 passes for 1.2
+        if worst == 1 and amounts(re.sub(r"\(t=\d+\)", " ", quote)) != amounts(" ".join(heard)):
+            verdict = "DIFFERS: a number isn't as in the transcript, which says: " + " ".join(heard)
+        elif worst == 1:
             verdict = "EXACT: these words are in the transcript."
         elif worst >= MCP_QUOTE_CLOSE:
             verdict = "DIFFERS: quote the transcript's words instead of these."
@@ -6855,6 +6871,18 @@ def _panel_fields(text):
     return out
 
 
+_UNITS = r"(?<!\w)[وبف]?(?:[أاإ]حد[ىي]?|اثن(?:ا|ي|تا|تي)|ثلاث[ةه]?|[أا]ربع[ةه]?|خمس[ةه]?|ست[ةه]?|سبع[ةه]?|ثمان(?:ي[ةه]?)?|تسع[ةه]?)\s*$"
+
+
+def _whole_number(x, before, after):
+    """Whether words cut out of a line between `before` and `after` cut no number in two: "100" out of "1000",
+    "100.5", "100 %" or "1 / 2", or three (ثلاثة) out of thirteen (ثلاثة عشر)."""
+    if x[0].isdigit() and re.search(r"\d(?:[.,٫٬]|\s*[/⁄∕]\s*)?$", before) or x[-1].isdigit() and re.match(r"[.,٫٬]?\d|\s*[/⁄∕]\s*\d|\s*[%٪]", after):
+        return False
+    ten = r"\s*عشر[ةه]?(?!\w)"
+    return not (re.search(_UNITS, x) and re.match(ten, after) or re.match(ten, x) and re.search(_UNITS, before))
+
+
 def _panel_place(words, n, texts):
     """The line of `texts` ({number: line}) a writer's quote stands in, and its words exactly as they stand
     there: (number, words), or (None, ""). Tried in line `n` first. A quote with a word changed or skipped
@@ -6864,21 +6892,24 @@ def _panel_place(words, n, texts):
     lines = [i for i in ([n] if n in texts else []) + [i for i in texts if i != n]]
     if not want:
         return None, ""
-    at = next((i for i in lines if want in texts[i]), None)
+    whole = lambda x, line: any(_whole_number(x, line[:m.start()], line[m.end():]) for m in re.finditer(re.escape(x), line))
+    at = next((i for i in lines if whole(want, texts[i])), None)
     if at:
         return at, want
     a = want.split()
+    amounts = lambda x: re.findall(r"\d+", x)  # its translation was made from his words, so a repair may not change a number
     for i in lines:
         b = texts[i].split()
         same = [m for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks() if m.size > 1]
         if same and sum(m.size for m in same) >= 0.7 * len(a):
             span = b[same[0].b:same[-1].b + same[-1].size]
-            if len(span) <= 1.4 * len(a):
+            if len(span) <= 1.4 * len(a) and amounts(" ".join(span)) == amounts(want) and whole(" ".join(span), texts[i]):
                 return i, " ".join(span)
     # a quote that runs over into the next line: the longest run of its words that stands in one line
     size, i, at = max((m.size, i, m.b) for i in lines
                       for m in [SequenceMatcher(None, a, texts[i].split(), autojunk=False).find_longest_match(0, len(a), 0, len(texts[i].split()))])
-    return (i, " ".join(texts[i].split()[at:at + size])) if size >= 8 else (None, "")
+    span = " ".join(texts[i].split()[at:at + size])
+    return (i, span) if size >= 8 and amounts(span) == amounts(want) and whole(span, texts[i]) else (None, "")
 
 
 # Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
@@ -7356,7 +7387,7 @@ def _panel_numbers(p):
 def _panel_section(ctx, q, p, full):
     """A writer's part as it stands on the page; without `full`, no points under the quote."""
     general = {"English": " (A general rule of his.)", "Arabic": " (قاعدة عامة عنده.)"}.get(_agent_language(ctx, q), "")
-    out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), "", f"> {p['quote']} [{p['n']}]"]
+    out = [f"## {p['name']}", p["position"] + (general if p["fit"] == 1 else ""), *(["", f"> {p['quote']} [{p['n']}]"] if p["quote"] else [])]  # without words of his that hold the ruling, its links stand alone
     same = bool(re.search(r"[؀-ۿ]", p["quote"])) == bool(re.search(r"[؀-ۿ]", p.get("meaning", "")))
     if p.get("meaning", "-").strip() not in ("", "-") and not same:  # in the quote's own language it would be a rewording set as his words
         out.append(f"> {p['meaning']}")
@@ -7711,15 +7742,20 @@ def _near_find(ctx, q, desk, steps=None):
     def one(who):
         near = sorted(((float(score[slug][i]), slug, int(i)) for slug, at in rows[who]
                        for i in at[np.argsort(-score[slug][at])[:NEAR_PLACES * 12]]), reverse=True)[:NEAR_PLACES * 12]
-        kept, said, lines = [], [], []
+        kept, said, lines, same_lesson = [], [], [], []
         for _, slug, i in near:
             vid, _, k = ctx["meaning"][slug][1][i].rpartition("_")
             talk = video(slug, vid)
             at = next((n for n, c in enumerate(talk) if c["chunk_id"] == ctx["meaning"][slug][1][i]), None)
             if at is None or any(v == vid and abs(at - b) <= 1 for _, v, b in kept):
                 continue
-            words = set((talk[at].get("text") or "").split())
-            if any(len(words & x) > .55 * min(len(words), len(x)) for x in said):  # the same talk again on another channel
+            tokens = (talk[at].get("text") or "").split()
+            words = set(tokens)
+            matches = [j for j, x in enumerate(said) if len(words & x) > .55 * min(len(words), len(x))]
+            if matches:
+                # Reading a book, then explaining it later in the same lesson, can look like a second upload.
+                if all(kept[j][:2] == (slug, vid) and (talk[kept[j][2]].get("text") or "").split() != tokens for j in matches):
+                    same_lesson.append((slug, vid, at))
                 continue
             kept.append((slug, vid, at))
             said.append(words)
@@ -7729,6 +7765,11 @@ def _near_find(ctx, q, desk, steps=None):
             a, b = (1, 2) if j < NEAR_WIDE else (0, 1)
             talk = video(slug, vid)
             lines += [x for x in ((slug, vid, n) for n in range(max(0, at - a), min(len(talk), at + b + 1))) if x not in lines]
+        # Give the reader at most one such minute, without taking a place or a neighbor away from any other find.
+        for extra in same_lesson:
+            if extra not in lines:
+                lines.append(extra)
+                break
         read, order = set(lines), list(dict.fromkeys(x[:2] for x in lines))  # each talk's minutes together, in the order he said them
         lines = sorted({(slug, vid, n) for slug, vid, at in lines for n in range(at - NEAR_BESIDE, at + NEAR_BESIDE + 1) if 0 <= n < len(video(slug, vid))},
                        key=lambda x: (order.index(x[:2]), x[2]))
@@ -7787,7 +7828,7 @@ def _near_verdicts(pieces, kind):
     minutes = {(pieces[i][0]["video_id"], pieces[i][0]["_at"] + d) for i in kind for d in range(-NEAR_BESIDE, NEAR_BESIDE + 1)}
     place = lambda i: (pieces[i][0]["video_id"], pieces[i][0]["_at"])
     for i, (_, words) in enumerate(pieces):
-        after = pieces[i + 1][1].split()[:2] if i + 1 < len(pieces) and place(i + 1)[0] == place(i)[0] else []  # the words can lie across two pieces
+        after = pieces[i + 1][1].split()[:2] if i + 1 < len(pieces) and place(i + 1)[0] == place(i)[0] and place(i + 1)[1] - place(i)[1] < 2 else []  # the words can lie across two pieces
         if place(i) in minutes and _NEAR_VERDICT.search(" ".join([words, *after])):
             kind[i] = kind.get(i) or "verdict"
             for k in (i - 1, i + 1):
@@ -7834,7 +7875,7 @@ def _near_cards(read):
             c, words = who["pieces"][i]
             if last is None or who["pieces"][last][0]["video_id"] != c["video_id"]:
                 text.append(f'"{c["title"]}"')
-            elif i != last + 1:
+            elif i != last + 1 or c["_at"] - who["pieces"][last][0]["_at"] > 1:  # minutes between them that weren't read count too
                 text.append("(...)")
             last, base = i, base + 1
             numbers[base] = (c, words)
@@ -7883,6 +7924,9 @@ def _near_json(msg):
     """The first JSON object in a reply, whatever stands around it."""
     text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
     return json.JSONDecoder().raw_decode(text[text.index("{"):])[0]
+
+
+_NEGATIONS = set("ما لا لم لن ليس ليست غير وما ولا ولم ولن وليس فما فلا فلم فليس".split())
 
 
 def _near_quotes(ctx, q, parts, language):
@@ -7945,6 +7989,9 @@ def _near_quotes(ctx, q, parts, language):
                     wrong[i] = f"it had {size} words, and 10 to 40 are wanted" + ("; keep to the ones that decide it" if size > most else "")
                 elif undecided:
                     wrong[i] = f'it was "{words}", without the words that decide it'
+                elif not again and (cut := [*lines.get(next((k for k in on if on[k] == line), None), "").split(),
+                                            *across(parts[i])[line].split(words)[0].split()][-1:]) and cut[0] in _NEGATIONS:
+                    wrong[i] = f'the word just before it is "{cut[0]}": start with that word if it belongs to what he says here, otherwise give the same words again'
                 else:
                     wrong.pop(i, None)
         return out, usd
@@ -8041,6 +8088,7 @@ def _near_answer(ctx, q, desk, timing):
     with ThreadPoolExecutor(max_workers=len(people)) as ex:
         read = list(ex.map(lambda who: _near_pick(ctx, q, who), people))
     usd = sum(cost for _, cost in read)
+    desk.thin = any(marks is None for marks, _ in read)  # a scholar is missing because a call failed: such an answer isn't kept for the next asker
     cards, cut = _near_cards([(who, marks) for who, (marks, _) in zip(people, read)])
     timing.append((f"marked, {len(cards) + len(cut)} of {len(people)} rule on it ${usd:.3f}", time.monotonic() - t))
     if len(cards) < PANEL_MIN:
@@ -8072,6 +8120,7 @@ def _near_answer(ctx, q, desk, timing):
     usd += sum(cost for _, _, cost in done)
     written = {h: p for parts, _, _ in done for h, p in parts.items()}
     lost = [who["name"] for h, who, _, _ in cards if h not in written]
+    desk.thin = desk.thin or bool(lost)
     left = [who["name"] for h, who, _, _ in cards if h in written and not written[h]]
     timing.append((f"{many} writers, {sum(map(bool, written.values()))} parts, ${sum(x[2] for x in done):.3f}, {sum(n for n, _ in calls)} tokens"
                    + "".join(f", {what}: {', '.join(x)}" for what, x in (("not sure of", left), ("lost", lost), ("no place for", cut)) if x), time.monotonic() - t))
@@ -8122,8 +8171,9 @@ def _near_answer(ctx, q, desk, timing):
         quotes, cost = _near_quotes(ctx, q, parts, language)
         found, more = finding.result() if finding else ([], 0.0)
     usd += cost + more
-    for i, p in enumerate(parts):  # without one, the start of the words the ruling rests on
-        p["n"], p["quote"], p["meaning"] = quotes.get(i) or (p["n"], " ".join(p["quote"].split()[:30]), "-")
+    desk.thin = desk.thin or len(quotes) < len(parts) / 2  # the call failed, rather than one scholar's words
+    for i, p in enumerate(parts):  # where no try held the ruling, none: the start of his lines may be another voice, or say something else
+        p["n"], p["quote"], p["meaning"] = quotes.get(i) or (p["n"], "", "-")
     timing.append((f"quotes, {len(quotes)} of {len(parts)} ${cost:.3f}, links for {sum(map(bool, found))} of {len(shorts)} opening sentences ${more:.3f}", time.monotonic() - t))
     opening = []
     for (h, x), linked in zip(shorts, found):
@@ -8715,18 +8765,19 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 yield ("source", source_json(ctx, desk.shown[n - 1], n))
 
     yield ("status", "searching")
-    found, written, also = None, "", None
+    found, written, also, stand_in = None, "", None, False  # stand_in: the best way failed this once, so the answer isn't kept
     if PANEL_NEAR and mode != "deep" and len(desk.people) > 1 and _near_fits(ctx, q, desk):
         yield ("status", "reading")
         try:
             written, cost = _near_answer(ctx, q, desk, timing)
-            usd += cost
+            usd, stand_in = usd + cost, getattr(desk, "thin", False)  # also where so few were left that another way answers
         except Exception as e:
             if is_credit_error(e):
                 raise
+            stand_in = True
             print(f"agent near skipped: {type(e).__name__}: {str(e)[:200]}", flush=True)
         if english and _slid_into_arabic(written):
-            written = ""
+            written, stand_in = "", True
         if not written:  # today's way then, its numbers starting again
             timing.append(("the shorter way gave no answer", 0.0))
             desk.shown, desk.number = [], {}
@@ -8890,7 +8941,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     timing.append(("total", time.monotonic() - began))
     timed = "; ".join(f"{what} {sec:.1f}s" for what, sec in timing)
     print(f"agent answer timing: {timed}", flush=True)
-    yield ("done", {"usd": usd, "timing": timed, "relevant": relevant_refs(desk.shown, sorted(cited)),
+    yield ("done", {"usd": usd, "timing": timed, "relevant": relevant_refs(desk.shown, sorted(cited)), **({"fell_back": True} if stand_in else {}),
                     "coverage": {"moments": len(seen), "videos": len({c["video_id"] for c in desk.shown}),
                                  "channels": len({desk.shown[n - 1]["_slug"] for n in cited})}})
 

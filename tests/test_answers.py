@@ -155,6 +155,35 @@ class Near(unittest.TestCase):
                               ("the stronger opinion is", True), ("a stronger man", False)):
             self.assertEqual(bool(app._NEAR_VERDICT.search(words)), is_one, words)
 
+    def ranked_minutes(self, texts, ranked, places=2):
+        """A fixed ranking of minutes from one speaker, without a model call."""
+        import numpy as np
+        lines = [moment(v, i, "", t) for v, ts in texts.items() for i, t in enumerate(ts)]
+        ids = [f"{v}_{i:04d}" for v, i in ranked]
+        mat = np.array([[len(ids) - i, 0] for i in range(len(ids))], dtype=np.float32)
+        ctx = {**self.ctx, "by_id": {c["chunk_id"]: c for c in lines}, "by_video": {("ch", v): ["one"] for v in texts},
+               "meaning": {"ch": (mat, ids, np.array([v for v, _ in ranked]))}}
+        with mock.patch.object(app, "NEAR_PLACES", places), mock.patch.object(app, "NEAR_WIDE", 0):
+            who, = app._near_find(ctx, "q", self.desk)
+        return {(c["video_id"], c["n"]) for c, _ in who["pieces"] if c["_seen"]}
+
+    def test_a_distant_explanation_does_not_displace_another_place(self):
+        a, b = "aaaaaaaaaaa", "bbbbbbbbbbb"
+        rule = "يجوز للزائر أن يستعير ثلاثة كتب في الأسبوع الواحد"
+        for later in ("لا " + rule, rule.replace("ثلاثة", "خمسة")):
+            texts = {a: [rule, "next", "", "", "", later, "another minute"], b: ["independent evidence"]}
+            for first, second in ((0, 5), (5, 0)):
+                got = self.ranked_minutes(texts, [(a, first), (a, second), (b, 0)])
+                self.assertEqual(got, {(a, first), (a, first + 1), (a, second), (b, 0)})
+
+    def test_one_extra_minute_only_and_no_other_upload(self):
+        a, b, c = "aaaaaaaaaaa", "bbbbbbbbbbb", "ccccccccccc"
+        rule = "the reader can borrow three books each week"
+        texts = {a: [rule, "next", "", rule, "", rule + " except here", "", rule + " if registered"],
+                 b: [rule + " again"], c: ["independent evidence"]}
+        got = self.ranked_minutes(texts, [(a, 0), (b, 0), (a, 3), (a, 5), (a, 7), (c, 0)])
+        self.assertEqual(got, {(a, 0), (a, 1), (a, 5), (c, 0)})
+
     def test_a_starred_scholar_comes_first(self):
         self.desk.prefer = ["three"]
         text, _ = self.answer()
@@ -224,6 +253,15 @@ class Near(unittest.TestCase):
         self.assertEqual(self.quoted(line, f"1 | 3 | {second}", key=key)[0], second)
         self.assertEqual(self.quoted(line, f"1 | 3 | {first}", key="words that he never said")[0], first)  # not his: no matter
 
+    def test_a_quote_that_starts_just_after_a_negation_is_looked_at_again(self):
+        line = "هذه العباده ما وردت عن النبي ولا عن الصحابه ولا عن السلف الصالح من بعدهم"
+        whole, cut = line.split(" ", 2)[2], line.split(" ", 3)[3]
+        said, prompts = self.quoted(line, f"1 | 3 | {cut}", f"1 | 3 | {whole}")
+        self.assertEqual(said, whole)
+        self.assertIn('the word just before it is "ما"', prompts[1])
+        self.assertEqual(self.quoted(line, f"1 | 3 | {cut}", f"1 | 3 | {cut}")[0], cut)  # it didn't belong
+        self.assertEqual(len(self.quoted(line, f"1 | 3 | {whole}")[1]), 1)
+
     def test_a_long_quote_only_when_a_second_try_is_long_too(self):
         long, short = " ".join(f"word{i}" for i in range(80)), " ".join(f"word{i}" for i in range(20))
         said, prompts = self.quoted(long, f"1 | 3 | {long}", f"1 | 3 | {short}")
@@ -280,7 +318,9 @@ class Near(unittest.TestCase):
                     mock.patch.object(app, "_head_find", return_value=({"named": [], "pool": []}, 0.1)) as head, mock.patch.object(app, "_head_clips", return_value=[]), \
                     mock.patch.object(app, "_panel_answer", return_value=("Today's answer.", 0.2)), mock.patch.object(app, "source_json", side_effect=lambda c, x, n: {"n": n}):
                 got = list(app._agent_answer_stream(self.ctx, "is it valid", mode="standard"))
+            kept.append(not got[-1][1].get("fell_back"))
             return "".join(p for k, p in got if k == "delta"), [p["n"] for k, p in got if k == "source"], got[-1][1]["usd"], head.call_count
+        kept = []  # whether the server may keep each answer for the next asker
 
         def near(_ctx, _q, desk, _timing):
             desk.line(LINES[0])
@@ -294,6 +334,67 @@ class Near(unittest.TestCase):
             text, sources, usd, heads = run(True, bad)
             self.assertEqual((text, heads), ("Today's answer.", 1))
         self.assertAlmostEqual(usd, 0.35)
+        run(True, mock.Mock(return_value=("يقول الشيخ إن الصلاة صحيحة ولا شيء عليه. " * 8, 0.05)))  # in the wrong language
+        self.assertEqual(kept, [True, True, False, True, False])  # too few scholars for the first way isn't a failure
+
+    def test_an_answer_that_lost_a_scholar_is_not_kept(self):
+        """A call that failed leaves a scholar out, with or without enough others to answer. One who rules on nothing is no failure."""
+        def kept(pick=None, write=None, people=3):
+            self.desk = app._ArchiveDesk(self.ctx, "q", None, None, None, None)
+            self.desk.people = dict(list(self.desk.people.items())[:people])
+            self.picks(pick or self.mark)
+            with mock.patch.object(app, "_ArchiveDesk", return_value=self.desk), mock.patch.object(app, "_near_fits", return_value=True), \
+                    mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch.object(app, "_panel_ask", side_effect=write or self.write), mock.patch("builtins.print"), \
+                    mock.patch.object(app, "_head_find", return_value=({"named": [], "pool": []}, 0.1)), mock.patch.object(app, "_head_clips", return_value=[]), \
+                    mock.patch.object(app, "_panel_answer", return_value=("Today's answer.", 0.2)), mock.patch.object(app, "source_json", side_effect=lambda c, x, n: {"n": n}):
+                got = list(app._agent_answer_stream(self.ctx, "is it valid", mode="standard"))
+            return not got[-1][1].get("fell_back")
+
+        def unread(prompt):
+            return "no marks" if "## Sheikh Two" in prompt else self.mark(prompt)
+
+        def silent(prompt):
+            return json.dumps({"case": 0, "asked": [], "ruling": [], "ruling2": [], "limits": [], "against": [], "sure": True}) if "## Sheikh Two" in prompt else self.mark(prompt)
+
+        def unwritten(ctx, prompt, *a, **k):
+            text, usd = self.write(ctx, prompt)
+            return app.re.sub(r"(?s)## 2 \|.*?(?=## |\Z)", "", text), usd
+
+        def unquoted(prompt):
+            return "nothing" if "RULING: " in prompt else self.mark(prompt)
+        self.assertFalse(kept(pick=unquoted))
+        text, _ = self.answer(pick=unquoted)
+        self.assertNotIn("\n> ", text)  # raw lines may be another's words: the links stand alone
+        self.assertIn("## Sheikh Two\nHis answer: It is valid. [2]", text)
+        for people in (3, 2):
+            self.assertTrue(kept(people=people))
+            self.assertTrue(kept(pick=silent, people=people))
+            self.assertFalse(kept(pick=unread, people=people))
+            self.assertFalse(kept(write=unwritten, people=people))
+
+    def test_a_number_is_matched_whole(self):
+        for quote, line, stands in (("pay 100", "you pay 1000 for it", False), ("pay 100", "you pay 100.5 for it", False), ("pay 100", "you pay 100% of it", False),
+                                    ("pay 1", "you pay 1/2 of it", False), ("100 is due", "1,100 is due", False), ("ادفع ١٠٠", "ادفع ١٠٠٠ درهم", False),
+                                    ("he said pay 100", "he said pay 100 % of it", False), ("your share is 1", "your share is 1 / 2 of it", False),
+                                    ("2 of the estate", "take 1 / 2 of the estate", False), ("يصوم ثلاثة", "يصوم ثلاثة عشر يوما", False),
+                                    ("a b c d e f g he owes 100", "a b c d e f g he owes 100 % now and then more words come here", False),
+                                    ("2 of the estate", "take 1/ 2 of the estate", False), ("2 of the estate", "take 1⁄2 of the estate", False),
+                                    ("صام اربعة", "صام اربعة عشر يوما", False), ("عشر نسخ من الكتاب", "اشترى ثلاث عشر نسخ من الكتاب", False),
+                                    ("يسمح لكل زائر في مكتبة الحي بحجز القاعة مرة واحدة لمدة 1", "يسمح لكل زائر في مكتبة الحي بحجز القاعة مرة واحدة لمدة 1/2 ساعة", False),
+                                    ("he said you must pay 200 in the end", "he said you must pay 300 in the end", False),
+                                    ("يصوم ثلاثة", "يصوم ثلاثة أيام", True), ("in the year 2020", "in the year 2020, 5 people came", True), ("pray 2", "pray 2 3 times", True),
+                                    ("pay 100", "you pay 100. Then go", True), ("ادفع ١٠٠", "ادفع ١٠٠ درهم", True), ("the prayer is valid", "so the prayer is valid", True)):
+            self.assertEqual(app._panel_place(quote, 1, {1: line})[0], 1 if stands else None, (quote, line))
+
+    def test_minutes_that_were_not_read_are_a_gap(self):
+        c = lambda at: {"video_id": "a", "_at": at, "title": "T"}
+        for second, joined in ((5, True), (6, True), (9, False)):
+            kind, pieces = {0: "ruling"}, [(c(5), "he said the stronger"), (c(second), "view is this")]
+            app._near_verdicts(pieces, kind)
+            self.assertEqual(1 in kind, joined)
+            marks = {"case": 3, "sure": True, "ruling": [1], "ruling2": [], "asked": [], "limits": [2], "against": []}
+            (_, _, text, _), = app._near_cards([({"name": "N", "person": True, "pieces": pieces}, marks)])[0]
+            self.assertEqual("(...)" in text, not joined)
 
 
 class OneWriter(unittest.TestCase):
@@ -815,6 +916,24 @@ class Quotes(unittest.TestCase):
             self.assertIn(f"word{i} ", text)
         self.assertNotIn("word26 ", text)
         self.assertNotIn("word34 ", text)
+
+    def test_a_word_or_sign_left_out_is_not_exact(self):
+        row = [{"ts": "0:00:00", "text": "في هذه المكتبه لا يجوز للزائر ان يستعير ثلاثه كتب وعليه 1/2 درهم عن كل يوم"}]
+        with mock.patch.object(Quotes, "ROWS", row):
+            self.assertIn("[1] EXACT", self.ask("لا يجوز للزائر أن يستعير ثلاثة كتب وعليه 1/2 درهم")[0])
+            for quote in ("في هذه المكتبة يجوز للزائر أن يستعير ثلاثة كتب", "وعليه 1.2 درهم عن كل يوم"):
+                text = self.ask(quote)[0]
+                self.assertNotIn("EXACT", text)
+                self.assertIn("DIFFERS", text)
+            self.assertIn("too long", self.ask("كتب " * 600)[0])
+
+    def test_a_son_is_not_taken_for_another(self):
+        people = [("a", "Ustadh Abu Taymiyyah", "أبو تيمية", 9), ("u", "Shaykh Umar al-Umar", "عمر بن محمد العمر", 8),
+                  ("f", "Dr. Aziz Bin Farhan", "عزيز بن فرحان العنزي", 7), ("b", "Shaykh Ibn Baz", "الشيخ ابن باز", 6)]
+        with mock.patch.object(app, "_people", lambda *_: people):
+            for name, want in (("Ibn Taymiyyah", None), ("ابن تيمية", None), ("Ibn Umar", None), ("Abu Taymiyyah", ["a"]), ("Umar al-Umar", ["u"]),
+                               ("Aziz ibn Farhan", ["f"]), ("عزيز بن فرحان", ["f"]), ("Aziz Farhan", ["f"]), ("Bin Baz", ["b"]), ("ابن باز", ["b"]), ("a", ["a"])):
+                self.assertEqual(app.mcp_sheikhs({}, [name], None, None)[0], want, name)
 
     def test_near_quotes_share_one_stretch(self):
         text, _ = self.ask("minute 30 says word30", "minute 33 says word33", "minute 80 says word80")
