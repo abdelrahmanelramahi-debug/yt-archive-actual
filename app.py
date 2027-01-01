@@ -7568,7 +7568,7 @@ NEAR_GROUP = 7          # scholars a writer, at most three writers at once: they
 NEAR_PIECE = 26         # words a piece
 NEAR_QUOTE = 8, 60, 90  # words a quote: at least, at most, and at most when a second try is no shorter; 10 to 40 are asked for
 NEAR_AROUND = 45        # words shown on each side of the ones that decide it, to cut the quote from
-NEAR_VOTES = 5          # times the quick model orders the scholars, at a fiftieth of a cent each
+NEAR_VOTES = 7          # times the quick model orders the scholars, at a fiftieth of a cent each
 NEAR_TIMEOUT = 60       # a writer takes about 25 seconds
 NEAR_CHANNEL = " (a channel, not one person: the speaker's name is often in the video's title)"
 
@@ -7948,13 +7948,14 @@ def _near_order(ctx, q, parts):
 
 
 def _near_vote(votes, same):
-    """Several (order, those who rule otherwise than its first) made one: by the average place, and the closest one whom most of them
-    set against the first of that order, whichever of the two sides each reply began from."""
+    """Several (order, those who rule otherwise than its first) made one: by the average place, and the closest one whom most of those
+    that name anyone     set against the first of that order, whichever of the two sides each reply began from."""
     if not votes:
         return same, None
     order = sorted(same, key=lambda i: (sum(o.index(i) for o, _ in votes), i))
-    against = lambda i: sum((i in others) != (order[0] in others) for _, others in votes)
-    return order, next((i for i in order[1:] if against(i) > max(1, len(votes) / 2)), None)
+    sides = [others for _, others in votes if others]  # one that names nobody mostly hasn't looked: it did so where three others named the same four
+    against = lambda i: sum((i in x) != (order[0] in x) for x in sides)
+    return order, next((i for i in order[1:] if against(i) > max(1, len(sides) / 2)), None)
 
 
 def _near_opening(shorts, order, differs):
