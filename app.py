@@ -8163,7 +8163,7 @@ def _near_mended(text, card, arabic, got):
     if not new or not new[0]:
         return got
     links = lambda ns: "".join(f" [{n}]" for n in dict.fromkeys(ns) if n in numbers)
-    rest = links([n for n in pieces[0] if abs(n - at) > 2][:2]) + "".join(f" {x}{links(ns[:3])}" for x, ns in zip(more, pieces[1:]))
+    rest = links([n for n in pieces[0] if abs(n - at) > 2][:3]) + "".join(f" {x}{links(ns[:3])}" for x, ns in zip(more, pieces[1:]))
     return {**new[0], "position": new[0]["position"] + rest}, new[1] + rest
 
 
@@ -8175,8 +8175,8 @@ def _near_heard(text, card, got):
         return got
     have = [int(n) for n in re.findall(r"\d+", first[0])]
     told = [n for a, b in re.findall(r"(\d+)(?:\s*[-–—]\s*(\d+))?", groups[1]) for n in range(int(a), min(int(b or a), int(a) + 60) + 1) if n in numbers]
-    if not any(abs(n - have[0]) < 3 for n in told):
-        return got  # it has another ruling first now
+    if re.search(r"(?m)^\W*MENDED[^\w\n]*\w", text) and not any(abs(n - have[0]) < 3 for n in told):
+        return got  # it may have another ruling first now
     video, new = numbers[have[0]][0]["video_id"], list(have)
     for n in told:
         if len(new) < 4 and numbers[n][0]["video_id"] == video and not any(c - 2 < n < c + 4 for c in new):

@@ -296,7 +296,9 @@ class Near(unittest.TestCase):
         heard = lambda tells, position="He says it is valid. [22] Elsewhere, he says no. [12]": app._near_heard(f"TELLS {tells}\nCASE", (*card[:3], far), ({"position": position}, "S" + position))
         self.assertEqual(heard("20-24, 30")[0]["position"], "He says it is valid. [22] [20] [30] Elsewhere, he says no. [12]")
         self.assertEqual(heard("20–23، 30")[1], "SHe says it is valid. [22] [20] [30] Elsewhere, he says no. [12]")
-        for same in ("22-24", "21", "5, 8", "12", "-"):
+        self.assertEqual(heard("30\nMENDED -\nQUOTE -")[0]["position"], "He says it is valid. [22] [30] Elsewhere, he says no. [12]")
+        self.assertIn("valid. [22] Else", heard("30\nMENDED He says")[0]["position"])
+        for same in ("22-24", "21", "8", "12", "-"):
             self.assertIn("valid. [22] Else", heard(same)[0]["position"], same)
         for unusable in (("It is valid.", "-", "-", "5"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5"), ("He says it is valid.", "-", "-", "99"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5, 99"), ("He says it is valid.", "-", "-", "-")):
             self.assertEqual(look(*unusable, "-", "-"), got, unusable)
