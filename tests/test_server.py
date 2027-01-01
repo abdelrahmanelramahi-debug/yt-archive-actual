@@ -233,6 +233,36 @@ class Server(unittest.TestCase):
         self.assertIn("data refreshed", self.stop())
 
 
+class AnswerCache(unittest.TestCase):
+    def test_meaningful_differences_miss_the_cache(self):
+        import server
+        pairs = [
+            ("Can I shorten prayers if I travel <80 km?", "Can I shorten prayers if I travel >80 km?"),
+            ("هل يجوز القصر لمسافة <80 كم؟", "هل يجوز القصر لمسافة >80 كم؟"),
+            ("Does 1/2 day count?", "Does 1.2 day count?"),
+            ("Can I give 2.5%?", "Can I give 2.5?"),
+            ("ما معنى الدَّيْن؟", "ما معنى الدِّين؟"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.multiple(
+            server, CACHE_PATH=Path(tmp) / "answers.db", _CACHE={"ver": "test"}
+        ):
+            for first, other in pairs:
+                with self.subTest(first=first, other=other):
+                    req = server.AskRequest(question=first)
+                    server._cache_put({}, req, first, "first answer", [{"n": 1}], {})
+                    self.assertIsNone(server._cache_get({}, server.AskRequest(question=other), other))
+                    self.assertEqual(server._cache_get({}, req, first)["answer"], "first answer")
+
+    def test_equivalent_text_hits_but_scholar_selection_must_match(self):
+        import server
+        q = "أين تغرب الشمس؟"
+        req = server.AskRequest(question=q, speakers=["a"])
+        self.assertEqual(server._cache_key(req, q), server._cache_key(req, " ا\u0654ين  تغرب\tالشمس؟ "))
+        self.assertEqual(server._cache_key(req, "Can I pray sitting?"), server._cache_key(req, "can i pray sitting"))
+        other = server.AskRequest(question=q, speakers=["b"])
+        self.assertNotEqual(server._cache_key(req, q), server._cache_key(other, q))
+
+
 class ArabicMatching(unittest.TestCase):
     """The keyword indexes on the server were built with norm_text as it is, and Update only rebuilds a channel
     whose transcripts changed. Changing norm_text without rebuilding them all makes searches quietly miss, so if

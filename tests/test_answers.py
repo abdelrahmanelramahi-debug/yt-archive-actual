@@ -56,6 +56,16 @@ class Near(unittest.TestCase):
         alone.start()
         self.addCleanup(alone.stop)
 
+    def test_an_opening_sentence_names_its_scholar(self):
+        for said, name, shown in (
+            ("He says it is allowed.", "Shaykh Salih al-Fawzan", "Shaykh Salih al-Fawzan says it is allowed."),
+            ("يقول إنه جائز.", "الشيخ صالح الفوزان", "الشيخ صالح الفوزان: يقول إنه جائز."),
+            ("يقول الشيخ ابن باز: يجوز.", "الشيخ ابن باز", "يقول الشيخ ابن باز: يجوز."),
+            ("Of a debt, Shaykh al-Fawzan says it is due.", "Shaykh Salih al-Fawzan", "Of a debt, Shaykh al-Fawzan says it is due."),
+            ("He who forgets makes it up.", "Shaykh Salih al-Fawzan", "He who forgets makes it up."),
+        ):
+            self.assertEqual(app._near_named(said, name), shown)
+
     def picks(self, reply):
         create = mock.Mock(side_effect=lambda **k: mock.Mock(content=[mock.Mock(type="text", text=reply(k["messages"][0]["content"]) if callable(reply) else reply)], usage=None, stop_reason="end_turn"))
         self.ctx["anth"] = mock.Mock()
@@ -130,11 +140,6 @@ class Near(unittest.TestCase):
         long = [(i, f"Dr. {i} says " + "word " * 40 + f"[{i}]") for i in range(4)]
         self.assertEqual([i for i, _ in app._near_opening(long, [0, 1, 2, 3], None)], [0, 1])
         self.assertEqual([i for i, _ in app._near_opening(long, [0, 1, 2, 3], 3)], [0, 3])
-        self.assertEqual(app._near_named("He says it is allowed.", "Shaykh Salih al-Fawzan"), "Shaykh Salih al-Fawzan says it is allowed.")
-        for said_by in ("Salih al-Fawzan: it is allowed.", "Of a debt, Shaykh al-Fawzan says it is due."):
-            self.assertEqual(app._near_named(said_by, "Shaykh Salih al-Fawzan"), said_by)
-        self.assertEqual(app._near_named("يقول إنه جائز.", "الشيخ صالح الفوزان"), "الشيخ صالح الفوزان: يقول إنه جائز.")
-        self.assertEqual(app._near_named("يقول الشيخ ابن باز: يجوز.", "الشيخ ابن باز"), "يقول الشيخ ابن باز: يجوز.")
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 4), [(2, "c."), (1, "b."), (4, "e.")])
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], 3), [(2, "c."), (1, "b."), (0, "a.")])  # nobody wrote a short sentence for him
         for text, one in (("A says it is valid. [5] Elsewhere he says it is better not to. [6]", "A says it is valid [5]; elsewhere he says it is better not to. [6]"),

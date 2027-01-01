@@ -8082,14 +8082,6 @@ def _near_joined(text):
     return re.sub(r"((?:\s*\[\d+\])*)$", lambda m: ("" if one[:m.start()][-1:] in ("!", "?", "؟") else ".") + m[0], one, count=1)
 
 
-def _near_named(text, name):
-    """An opening sentence with its scholar's name, where the writer left it out: "He says ..." first in an answer is nobody's, and after another's sentence it passes for his."""
-    nobody = re.match(r"He (?!who\b)(?=\w)|(?=(?:يقول|يرى|قال)\s)", text)
-    if not nobody or any(w in text for w in name.split() if len(w) > 2 and w not in ("Shaykh", "Sheikh", "Dr.", "bin", "الشيخ", "الدكتور", "أ.د.")):
-        return text
-    return name + (" " if nobody[0] else ": ") + text[nobody.end():]
-
-
 def _near_opening(shorts, order, differs):
     """Which of the writers' short sentences open the answer, three at most: the closest to the asker's case, and one who rules otherwise.
     `shorts`: [(place, sentence)]."""
@@ -8397,6 +8389,14 @@ def _near_linked(sentence, parts, line, first):
         if i == len(parts) - 1 or links[i] != links[i + 1]:
             out += "".join(f" [{n}]" for n in links[i])
     return out
+
+
+def _near_named(text, name):
+    """An opening sentence with its scholar's name, where the writer left it out: "He says ..." first in an answer is nobody's, and after another's sentence it passes for his."""
+    nobody = re.match(r"He (?!who\b)(?=\w)|(?=(?:يقول|يرى|قال)\s)", text)
+    if not nobody or any(w in text for w in name.split() if len(w) > 2 and w not in ("Shaykh", "Sheikh", "Dr.", "bin", "الشيخ", "الدكتور", "أ.د.")):
+        return text
+    return name + (" " if nobody[0] else ": ") + text[nobody.end():]
 
 
 def _near_answer(ctx, q, desk, timing):
