@@ -8082,6 +8082,14 @@ def _near_joined(text):
     return re.sub(r"((?:\s*\[\d+\])*)$", lambda m: ("" if one[:m.start()][-1:] in ("!", "?", "؟") else ".") + m[0], one, count=1)
 
 
+def _near_named(text, name):
+    """An opening sentence with its scholar's name, where the writer left it out: "He says ..." first in an answer is nobody's, and after another's sentence it passes for his."""
+    nobody = re.match(r"He (?=\w)|(?=(?:يقول|يرى|قال)\s)", text)
+    if not nobody or any(w in text for w in name.split() if len(w) > 2 and w not in ("Shaykh", "Sheikh", "Dr.", "bin", "الشيخ", "الدكتور", "أ.د.")):
+        return text
+    return name + (" " if nobody[0] else ": ") + text[nobody.end():]
+
+
 def _near_opening(shorts, order, differs):
     """Which of the writers' short sentences open the answer, three at most: the closest to the asker's case, and one who rules otherwise.
     `shorts`: [(place, sentence)]."""
@@ -8482,7 +8490,7 @@ def _near_answer(ctx, q, desk, timing):
         order, differs, cost = _near_order(ctx, q, parts)
         against = _near_otherwise(parts, order)
         differs = against if against is not None else differs if differs is not None and parts[differs]["fit"] == 3 else None  # another case set beside the asker's would pass for the other side
-        shorts = _near_opening([(places[h], x) for _, said, _ in done for h, x in said if h in places], order, differs)
+        shorts = [(i, _near_named(x, parts[i]["name"]) if parts[i].get("name") else x) for i, x in _near_opening([(places[h], x) for _, said, _ in done for h, x in said if h in places], order, differs)]
         todo = [i for i, x in shorts if not re.search(r"\[\d+\]", x)]  # the cheap writer gives the pieces itself
         found, more = _near_links(ctx, q, [(x, *seen[held[i]]) for i, x in shorts if i in todo]) if todo else ([], 0.0)
         return order, shorts, dict(zip(todo, found)), cost + more
