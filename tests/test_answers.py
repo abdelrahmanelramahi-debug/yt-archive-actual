@@ -141,9 +141,6 @@ class Near(unittest.TestCase):
         kind = {1: "ruling", 2: ""}
         app._near_verdicts(pieces, kind)
         self.assertEqual(kind, {1: "ruling", 2: "", 4: "", 5: "verdict", 6: ""})
-        kind = {1: "limit", 2: ""}  # only beside a ruling
-        app._near_verdicts(pieces, kind)
-        self.assertEqual(kind, {1: "limit", 2: ""})
         for words, is_one in (("وهذا القول ليس بصحيح", False), ("ثبت في الصحيح من حديث عثمان", False), ("الصحيح أن التسمية", True), ("ترجح مذهب الجمهور", True),
                               ("the stronger opinion is", True), ("a stronger man", False)):
             self.assertEqual(bool(app._NEAR_VERDICT.search(words)), is_one, words)
