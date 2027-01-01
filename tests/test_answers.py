@@ -369,6 +369,10 @@ class Near(unittest.TestCase):
                                     ("he said pay 100", "he said pay 100 % of it", False), ("your share is 1", "your share is 1 / 2 of it", False),
                                     ("2 of the estate", "take 1 / 2 of the estate", False), ("يصوم ثلاثة", "يصوم ثلاثة عشر يوما", False),
                                     ("a b c d e f g he owes 100", "a b c d e f g he owes 100 % now and then more words come here", False),
+                                    ("2 of the estate", "take 1/ 2 of the estate", False), ("2 of the estate", "take 1⁄2 of the estate", False),
+                                    ("صام اربعة", "صام اربعة عشر يوما", False), ("عشر نسخ من الكتاب", "اشترى ثلاث عشر نسخ من الكتاب", False),
+                                    ("يسمح لكل زائر في مكتبة الحي بحجز القاعة مرة واحدة لمدة 1", "يسمح لكل زائر في مكتبة الحي بحجز القاعة مرة واحدة لمدة 1/2 ساعة", False),
+                                    ("he said you must pay 200 in the end", "he said you must pay 300 in the end", False),
                                     ("يصوم ثلاثة", "يصوم ثلاثة أيام", True), ("in the year 2020", "in the year 2020, 5 people came", True), ("pray 2", "pray 2 3 times", True),
                                     ("pay 100", "you pay 100. Then go", True), ("ادفع ١٠٠", "ادفع ١٠٠ درهم", True), ("the prayer is valid", "so the prayer is valid", True)):
             self.assertEqual(app._panel_place(quote, 1, {1: line})[0], 1 if stands else None, (quote, line))
