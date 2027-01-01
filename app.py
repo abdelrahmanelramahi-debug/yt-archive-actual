@@ -8084,7 +8084,7 @@ def _near_joined(text):
 
 def _near_named(text, name):
     """An opening sentence with its scholar's name, where the writer left it out: "He says ..." first in an answer is nobody's, and after another's sentence it passes for his."""
-    nobody = re.match(r"He (?=\w)|(?=(?:يقول|يرى|قال)\s)", text)
+    nobody = re.match(r"He (?!who\b)(?=\w)|(?=(?:يقول|يرى|قال)\s)", text)
     if not nobody or any(w in text for w in name.split() if len(w) > 2 and w not in ("Shaykh", "Sheikh", "Dr.", "bin", "الشيخ", "الدكتور", "أ.د.")):
         return text
     return name + (" " if nobody[0] else ": ") + text[nobody.end():]
