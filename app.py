@@ -6884,13 +6884,22 @@ def _panel_place(words, n, texts):
 _TURNS = re.compile(r"(?<!\w)[وف]?(?:لا|لم|لن|ما|ليس|ليست|لست|غير|بدون|بلا|إلا|الا|سوى|لولا)(?!\w)|\b(?:not|no|never|unless|except|without|cannot|\w+n['’]t)\b", re.I)
 
 
+def _panel_other(copied, stands):
+    """Whether a word of a quote stands as another word in the captions, "five" for "three", "less" for "more", and not only spelled otherwise."""
+    from difflib import SequenceMatcher
+    plain = lambda x: [w for w in re.findall(r"\w+", re.sub("[\u064b-\u0652\u0670]", "", x.lower()).translate(str.maketrans("أإآىة", "ااايه")))]
+    a, b = plain(copied), plain(stands)
+    return any(tag == "replace" and i2 - i1 == j2 - j1 and any(SequenceMatcher(None, x, y).ratio() < .6 for x, y in zip(a[i1:i2], b[j1:j2]))
+               for tag, i1, i2, j1, j2 in SequenceMatcher(None, a, b, autojunk=False).get_opcodes())
+
+
 def _panel_turned(copied, stands, line, arabic, before=""):
     """Whether a quote, put right from the captions, turned on a "not": one came or went, so its translation was made from other words, or the word just before it there is one, or an "except" comes right after it, which it leaves out. `before`: the line before."""
     bare = lambda x: re.sub("[\u064b-\u0652\u0670]", "", x)
     words = lambda x: Counter(w.lower().lstrip("وف").replace("إ", "ا") for w in _TURNS.findall(re.sub(r"(?<!\w)([وف]?لا)(?=يجوز|يصح|يلزم|يجب|يحل|ينبغي|يشترط)", r"\1 ", bare(x))))
     first, _, last = line.partition(stands)
-    return bool(re.search(r"(?<!\w)(?:[وف]?(?:لا|لم|لن|ليس)|not|never)\s*$", bare(f"{before} {first}"), re.I) or re.match(r"\s*(?:[إا]لا|unless|except)(?!\w)", bare(last), re.I)
-                ) or not arabic and copied.split() != stands.split() and words(copied) != words(stands)
+    return bool(re.search(r"(?<!\w)(?:[وف]?(?:لا|لم|لن|ليس)|not|never)\s*$", bare(f"{before} {first}"), re.I) or re.match(r"[\s،,;؛:.-]*(?:[إا]لا|unless|except)(?!\w)", bare(last), re.I)
+                ) or _panel_other(copied, stands) or not arabic and copied.split() != stands.split() and words(copied) != words(stands)
 
 
 # Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
@@ -7584,6 +7593,7 @@ NEAR_GROUP = 7          # scholars a writer, at most three writers at once: they
 NEAR_PIECE = 26         # words a piece
 NEAR_QUOTE = 8, 60, 90  # words a quote: at least, at most, and at most when a second try is no shorter; 10 to 40 are asked for
 NEAR_AROUND = 45        # words shown on each side of the ones that decide it, to cut the quote from
+NEAR_LEAD = 3           # pieces shown before each stretch the writer gets
 NEAR_VOTES = 7          # times the quick model orders the scholars, at a fiftieth of a cent each
 NEAR_TIMEOUT = 60       # a writer takes about 25 seconds
 NEAR_LINK_MODEL = "claude-sonnet-5-5"  # finds where each thing the opening says can be heard
@@ -7679,19 +7689,21 @@ Reply only DROP if WHOSE is another's or a caller's, if the deciding words are t
 QUESTION: {q}
 
 {cards}"""
-NEAR_CHECK = """Instead of writing that form: somebody else has already written this scholar's part, and you check it. It is below, after PART. Most parts are right; about one in eight leaves out or blurs something that would change what the visitor does. Find out which this is. Don't judge by how well it reads, only by the pieces.
+NEAR_CHECK = """Instead of writing that form: somebody else has already written this scholar's part, and you check it. It is below, after PART. Most parts are right; about one in eight says something he didn't rule on this act, or leaves out something that would change what the visitor does. Find out which this is. Don't judge by how well it reads, only by the pieces.
 
 Reply with this form and nothing else, labels in English, in this order:
 TELLS which piece numbers the part's first ruling comes from
-CASE a line for each ruling the part tells, its last sentence and what it adds after "and" or ";" included, up to five: the piece it stands in | the words there, or just before, that say what he rules on, and about whom, copied, 4 to 20 words | the part's own words for that case, copied | same or other | his or read. Other if a reader of the part would think of another thing, person, occasion or time than he speaks of (he says it of food and the part of something else, of a wedding feast and the part of any meal, of what is past, of a ruler, of one who didn't know, of another kind of the thing), or would take it for the visitor's own case where it isn't. Read if he only reads out or explains a book's words or quotes another man there, and the part tells it as his own view
-IDLE what the part tells that someone in the visitor's case, just as they asked it, wouldn't do anything differently for: on another occasion, another thing or other people, or a proof or story; copied from the part; or -. What the first ruling needs to hold, or that it is better not to, is never idle
-LIMITS go through all the pieces, to the last. A line for each thing he says on that very act, of someone like the visitor, that they have to go by with that ruling: what it needs to be allowed or to count, before, during and after it; how long it holds and what ends it; whom it isn't for; on what condition he excuses one who is forced to it, needs it or has the other's consent; that it is better not to; that it is only the book's or the school's view. What he says of another act or thing doesn't belong here, however close it stands. Each line: piece number | his words, copied, 3 to 12 | told, or missing. Six lines at most, those that would change most first. "-" if there are none
+CLAIMS a line for each thing the part tells, up to six: every ruling, every condition, exception or time in it, each on its own, what it adds after "and", ";" or "Elsewhere" included. Each line, the proof before the verdict:
+piece number | his words that decide it, copied, 3 to 12 | what he speaks of there: the thing, the act, the person, the occasion, in 2 to 8 words in the words he or his questioner uses, "?" where the pieces don't show it (the question is cut off, "this" has nothing it points to) | his or read | keep, name, book or drop
+  his or read: read if he only reads out, dictates or explains a book's words there or tells another man's view ("قال", "رحمه الله", "يقول", "the author says" close by, a list of conditions in a lesson on a book), and says nowhere there that it is right or his own view
+  keep: he says it of the very thing the part says it of, and it is his, or told as the book's. name: he says it of another thing, person or occasion than a reader of the part would think, and someone in the visitor's case should still hear it, with that case named. book: it is read, and the part tells it as his own. drop: what he speaks of there is "?" or another act or occasion, and the visitor would be misled or none the wiser; or no piece says it
+  A condition of one act is never a condition of the act beside it: what he says of food isn't said of the toilet, though he names both in one lesson. "He must come", said of a wedding, isn't said of a lunch
+MISSING what the part leaves out that someone in the visitor's case would do wrong without, two lines at most, in the same form, and only what would be "keep": said by him, as his own view or told as the book's, of that very act. What it needs to be allowed or to count; what ends it; whom it isn't for; that it is better not to. Most parts lack nothing: then "-"
 NEARER the numbers of pieces where he rules on a case clearly nearer to the visitor's than the one the part tells first, and what he rules there, in 15 words at most; or -
-UNSAID what the part says that no piece says, or that a piece says otherwise, copied from the part; or -
-MENDED "-" if every CASE is same and his, no line that would change what the visitor does is missing, and IDLE, NEARER and UNSAID are "-". Else the part again with only that put right, in {language}: one sentence of 60 words at most with "he says" in it ("يقول" in Arabic), never a bare ruling, the nearer ruling first; and only if needed one more sentence, 35 words at most, that opens with "Elsewhere, of <his case there>, he says" or "وفي موضع آخر، في <المسألة>، يقول". What is idle is left out. A ruling whose case is other is told with that case named, or left out where the visitor can do without it. One that is read is told as the book's, or left out. Of what is missing, add the two that would change most for the visitor, no more. Nothing else of the part is changed or lost
+MENDED "-" if every claim is keep, and MISSING and NEARER are "-". Else the part again with only that put right, in {language}: one sentence of 55 words at most with "he says" in it ("يقول" in Arabic), never a bare ruling, the nearer ruling first; and only where a claim of another place is worth it one more sentence, 35 words at most, that opens with "Elsewhere, of <his case there>, he says" or "وفي موضع آخر، في <المسألة>، يقول". A "name" claim is told with its case, a "book" one as the book's ("Explaining <the book>, he says ..."), a "drop" one is left out. Every "keep" claim stays, in the same words. Never a sentence on what he doesn't say
 QUOTE "-" if MENDED is "-" or the part's quote still holds the words that decide the ruling told first; else his words for it, copied exactly from the pieces, 8 to 40 words
 TRANSLATION of that new quote into {language}, or -
-PIECES "-" if MENDED is "-"; else for each sentence of MENDED in turn, with ";" between the sentences, the number of the piece it rests on, and after it, with commas, those of up to two other pieces where he says a thing the sentence tells that isn't said there or right after it. Single numbers, each the piece where those words begin, like "12, 40; 57"
+PIECES "-" if MENDED is "-"; else for each sentence of MENDED in turn, with ";" between the sentences, the number of the piece it rests on, and after it, with commas, those of up to three other pieces where he says a thing the sentence tells that isn't said there or right after it. Single numbers, each the piece where those words begin, like "12, 40; 57"
 FIT only with MENDED: 3 if its first sentence rules on the visitor's act in the visitor's circumstance, however he words it, 2 if on something else that tells the visitor what to do in theirs, 1 if the visitor is no wiser after it
 VERDICT only with MENDED: what it comes to for the visitor, one of these words alone: allowed | disliked | forbidden | must | needn't | valid | invalid | steps | depends | open
 
@@ -7915,6 +7927,11 @@ def _near_cards(read):
             add([n], "limit", 0, 1)
         add(marks["against"][:5], "against", 0, 4)
         _near_verdicts(pieces, kind)
+        for i in [i for i in kind if i - 1 not in kind]:  # who asked, and on what occasion, stands before: "my nephew's feast" was cut off, and his "you must go" read as if said of any lunch
+            for k in range(i - 1, max(-1, i - NEAR_LEAD - 1), -1):
+                if pieces[k][0]["video_id"] != pieces[i][0]["video_id"] or abs(pieces[k][0]["_at"] - pieces[i][0]["_at"]) > 2:
+                    break
+                kind.setdefault(k, "")
         if kind:
             out.append((h, who, kind, marks))
     out.sort(key=lambda x: (-x[3]["case"], not x[3]["sure"]))
@@ -8146,8 +8163,11 @@ def _near_pieces(text, many):
     return groups if all(groups) else None
 
 
+_NEAR_SILENT = re.compile(r"\bhe (?:says nothing|does(?: not|n[’']t) (?:say|mention|address|specify|rule))\b|(?<!\w)(?:لم|لا) (?:يذكر|يتطرق|يتعرض|يصرح)(?= (?:هنا|في هذا|حكم))", re.I)
+
+
 def _near_mended(text, card, arabic, got):
-    """A part with what the second look put right in it, or as it was where that left it alone or its reply can't be used."""
+    """A part with what the second look put right in it, as it was where that left it alone, or None where it asks for a change that can't be used."""
     field = lambda name: m[1].strip() if (m := re.search(rf"(?m)^\W*{name}\b[ :|]*(.*)", text)) else ""
     told, quote = field("MENDED").strip(' "“”'), field("QUOTE").strip(' "“”«»')
     if len(told) < 6:
@@ -8155,8 +8175,8 @@ def _near_mended(text, card, arabic, got):
     p, numbers, starts = got[0], card[3], [0, *(m.start() for m in _NEAR_ELSEWHERE.finditer(told) if m.start())]
     first, *more = [told[i:j].strip(" ,،;؛") for i, j in zip(starts, [*starts[1:], len(told)])]
     pieces = _near_pieces(field("PIECES"), 1 + len(more))
-    if not pieces or any(g[0] not in numbers for g in pieces):
-        return got  # what can't be heard anywhere isn't shown
+    if not pieces or any(g[0] not in numbers for g in pieces) or _NEAR_SILENT.search(told):
+        return None  # what can't be heard anywhere isn't shown
     words, at = set((quote if len(quote) > 5 else p["said"]).split()), pieces[0][0]
     if len(quote) < 6 and not any(len(words & set(numbers[n][1].split())) >= min(5, len(words)) for n in range(at - 2, at + 3) if n in numbers):
         at = p["quote"][0]  # its quote stays, and so does its place
@@ -8165,9 +8185,9 @@ def _near_mended(text, card, arabic, got):
         f"NAME {p['name']}", f"PLACE {at - 2}-{at + 2}", f"FIT {fit[0] if fit else p['fit']}", f"SENTENCE {first}", "ELSEWHERE -",
         f"VERDICT {field('VERDICT') if verdict else p['verdict']}", f"QUOTE {quote if len(quote) > 5 else p['said']}", f"TRANSLATION {field('TRANSLATION') if len(quote) > 5 else p['meaning']}"]), card, arabic)
     if not new or not new[0]:
-        return got
+        return None
     links = lambda ns: "".join(f" [{n}]" for n in dict.fromkeys(ns) if n in numbers)
-    rest = links([n for n in pieces[0] if abs(n - at) > 2][:3]) + "".join(f" {x}{links(ns[:3])}" for x, ns in zip(more, pieces[1:]))
+    rest = links([n for n in pieces[0] if abs(n - at) > 2][:4]) + "".join(f" {x}{links(ns[:3])}" for x, ns in zip(more, pieces[1:]))
     return {**new[0], "position": new[0]["position"] + rest}, new[1] + rest
 
 
@@ -8194,16 +8214,17 @@ def _near_checked(ctx, q, card, language, arabic, got):
     """A second look at one scholar's finished part, as if somebody else had written it: (the part, mended where it has to be, and his opening sentence), usd."""
     p = got[0]
     part = "\n".join([re.sub(r"\s*\[\d+\]", "", p["position"]), "Quote: " + p["said"]] + ([] if arabic else ["Translation: " + p["meaning"]]))
-    text, usd = "", 0.0
-    for _ in range(2):  # a part isn't shown unread for one call that failed
+    text, usd, new = "", 0.0, got
+    for _ in range(2):  # a part isn't shown unread for one call that failed, or with a fault that was found in it
         try:
             text, cost = _near_say(ctx, NEAR_WRITE_ONE.format(language=language, q=q, cards=card[2]), 4000, NEAR_CHECKER, "\n\n" + NEAR_CHECK.replace("{language}", language) + part)
             usd += cost
         except Exception as e:
             print(f"agent near: no second look: {type(e).__name__}: {str(e)[:200]}", flush=True)
-        if re.search(r"(?m)^\W*MENDED\b", text):
+            text = ""
+        if re.search(r"(?m)^\W*MENDED\b", text) and (new := _near_mended(text, card, arabic, got)):
             break
-    return _near_heard(text, card, _near_mended(text, card, arabic, got)), usd
+    return (_near_heard(text, card, new) if new else (None, "")), usd
 
 
 def _near_alone(ctx, q, card, language, arabic):
@@ -8224,7 +8245,7 @@ def _near_alone(ctx, q, card, language, arabic):
             if NEAR_CHECKER:
                 got, cost = _near_checked(ctx, q, card, language, arabic, got)
                 usd += cost
-            return {card[0]: got[0]}, [(card[0], got[1])], usd
+            return {card[0]: got[0]}, [(card[0], got[1])] if got[0] else [], usd
         if got:
             best = {card[0]: None}
             if got[1]:  # not his words: asked again, it might only call them his
@@ -8238,12 +8259,12 @@ def _near_quotes(ctx, q, parts, language):
     more = NEAR_QUOTE_AS_IS if arabic else NEAR_QUOTE_TRANSLATED.format(language=language)
 
     def ask(prompt):
-        cells = lambda text: [[x.strip() for x in row.strip().strip("|").split("|")] for row in text.splitlines()]
+        cells, paid = lambda text: [[x.strip() for x in row.strip().strip("|").split("|")] for row in text.splitlines()], 0.0
         if NEAR_QUOTE_MODEL and os.environ.get("AI_GATEWAY_API_KEY"):
             try:
-                text, cost = _near_say(ctx, prompt, 4000, NEAR_QUOTE_MODEL)
+                text, paid = _near_say(ctx, prompt, 4000, NEAR_QUOTE_MODEL)
                 if text:
-                    return cells(text), cost
+                    return cells(text), paid
             except Exception as e:
                 print(f"agent near: quotes by Sonnet: {type(e).__name__}: {str(e)[:200]}", flush=True)
         try:
@@ -8253,9 +8274,9 @@ def _near_quotes(ctx, q, parts, language):
             if is_credit_error(e):
                 raise
             print(f"agent near: no quotes: {type(e).__name__}: {str(e)[:200]}", flush=True)
-            return [], 0.0
+            return [], paid
         text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
-        return cells(text), claude_cost(NEAR_QUOTE_SPARE, msg.usage)
+        return cells(text), paid + claude_cost(NEAR_QUOTE_SPARE, msg.usage)
 
     # the words in which he decides it, as the writer copied them, where they do stand in his lines
     across = lambda p: {n: x + (" " + p["lines"][p["on"][n]] if n in p["on"] else "") for n, x in p["lines"].items()}

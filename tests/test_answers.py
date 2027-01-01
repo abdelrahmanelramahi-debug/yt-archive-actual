@@ -313,12 +313,21 @@ class Near(unittest.TestCase):
         self.assertIn("valid. [22] Else", heard("30\nMENDED He says")[0]["position"])
         for same in ("22-24", "21", "8", "12", "-"):
             self.assertIn("valid. [22] Else", heard(same)[0]["position"], same)
-        for unusable in (("It is valid.", "-", "-", "5"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5"), ("He says it is valid.", "-", "-", "99"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5, 99"), ("He says it is valid.", "-", "-", "-")):
-            self.assertEqual(look(*unusable, "-", "-"), got, unusable)
+        for unusable in (("It is valid.", "-", "-", "5"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5"), ("He says it is valid.", "-", "-", "99"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5, 99"), ("He says it is valid.", "-", "-", "-"), ("He says it is valid; he says nothing about a flat.", "-", "-", "5")):
+            with mock.patch.object(app, "_near_say", return_value=(reply.format(*unusable, "-", "-"), .01)) as say:  # a fault was found, and never mended: he is left out
+                self.assertEqual((app._near_checked(self.ctx, "q", card, "English", False, got), say.call_count), (((None, ""), .02), 2), unusable)
         with mock.patch.object(app, "_near_say", side_effect=[TimeoutError(), (reply.format("Of travel, he says it is valid there.", "-", "-", "5", "-", "-"), .01)]):  # asked once more
             self.assertIn("valid there", app._near_checked(self.ctx, "q", card, "English", False, got)[0][0]["position"])
         with mock.patch.object(app, "_near_say", side_effect=TimeoutError()):
             self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), (got, 0.0))
+
+    def test_a_word_that_stands_otherwise_in_the_captions(self):
+        line = "يجوز للزائر ان يستعير اكثر من ثلاثة كتب في الاسبوع ، إلا المخطوطات"
+        turned = lambda copied, stands: app._panel_turned(copied, stands, line, True)
+        self.assertFalse(turned("يجوز للزائر أن يستعير أكثر من", "يجوز للزائر ان يستعير اكثر من"))  # only spelled otherwise
+        self.assertTrue(turned("يستعير أكثر من خمسة كتب", "يستعير اكثر من ثلاثة كتب"))
+        self.assertTrue(turned("يستعير أقل من ثلاثة كتب", "يستعير اكثر من ثلاثة كتب"))
+        self.assertTrue(turned("يستعير اكثر من ثلاثة كتب في الاسبوع", "يستعير اكثر من ثلاثة كتب في الاسبوع"))  # the exception after it is left out
 
     def test_another_makers_writer(self):
         said = lambda text, end="stop": mock.MagicMock(**{"__enter__.return_value": io.BytesIO(app.json.dumps(
