@@ -30,7 +30,6 @@ type Reply = {
   state: "done" | "running" | "empty" | "error" | "gone";
   job_id?: string;
   q?: string;
-  mode?: string;
   style?: string;
   stage?: string;
   written?: number;
@@ -149,7 +148,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
       const sofar = d.stage === "writing" && d.written ? `, ${d.written} characters so far` : "";
       return toolText(
         `La Tafti is still on this research answer (${stage}${sofar}). Call check_research with job_id "${d.job_id}" to keep waiting; ` +
-          "each call waits up to about a minute, and a Deep answer can take a few minutes. It doesn't use another daily answer." +
+          "each call waits up to about a minute, and some answers take a few minutes. It doesn't use another daily answer." +
           (left !== undefined && left !== Infinity ? ` This account has ${left} Research answer${left === 1 ? "" : "s"} left today.` : "")
       );
     }
@@ -157,7 +156,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
       const cov = d.coverage || {};
       const sources = d.sources || [];
       const head =
-        `La Tafti Research answer (${d.mode || "standard"} depth)` +
+        `La Tafti Research answer` +
         (d.cached ? ", served instantly from an identical earlier question" : "") +
         `. It read ${cov.moments ?? "?"} moments across ${cov.videos ?? "?"} videos and cites ${sources.length} of them.` +
         (admin && typeof d.cost_usd === "number" ? ` It cost $${d.cost_usd.toFixed(3)}.` : "") + // costs and timings are for admins only
@@ -174,7 +173,7 @@ function wordReply(d: Reply, left?: number, admin = false): ToolResult {
 // when this call counted a daily answer: if no answer could start, that use is given back.
 export async function research(
   uid: string,
-  body: { question?: string; job_id?: string; channels?: string[]; sheikhs?: string[]; prefer?: string[]; mode?: string; style?: string; channel_names?: unknown },
+  body: { question?: string; job_id?: string; channels?: string[]; sheikhs?: string[]; prefer?: string[]; style?: string; channel_names?: unknown },
   left?: number,
   admin = false
 ): Promise<ToolResult> {

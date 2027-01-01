@@ -1,10 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { favouritesOrNone, verifyIdToken } from "../../../lib/firebase-admin";
 import { effectiveHidden, channelNameOverrides } from "../../../lib/channels";
-import { stripCost } from "../../../lib/no-cost";
 import { brainFetch } from "../../../lib/brain";
 
-// Server-side only: fetch the channel list + depth modes from the brain for the pickers.
+// Server-side only: fetch the channel and speaker lists from the brain for the picker.
 // Non-admins don't see channels an admin has hidden (actual access is enforced in /api/ask/stream too).
 
 type BrainSpeaker = {
@@ -20,7 +19,7 @@ export async function GET(req: NextRequest) {
   const auth = await verifyIdToken(req.headers.get("authorization"));
   try {
     const r = await brainFetch("/channels", { cache: "no-store" });
-    const data = await r.json().catch(() => ({ channels: [], modes: [] }));
+    const data = await r.json().catch(() => ({ channels: [] }));
     if (!auth?.admin && data && Array.isArray(data.channels)) {
       // Fail open here (the picker only lists names); real content access is gated in /api/ask/stream.
       try {
@@ -72,8 +71,12 @@ export async function GET(req: NextRequest) {
       }
     }
     if (data && auth) data.favourites = await favouritesOrNone(auth.uid, auth.admin);
-    return NextResponse.json(auth?.admin ? data : stripCost(data), { status: r.status }); // prices: admins only
+    if (data) { // the brain's depths and their prices: every question gets its usual one
+      delete data.modes;
+      delete data.default_mode;
+    }
+    return NextResponse.json(data, { status: r.status });
   } catch {
-    return NextResponse.json({ channels: [], modes: [] }, { status: 502 });
+    return NextResponse.json({ channels: [] }, { status: 502 });
   }
 }

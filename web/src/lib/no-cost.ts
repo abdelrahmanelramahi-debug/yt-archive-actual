@@ -1,4 +1,4 @@
-// What an answer or a depth costs is for admins only. For everyone else the routes that pass the
+// What an answer costs is for admins only. For everyone else the routes that pass the
 // brain's replies through drop the cost figures here, so they never reach the browser at all (with them
 // go the step timings of an answer, which come in the same event).
 
@@ -39,17 +39,4 @@ function scrubEvent(block: string): string {
       return line;
     }
   });
-}
-
-// The channel list, without what each depth costs.
-export function stripCost<T>(data: T): T {
-  if (!data || typeof data !== "object") return data;
-  const o = { ...(data as Record<string, unknown>) };
-  if (Array.isArray(o.modes)) {
-    o.modes = (o.modes as Record<string, unknown>[]).map((m) => {
-      const { usd: _usd, ...rest } = m; // eslint-disable-line @typescript-eslint/no-unused-vars
-      return rest;
-    });
-  }
-  return o as T;
 }

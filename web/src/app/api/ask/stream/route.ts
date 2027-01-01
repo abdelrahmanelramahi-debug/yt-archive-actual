@@ -29,7 +29,6 @@ export async function POST(req: NextRequest) {
     question?: string;
     channels?: string[];
     speakers?: string[];
-    mode?: string;
     searched?: string | null; // whose talks, in words, for the saved answer
     chat?: boolean;
   } = {};
@@ -44,7 +43,6 @@ export async function POST(req: NextRequest) {
   }
   const channels = Array.isArray(body?.channels) ? body.channels : undefined;
   const speakers = Array.isArray(body?.speakers) ? body.speakers : undefined; // searched within the channels below
-  const mode = typeof body?.mode === "string" ? body.mode : undefined;
   // a page left open since the site had a Chat: its messages would come out as full answers
   if (body?.chat === true) {
     return NextResponse.json({ error: "Chat is no longer part of La Tafti. Reload the page to ask your question." }, { status: 410 });
@@ -104,7 +102,6 @@ export async function POST(req: NextRequest) {
         channels: effectiveChannels,
         speakers,
         prefer: prefer.length ? prefer : undefined, // the scholars this account starred
-        mode,
         style: ASK_STYLE,
         channel_names: Object.keys(names).length ? names : undefined,
       }),
