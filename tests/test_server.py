@@ -263,6 +263,40 @@ class AnswerCache(unittest.TestCase):
         self.assertNotEqual(server._cache_key(req, q), server._cache_key(other, q))
 
 
+class RepeatCounter(unittest.TestCase):
+    def test_counts_near_questions_and_keeps_no_words(self):
+        import numpy as np
+        import server
+        rng = np.random.RandomState(1)
+        a, b = rng.standard_normal((2, 768))
+        vecs = {"can i pray sitting": a, "may i sit to pray": a + 0.1 * b, "is cologne allowed": b}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                mock.patch.object(server, "REPEATS_PATH", Path(tmp) / "r.db"), \
+                mock.patch.object(server.brain, "_ar_query_vecs", lambda qs: np.stack([vecs[q] for q in qs])):
+            self.assertIsNone(server._count_repeat("Can I pray sitting?"))
+            self.assertEqual(server._count_repeat("can i pray  sitting"), 0)
+            self.assertLess(server._count_repeat("May I sit to pray?"), 25)
+            self.assertGreater(server._count_repeat("Is cologne allowed?"), 90)
+            kept = (Path(tmp) / "r.db").read_bytes().lower()
+            self.assertFalse(any(w in kept for w in (b"pray", b"cologne")))
+
+    def test_only_visitors_are_counted_and_trouble_is_quiet(self):
+        import server
+        with mock.patch.object(server.brain, "answer_question_stream", lambda *a, **k: iter([("empty", None)])), \
+                mock.patch.object(server, "_cache_get", lambda *a: None), mock.patch.object(server, "_count_repeat") as count:
+            for flag in (False, True):
+                job = server._start_job({}, "q?", server.AskRequest(question="q?"), "u", count=flag)
+                list(server._follow(job, 0))
+                for _ in range(100):
+                    if count.called or not flag:
+                        break
+                    time.sleep(0.02)
+                self.assertEqual(count.called, flag)
+        with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
+                mock.patch.object(server.brain, "_ar_query_vecs", lambda qs: None):
+            self.assertIsNone(server._count_repeat("anything"))
+
+
 class ArabicMatching(unittest.TestCase):
     """The keyword indexes on the server were built with norm_text as it is, and Update only rebuilds a channel
     whose transcripts changed. Changing norm_text without rebuilding them all makes searches quietly miss, so if
