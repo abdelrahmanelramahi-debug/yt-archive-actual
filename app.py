@@ -8523,6 +8523,7 @@ def _near_answer(ctx, q, desk, timing):
         warm = ex.submit(_near_warm, ctx, language)
         read = list(ex.map(lambda who: _near_pick(ctx, q, who), people))
     usd = sum(cost for _, cost in read) + warm.result()
+    desk.thin = any(marks is None for marks, _ in read)  # a scholar is missing because a call failed: such an answer isn't kept for the next asker
     cards, cut = _near_cards([(who, marks) for who, (marks, _) in zip(people, read)])
     timing.append((f"marked, {len(cards) + len(cut)} of {len(people)} rule on it ${usd:.3f}", time.monotonic() - t))
     if len(cards) < PANEL_MIN:
@@ -8561,7 +8562,7 @@ def _near_answer(ctx, q, desk, timing):
     lost = [who["name"] for h, who, _, _ in cards if h not in written]
     unread = [who["name"] for h, who, _, _ in cards if written.get(h) is False]
     left = [who["name"] for h, who, _, _ in cards if h in written and written[h] is None]
-    desk.thin = bool(lost or unread)  # a scholar is missing because a call failed: this answer isn't kept for the next asker
+    desk.thin = desk.thin or bool(lost or unread)  # a scholar is missing because a call failed: this answer isn't kept for the next asker
     timing.append((f"{len(cards) if NEAR_WRITER else many} writers, {sum(map(bool, written.values()))} parts, ${sum(x[2] for x in done):.3f}, {sum(n for n, _ in calls)} tokens" + (f", {len(todo)} by Claude's main model" if NEAR_WRITER and todo else "")
                    + "".join(f", {what}: {', '.join(x)}" for what, x in (("not sure of", left), ("lost", lost), ("without a second look, so not shown", unread), ("no place for", cut)) if x), time.monotonic() - t))
     parts, places = [], {}
@@ -9224,7 +9225,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         yield ("status", "reading")
         try:
             written, cost = _near_answer(ctx, q, desk, timing)
-            usd, stand_in = usd + cost, bool(written) and getattr(desk, "thin", False)
+            usd, stand_in = usd + cost, getattr(desk, "thin", False)  # also where so few were left that another way answers
         except Exception as e:
             if is_credit_error(e):
                 raise

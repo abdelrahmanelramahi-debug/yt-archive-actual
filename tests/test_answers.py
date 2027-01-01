@@ -538,6 +538,34 @@ class Near(unittest.TestCase):
         run(True, mock.Mock(return_value=("يقول الشيخ إن الصلاة صحيحة ولا شيء عليه. " * 8, 0.05)))  # in the wrong language
         self.assertEqual(kept, [True, True, False, True, False])  # too few scholars for the first way isn't a failure
 
+    def test_an_answer_that_lost_a_scholar_is_not_kept(self):
+        """A call that failed leaves a scholar out, with or without enough others to answer. One who rules on nothing is no failure."""
+        def kept(pick=None, write=None, people=3):
+            self.desk = app._ArchiveDesk(self.ctx, "q", None, None, None, None)
+            self.desk.people = dict(list(self.desk.people.items())[:people])
+            self.picks(pick or self.mark)
+            with mock.patch.object(app, "_ArchiveDesk", return_value=self.desk), mock.patch.object(app, "_near_fits", return_value=True), \
+                    mock.patch.object(app, "claude_cost", return_value=0.001), mock.patch.object(app, "_panel_ask", side_effect=write or self.write), mock.patch("builtins.print"), \
+                    mock.patch.object(app, "_head_find", return_value=({"named": [], "pool": []}, 0.1)), mock.patch.object(app, "_head_clips", return_value=[]), \
+                    mock.patch.object(app, "_panel_answer", return_value=("Today's answer.", 0.2)), mock.patch.object(app, "source_json", side_effect=lambda c, x, n: {"n": n}):
+                got = list(app._agent_answer_stream(self.ctx, "is it valid", mode="standard"))
+            return not got[-1][1].get("fell_back")
+
+        def unread(prompt):
+            return "no marks" if "## Sheikh Two" in prompt else self.mark(prompt)
+
+        def silent(prompt):
+            return json.dumps({"case": 0, "asked": [], "ruling": [], "ruling2": [], "limits": [], "against": [], "sure": True}) if "## Sheikh Two" in prompt else self.mark(prompt)
+
+        def unwritten(ctx, prompt, *a, **k):
+            text, usd = self.write(ctx, prompt)
+            return app.re.sub(r"(?s)## 2 \|.*?(?=## |\Z)", "", text), usd
+        for people in (3, 2):
+            self.assertTrue(kept(people=people))
+            self.assertTrue(kept(pick=silent, people=people))
+            self.assertFalse(kept(pick=unread, people=people))
+            self.assertFalse(kept(write=unwritten, people=people))
+
     def test_a_number_is_matched_whole(self):
         for quote, line, stands in (("pay 100", "you pay 1000 for it", False), ("pay 100", "you pay 100.5 for it", False), ("pay 100", "you pay 100% of it", False),
                                     ("pay 1", "you pay 1/2 of it", False), ("100 is due", "1,100 is due", False), ("ادفع ١٠٠", "ادفع ١٠٠٠ درهم", False),
