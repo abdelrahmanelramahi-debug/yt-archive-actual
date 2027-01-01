@@ -580,6 +580,10 @@ class Near(unittest.TestCase):
     def test_a_number_is_matched_whole(self):
         for quote, line, stands in (("pay 100", "you pay 1000 for it", False), ("pay 100", "you pay 100.5 for it", False), ("pay 100", "you pay 100% of it", False),
                                     ("pay 1", "you pay 1/2 of it", False), ("100 is due", "1,100 is due", False), ("ادفع ١٠٠", "ادفع ١٠٠٠ درهم", False),
+                                    ("he said pay 100", "he said pay 100 % of it", False), ("your share is 1", "your share is 1 / 2 of it", False),
+                                    ("2 of the estate", "take 1 / 2 of the estate", False), ("يصوم ثلاثة", "يصوم ثلاثة عشر يوما", False),
+                                    ("a b c d e f g he owes 100", "a b c d e f g he owes 100 % now and then more words come here", False),
+                                    ("يصوم ثلاثة", "يصوم ثلاثة أيام", True), ("in the year 2020", "in the year 2020, 5 people came", True), ("pray 2", "pray 2 3 times", True),
                                     ("pay 100", "you pay 100. Then go", True), ("ادفع ١٠٠", "ادفع ١٠٠ درهم", True), ("the prayer is valid", "so the prayer is valid", True)):
             self.assertEqual(app._panel_place(quote, 1, {1: line})[0], 1 if stands else None, (quote, line))
 
