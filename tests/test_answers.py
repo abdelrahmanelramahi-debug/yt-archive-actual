@@ -231,6 +231,7 @@ class Near(unittest.TestCase):
         self.assertIn("## Sheikh Two\nAsked about it, he says it holds. [2]\n\n> his prayer is valid he need not repeat it", text)
         self.assertEqual((answer("DROP", good).count("\n## "), sorted(asked), self.ask.call_count), (3, ["1", "2", "2", "3"], 0))
         self.assertEqual((answer("DROP").count("\n## "), self.ask.call_count), (2, 0))  # twice unsure of him: not shown
+        self.assertEqual((answer(good.replace("his own", "a caller's"), good).count("\n## "), sorted(asked)), (2, ["1", "2", "3"]))  # not his words, and not asked again
         for bad in ("no form", good.replace("he says it holds", "it holds"), good.replace("Asked about it, he says it holds", "يقول إن صلاته صحيحة")):
             self.assertEqual((answer(bad).count("\n## "), self.ask.call_count), (3, 1), bad)  # Sonnet's then
             self.assertIn("Sheikh Two", self.ask.call_args[0][1])
@@ -262,6 +263,9 @@ class Near(unittest.TestCase):
         self.assertEqual((app._near_said(without, False), app._near_said(without, True)[1]), (None, line))
         cut = {**turned, "said": line.split("لا ")[1]}  # it starts just after his "لا"
         self.assertEqual((app._near_said(cut, False), app._near_said(cut, True)), (None, None))
+        turned = app._panel_turned
+        self.assertTrue(turned("يجوز له", "يجوز له", "لَا يجوز له", True) and turned("يجوز له", "يجوز له", "يجوز له", True, "قال لا") and turned("يجوز له", "يجوز له", "يجوز له الا اذا", True) and turned("هذا يجوز له", "هذا لايجوز له", "هذا لايجوز له", False))
+        self.assertFalse(turned("لا يجوز له", "لَا يجوز له", "قال لَا يجوز له الان", False))
         for whose, kept in (("another's", False), ("a caller's", False), ("the book's", True), ("his own", True)):
             self.assertEqual(bool(one(f"He says it is valid.\nWHOSE {whose}")[0]), kept, whose)
 
