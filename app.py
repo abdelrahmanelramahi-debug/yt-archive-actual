@@ -6864,7 +6864,10 @@ def _panel_place(words, n, texts):
     lines = [i for i in ([n] if n in texts else []) + [i for i in texts if i != n]]
     if not want:
         return None, ""
-    at = next((i for i in lines if want in texts[i]), None)
+    # "100" doesn't stand in "1000", "1/2" or "100.5"
+    whole = re.compile((r"(?<!\d)(?<!\d[.,/٫٬])" if want[0].isdigit() else "") + re.escape(want)
+                       + (r"(?![.,/٫٬]?\d)(?!\s?[%٪])" if want[-1].isdigit() else ""))
+    at = next((i for i in lines if whole.search(texts[i])), None)
     if at:
         return at, want
     a = want.split()
@@ -7819,15 +7822,20 @@ def _near_find(ctx, q, desk, steps=None):
     def one(who):
         near = sorted(((float(score[slug][i]), slug, int(i)) for slug, at in rows[who]
                        for i in at[np.argsort(-score[slug][at])[:NEAR_PLACES * 12]]), reverse=True)[:NEAR_PLACES * 12]
-        kept, said, lines = [], [], []
+        kept, said, lines, same_lesson = [], [], [], []
         for _, slug, i in near:
             vid, _, k = ctx["meaning"][slug][1][i].rpartition("_")
             talk = video(slug, vid)
             at = next((n for n, c in enumerate(talk) if c["chunk_id"] == ctx["meaning"][slug][1][i]), None)
             if at is None or any(v == vid and abs(at - b) <= 1 for _, v, b in kept):
                 continue
-            words = set((talk[at].get("text") or "").split())
-            if any(len(words & x) > .55 * min(len(words), len(x)) for x in said):  # the same talk again on another channel
+            tokens = (talk[at].get("text") or "").split()
+            words = set(tokens)
+            matches = [j for j, x in enumerate(said) if len(words & x) > .55 * min(len(words), len(x))]
+            if matches:
+                # Reading a book, then explaining it later in the same lesson, can look like a second upload.
+                if all(kept[j][:2] == (slug, vid) and (talk[kept[j][2]].get("text") or "").split() != tokens for j in matches):
+                    same_lesson.append((slug, vid, at))
                 continue
             kept.append((slug, vid, at))
             said.append(words)
@@ -7837,6 +7845,11 @@ def _near_find(ctx, q, desk, steps=None):
             a, b = (1, 2) if j < NEAR_WIDE else (0, 1)
             talk = video(slug, vid)
             lines += [x for x in ((slug, vid, n) for n in range(max(0, at - a), min(len(talk), at + b + 1))) if x not in lines]
+        # Give the reader at most one such minute, without taking a place or a neighbor away from any other find.
+        for extra in same_lesson:
+            if extra not in lines:
+                lines.append(extra)
+                break
         read, order = set(lines), list(dict.fromkeys(x[:2] for x in lines))  # each talk's minutes together, in the order he said them
         lines = sorted({(slug, vid, n) for slug, vid, at in lines for n in range(at - NEAR_BESIDE, at + NEAR_BESIDE + 1) if 0 <= n < len(video(slug, vid))},
                        key=lambda x: (order.index(x[:2]), x[2]))
@@ -7895,7 +7908,7 @@ def _near_verdicts(pieces, kind):
     minutes = {(pieces[i][0]["video_id"], pieces[i][0]["_at"] + d) for i in kind for d in range(-NEAR_BESIDE, NEAR_BESIDE + 1)}
     place = lambda i: (pieces[i][0]["video_id"], pieces[i][0]["_at"])
     for i, (_, words) in enumerate(pieces):
-        after = pieces[i + 1][1].split()[:2] if i + 1 < len(pieces) and place(i + 1)[0] == place(i)[0] else []  # the words can lie across two pieces
+        after = pieces[i + 1][1].split()[:2] if i + 1 < len(pieces) and place(i + 1)[0] == place(i)[0] and place(i + 1)[1] - place(i)[1] < 2 else []  # the words can lie across two pieces
         if place(i) in minutes and _NEAR_VERDICT.search(" ".join([words, *after])):
             kind[i] = kind.get(i) or "verdict"
             for k in (i - 1, i + 1):
@@ -7947,7 +7960,7 @@ def _near_cards(read):
             c, words = who["pieces"][i]
             if last is None or who["pieces"][last][0]["video_id"] != c["video_id"]:
                 text.append(f'"{c["title"]}"')
-            elif i != last + 1:
+            elif i != last + 1 or c["_at"] - who["pieces"][last][0]["_at"] > 1:  # minutes between them that weren't read count too
                 text.append("(...)")
             last, base = i, base + 1
             numbers[base] = (c, words)
@@ -9165,7 +9178,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
                 yield ("source", source_json(ctx, desk.shown[n - 1], n))
 
     yield ("status", "searching")
-    found, written, also = None, "", None
+    found, written, also, stand_in = None, "", None, False  # stand_in: the best way failed this once, so the answer isn't kept
     if PANEL_NEAR and mode != "deep" and len(desk.people) > 1 and _near_fits(ctx, q, desk):
         yield ("status", "reading")
         try:
@@ -9174,9 +9187,10 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         except Exception as e:
             if is_credit_error(e):
                 raise
+            stand_in = True
             print(f"agent near skipped: {type(e).__name__}: {str(e)[:200]}", flush=True)
         if english and _slid_into_arabic(written):
-            written = ""
+            written, stand_in = "", True
         if not written:  # today's way then, its numbers starting again
             timing.append(("the shorter way gave no answer", 0.0))
             desk.shown, desk.number = [], {}
@@ -9340,7 +9354,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
     timing.append(("total", time.monotonic() - began))
     timed = "; ".join(f"{what} {sec:.1f}s" for what, sec in timing)
     print(f"agent answer timing: {timed}", flush=True)
-    yield ("done", {"usd": usd, "timing": timed, "relevant": relevant_refs(desk.shown, sorted(cited)),
+    yield ("done", {"usd": usd, "timing": timed, "relevant": relevant_refs(desk.shown, sorted(cited)), **({"fell_back": True} if stand_in else {}),
                     "coverage": {"moments": len(seen), "videos": len({c["video_id"] for c in desk.shown}),
                                  "channels": len({desk.shown[n - 1]["_slug"] for n in cited})}})
 
