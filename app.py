@@ -7761,6 +7761,7 @@ def _near_pick(ctx, q, who):
         last = c
         out.append(f"[{i}] {words}")
     prompt = NEAR_PICK_PROMPT.format(q=q, name=who["name"] + ("" if who["person"] else NEAR_CHANNEL), pieces="\n".join(out))
+    best = None  # the reading kept so far
     for _ in range(3):  # a number that isn't among his pieces means they were miscounted: once more
         try:
             msg = ctx["anth"].with_options(timeout=PANEL_TIMEOUT, max_retries=1).messages.create(
@@ -7778,8 +7779,14 @@ def _near_pick(ctx, q, who):
             continue
         places = [k for k, x in marks.items() if isinstance(x, list)]
         if all(0 < n <= len(seen) for k in places for n in marks[k]):
-            return {**marks, **{k: [seen[n - 1] for n in marks[k]] for k in places}}, usd
-    return None, usd
+            marks.update({k: [seen[n - 1] for n in marks[k]] for k in places})
+            if marks["case"] > 1:
+                return marks, usd
+            # one who rules on the very question is now and then called "only a wider rule", and then left out: a second look
+            if best:
+                return max(best, marks, key=lambda m: (bool(m["ruling"]), m["case"], m["sure"])), usd
+            best = marks
+    return best, usd
 
 
 def _near_verdicts(pieces, kind):

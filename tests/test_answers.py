@@ -161,7 +161,7 @@ class Near(unittest.TestCase):
         self.assertLess(text.index("## Sheikh Three"), text.index("## Sheikh One"))
 
     def test_nothing_is_written_when_few_rule_on_it(self):
-        self.assertEqual(self.answer('{"case": 0, "ruling": [], "sure": false}'), ("", 0.003))
+        self.assertEqual(self.answer('{"case": 0, "ruling": [], "sure": false}'), ("", 0.006))
         self.assertEqual(self.answer("no JSON")[0], "")
         self.assertEqual(self.ask.call_count, 0)
 
@@ -171,6 +171,18 @@ class Near(unittest.TestCase):
         with mock.patch.object(app, "claude_cost", return_value=0.001):
             self.assertEqual(app._near_pick(self.ctx, "q", who), (None, 0.003))
         self.assertEqual(create.call_count, 3)
+
+    def test_one_called_only_a_wider_rule_is_read_once_more(self):
+        """On another reading the same scholar ruled on the very question; called a wider rule, he was left out."""
+        wide, direct = '{"case": 1, "ruling": [], "sure": true}', '{"case": 3, "ruling": [1], "sure": false}'
+        for replies, case, calls in (([wide, direct], 3, 2), ([wide, wide], 1, 2), ([direct], 3, 1), ([wide, "no json", "no json"], 1, 3)):
+            left = iter(replies)
+            create = self.picks(lambda p: next(left))
+            who = app._near_find(self.ctx, "q", self.desk)[0]
+            with mock.patch.object(app, "claude_cost", return_value=0.001):
+                marks, usd = app._near_pick(self.ctx, "q", who)
+            self.assertEqual((marks["case"], create.call_count), (case, calls))
+            self.assertAlmostEqual(usd, 0.001 * calls)
 
     def test_a_number_where_a_list_belongs(self):
         self.picks('{"case": 2, "ruling": 1, "sure": true}')
