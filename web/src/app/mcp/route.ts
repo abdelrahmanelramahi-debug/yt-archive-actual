@@ -151,17 +151,11 @@ const TOOLS = [
     name: "research",
     title: "Write a La Tafti Research answer",
     description:
-      "La Tafti writes its full Research answer, as on latafti.com: it searches every channel and goes scholar by scholar, with each one's position, his own words and their translation, every point cited with its numbered source. For a thorough survey or La Tafti's own answer; search_lectures suits quick lookups. Takes from about a minute to a few minutes (deep), and uses one of the account's daily answers. If it isn't finished within about a minute, it returns a job_id for check_research.",
+      "La Tafti writes its full Research answer, as on latafti.com: it searches every channel and goes scholar by scholar, with each one's position, his own words and their translation, every point cited with its numbered source. For a thorough survey or La Tafti's own answer; search_lectures suits quick lookups. Takes about a minute, sometimes a few, and uses one of the account's daily answers. If it isn't finished within about a minute, it returns a job_id for check_research.",
     inputSchema: {
       type: "object",
       properties: {
         question: { type: "string", description: "The question, in English or Arabic, as the user would ask it on the website." },
-        depth: {
-          type: "string",
-          enum: ["quick", "standard", "deep"],
-          default: "standard",
-          description: "quick: for a narrow point. standard: the default, a minute or two. deep: a few minutes, for broad or disputed questions.",
-        },
         sheikhs: SHEIKHS_ARG,
         channels: CHANNELS_ARG,
       },
@@ -295,11 +289,10 @@ async function otherTool(name: string, args: Record<string, unknown>, g: Grant):
       );
     }
     const [names, prefer] = await Promise.all([channelNameOverrides(), favouritesOrNone(g.sub, isAdminEmail(g.em))]);
-    const depth = ["quick", "standard", "deep"].includes(String(args.depth)) ? String(args.depth) : undefined;
     const admin = isAdminEmail(g.em);
     return await research(
       g.sub,
-      { question, channels: allow.channels, sheikhs: strList(args.sheikhs), prefer: prefer.length ? prefer : undefined, mode: depth, style: ASK_STYLE, channel_names: Object.keys(names).length ? names : undefined },
+      { question, channels: allow.channels, sheikhs: strList(args.sheikhs), prefer: prefer.length ? prefer : undefined, style: ASK_STYLE, channel_names: Object.keys(names).length ? names : undefined },
       used.remaining,
       admin
     );
