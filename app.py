@@ -7565,7 +7565,7 @@ NEAR_SCHOLARS = 22      # read by the quick model, closest first
 NEAR_PLACES = 12        # places in his talks that each reader sees, in minutes of the transcript
 NEAR_WIDE = 4           # of these, the closest get a minute before and two after; the others one after
 NEAR_WRITTEN = 20       # scholars written about
-NEAR_ENOUGH = 10        # scholars who rule on the asker's very case: with so many, those who rule on another are left out
+NEAR_SHOWN = 16         # scholars in an answer: all who rule on the asker's very case, then those on one near it while there is room
 NEAR_FEW = 4            # with fewer than these, a wider rule makes up the number
 NEAR_OPENING = 90       # words: an opening longer than that goes without what the scholars say elsewhere, which stands in their parts
 NEAR_GROUP = 7          # scholars a writer, at most three writers at once: they work side by side to save time
@@ -7634,13 +7634,14 @@ PLACES up to five, nearest to the visitor's case first, each as a-b and his case
 PLACE a-b (the first of PLACES; the numbers of those pieces, the condition and the question before it included)
 WHOSE his own | the book's | another's | a caller's. In a lesson on a book, what he explains is the book's, unless he says there that it is his view or the correct one ("الصحيح", "الراجح", "الأظهر"), or answers a questioner with it. Look past the ruling: if he goes on to reject it or to prefer another, his ruling is the one he prefers. Where he sets out two views there and takes neither, the sentence gives both, as views he reports.
 FIT 3 if he rules on the visitor's act in the visitor's circumstance, however he words it, 2 if on something else that tells the visitor what to do in theirs, 1 only if the visitor is no wiser on what they asked after it. TURNS has no part in this: his ruling on one of the cases the question could mean is 3, or 2, never 1
-CASE what he rules on there and for whom, 3 to 15 words in {language}, as he and his questioner name it, with what narrows it (a traveller, someone who did not know, a debt not yet due); where he says "this" or "in this matter", what it points to in the discussion; the lesson's title counts (in a lesson on Ramadan: "a missed fast of Ramadan"); SAME only with FIT 3, and only if nothing the questioner adds there (he is already late, she has no children, he is ill) could be why he answers so
-TIES everything in that discussion that would change what someone does if they heard only the bare ruling, each in 2 to 10 words, up to six, with ";" between: his conditions, limits and exceptions; what is still owed either way; which of two allowed things he calls better, correct, or not prescribed; what he says of the one at fault. "-" if there is nothing
+NAMED the words in those pieces that say what he is ruling on, copied as they stand, 5 to 25 words: the question put to him, or where there is none, his own words or the book's that name the case; with what narrows it, if it stands there (of which people, a debt that has come due, bought before the seller owned it, a doubt during the prayer)
+CASE what NAMED says, all that narrows it included: what he rules on there and for whom, 3 to 15 words in {language}, as he and his questioner name it, with what narrows it (a traveller, someone who did not know, a debt not yet due); where he says "this" or "in this matter", what it points to in the discussion; the lesson's title counts (in a lesson on Ramadan: "a missed fast of Ramadan"); SAME only with FIT 3, and only if nothing the questioner adds there (he is already late, she has no children, he is ill) could be why he answers so
+TIES everything in that discussion that would change what someone does if they heard only the bare ruling, each in 2 to 10 words, up to six, with ";" between, an "if", "unless", "as long as" or "where there is" of his kept with what it belongs to: his conditions, limits and exceptions; what is still owed either way; which of two allowed things he calls better, correct, or not prescribed; what he says of the one at fault. "-" if there is nothing
 MORE what he says in another of his places that would change what the visitor does if they heard only PLACE: on that same act, for someone like the visitor (that it is better not to, a condition or exception, whom it is not for, that he rules otherwise there); or on something in TURNS that PLACE leaves open, even where he says it of a like thing. Go through PLACES after the first, one by one: where one of them has something of TURNS that PLACE lacks (the same occasion, the same purpose, the same kind of thing), his ruling there always belongs here, with its case. Each as the number of the piece, his case there in 2 to 8 words as he and his questioner name it, ":" and what he rules in 2 to 12 words, up to three, with ";" between; where he gives it there as a school's or a book's, or as what follows for those who hold something, the case says so ("by the school's view"). Look through the other places for it before you write "-". Nothing from a place that has neither the act nor anything in TURNS, nothing that only repeats PLACE
-SENTENCE in {language}, one sentence, or two where MORE holds something, 75 words at most, told as his: "He says ..." or "يقول ..." always stands in it, never a bare ruling:
+SENTENCE in {language}, the ruling of PLACE alone, one sentence, 55 words at most, told as his: "He says ..." or "يقول ..." always stands in it, never a bare ruling:
 - with FIT 2 or 1, or where CASE holds something the visitor didn't say, it opens with the whole CASE, narrow as it is: "Of a missed fast of Ramadan, he says ..."; with "Asked about ...", only where somebody asks him there
 - where WHOSE is the book's: "Explaining <the book, from the title, its name in {language}>, he says ..."; "Explaining the book he teaches" where the title names none. Never for a book of his own
-- the ruling that settles what the visitor asks (is it allowed, is it valid, what now), before any advice on what is better, and every one of TIES, then every one of MORE, told as what he says elsewhere ("elsewhere he says it is better not to"; "وفي موضع آخر يقول ..."), never mixed into the conditions of the first, and with its own case from MORE where that is another than the first ("elsewhere, of a debt not yet due, he says ..."; "elsewhere, of doubt during the prayer, he says ..."). What he tells someone to do in steps is told to its last step, and what he names only by a number or "it" is named in full. Nothing on what he doesn't address. A detail whose words are garbled, or that makes no plain sense as you would tell it, is left out: tell what is sure. What he says of everyone isn't told as if of some, nor what he says of some as if of everyone. No reasons, no proofs, no other views, nothing the visitor told but he didn't
+- the ruling that settles what the visitor asks (is it allowed, is it valid, what now), before any advice on what is better, and every one of TIES. What he tells someone to do in steps is told to its last step, and what he names only by a number or "it" is named in full. Nothing on what he doesn't address. A detail whose words are garbled, or that makes no plain sense as you would tell it, is left out: tell what is sure. What he says of everyone isn't told as if of some, nor what he says of some as if of everyone. No reasons, no proofs, no other views, nothing the visitor told but he didn't
 - "don't" is not "need not", "better" is not "must", "maybe" is not "is", "no harm if he did" is not "he may". A limit he sets as an example of one kind isn't "only"
 Five faults it must not have; think each through against all his pieces before you write it:
 1 he rules on the very act, thing or person the visitor asks about, in this place or another, and the sentence doesn't tell it (it tells the rule on travellers, and he names pilots too; it tells the wider rule, and he rules on the case itself). The nearer ruling is told first
@@ -7649,6 +7650,7 @@ Five faults it must not have; think each through against all his pieces before y
 4 he reports the ruling as a book's, a school's or one side's without taking it, and it stands there as his
 5 it says something no piece says, or says it of more people or cases than he does
 His name never stands in it
+ELSEWHERE "-" where MORE holds nothing. Else a line for each of MORE, two at most, those that would change most for the visitor: the piece's number | the words there that say what he is ruling on, copied, 3 to 15 words | same if that is the very act the visitor asks about, other if it is another act, thing or occasion that only has something in common with it | one sentence in {language}, 35 words at most, that opens with "Elsewhere he says" or "وفي موضع آخر يقول", or, where his case there isn't PLACE's, with that case ("Elsewhere, of doubt during the prayer, he says ..."; "Elsewhere, of men who greet him so at a gathering, he says ..."), and tells what he rules there, with its conditions. The five faults above hold for it too
 VERDICT what his sentence comes to for the visitor, one of these words alone: allowed | disliked (allowed, but better not) | forbidden | must | needn't | valid | invalid | steps (what to do now) | depends (only where he gives both answers, and the visitor didn't say which case is theirs) | open
 QUOTE his own words from the place whose ruling SENTENCE tells first, copied exactly, 8 to 40 words, in which he gives this very ruling on this very case, not its exception or its opposite, with its condition where it stands beside it. It holds the words that decide what the visitor asked: where the sentence tells an order of steps, those that give the order; where it tells what he allows, those that allow it, not those that forbid the other form. Don't start or stop in the middle of a ruling
 TRANSLATION of exactly that quote into {language}, word by word where a "not", "unless", "free to" or "free from" decides ("-" when the visitor writes in Arabic)
@@ -7920,6 +7922,17 @@ def _near_parts(text, cards, arabic):
 _NEAR_ELSEWHERE = re.compile(r"[\s،,;؛]*(?:\bElsewhere\b|(?<!\w)و?(?:يقول )?في مو(?:ضع|اضع) (?:آخر|أخرى))", re.I)
 
 
+def _near_elsewhere(text, arabic):
+    """What the cheap writer says he rules in other places: [(piece, sentence)]. Half of its slips stood there, on another act than the asker's: those it marks so itself are left out."""
+    block, got = re.search(r"(?ms)^[^\w\n]*ELSEWHERE\b(.*?)(?=^[^\w\n]*(?:VERDICT|QUOTE)\b|\Z)", text), []
+    for line in block[1].splitlines() if block else []:
+        m = re.match(r"\W*(?:ELSEWHERE\W+)?(\d+)[^|]*\|[^|]*\|\W*(same|other)\b[^|]*\|(.+)", line)
+        said = re.sub(r"\s*\[[\d, –-]+\]", "", m[3]).strip() if m else ""
+        if m and _NEAR_ELSEWHERE.match(said) and (len(re.findall("[\u0600-\u06ff]", said)) > len(re.findall("[A-Za-z]", said))) == arabic and m[2] == "same":
+            got.append((int(m[1]), said))
+    return list(dict(got).items())[:2]
+
+
 def _near_one(text, card, arabic):
     """The cheap writer's reply on one scholar taken apart: (his part, or None where it leaves him out, his opening sentence), or None for a reply that can't be used."""
     if re.match(r"\W*DROP\b", text):
@@ -7936,10 +7949,8 @@ def _near_one(text, card, arabic):
     first = max(near, key=lambda n: len(words & set(numbers[n][1].split())))
     held = [n for n in near if abs(n - first) < 3 and numbers[n][0]["video_id"] == numbers[first][0]["video_id"]]
     fit, name = re.search(r"[123]", field("FIT")), field("NAME") if not card[1]["person"] else card[1]["name"]
-    more = re.search(r"(?m)^[^\w\n]*MORE\b(.*)", text)  # what he says elsewhere on the same act: linked where he says it, each piece by the number its item starts with
-    more = [n for x in (more[1].split(";") if more else []) if (h := re.match(r"\W*(\d+)", x)) and (n := int(h[1])) in numbers and n != first]
-    more = "".join(f" [{n}]" for n in dict.fromkeys(more[:3]))
-    linked = lambda x: f"{x[:cut.start()]} [{first}]{x[cut.start():]}{more}" if (cut := _NEAR_ELSEWHERE.search(x) if more else None) and cut.start() else f"{x} [{first}]{more}"
+    more = [(n, x) for n, x in _near_elsewhere(text, arabic) if n in numbers and n != first]
+    linked = lambda x: " ".join([f"{x} [{first}]", *(f"{y} [{n}]" for n, y in more)])
     short = sentence[:says.start()] + (f"{says[0]} {name}" if arabic else f"{name} says") + sentence[says.end():]
     return {"fit": int(fit[0]) if fit else 2, "position": linked(sentence), "quote": held, "key": "", "name": name, "said": quote, "meaning": field("TRANSLATION").strip(' "“”'),
             "verdict": (re.findall(r"[a-z']+", field("VERDICT").lower().replace("’", "'")) or [""])[0]}, linked(short)
@@ -7989,11 +8000,11 @@ def _near_vote(votes, same):
 
 
 def _near_kept(fits):
-    """Which parts the answer shows, by how near each one's ruling is to the asker's case, the parts closest first: with ten on the very case, those alone;
-    else also what settles it from beside; a wider rule only to make up four. A third of the parts were on other cases and held half of the mistakes."""
-    exact, near = sum(f == 3 for f in fits), sum(f > 1 for f in fits)
-    wider = [i for i, f in enumerate(fits) if f < 2][:max(0, NEAR_FEW - near)]
-    return [i for i, f in enumerate(fits) if f == 3 or f == 2 and exact < NEAR_ENOUGH or i in wider]
+    """Which parts the answer shows, by how near each one's ruling is to the asker's case, the parts closest first: all on the very case;
+    then those that settle it from beside, while there is room; a wider rule only to make up four."""
+    of = lambda *which: [i for i, f in enumerate(fits) if f in which]
+    near = of(3) + of(2)[:max(0, NEAR_SHOWN - len(of(3)))]
+    return sorted(near + of(1)[:max(0, NEAR_FEW - len(near))])
 
 
 def _near_otherwise(parts, order):

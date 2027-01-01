@@ -120,7 +120,7 @@ class Near(unittest.TestCase):
             self.assertEqual(app._near_otherwise(side(*rules), list(range(len(rules)))), differs, rules)
         said = [(0, "a."), (1, "b."), (2, "c."), (4, "e."), (0, "a again")]
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], None), [(2, "c."), (1, "b."), (0, "a.")])
-        for fits, kept in (((3, 2, 1, 2, 3), [0, 1, 3, 4]), ((3, 1, 1, 2), [0, 1, 2, 3]), ((3, 1, 1, 1, 2, 2), [0, 1, 4, 5]), ((2, *[3] * 10, 1), list(range(1, 11))), ((2, *[3] * 9), list(range(10)))):
+        for fits, kept in (((3, 2, 1, 2, 3), [0, 1, 3, 4]), ((3, 1, 1, 2), [0, 1, 2, 3]), ((3, 1, 1, 1, 2, 2), [0, 1, 4, 5]), ((2, *[3] * 16, 1), list(range(1, 17))), ((2, 2, *[3] * 15), [0, *range(2, 17)])):
             self.assertEqual(app._near_kept(list(fits)), kept)
         self.assertIn("elsewhere", app._near_opening([(0, "Dr. One says it is allowed. [3] Elsewhere he says it is disliked. [4]")], [0], None)[0][1])
         cut = app._near_opening([(0, "Dr. One says it is allowed. [3] Elsewhere he says " + "word " * 90 + ". [4]"), (1, "Dr. Two says it is not. [5]")], [0, 1], None)
@@ -230,12 +230,13 @@ class Near(unittest.TestCase):
         self.assertEqual((part["fit"], part["quote"], part["position"], short), (2, [4, 5], "Of travel, he says it is valid. [5]", "Of travel, Sheikh A says it is valid. [5]"))
         self.assertEqual(one("He says it is valid.", person=False)[1], "Sheikh B says it is valid. [5]")
         self.assertEqual(one("شارحا «الزاد»، يقول: تصح صلاته.", True)[1], "شارحا «الزاد»، يقول Sheikh A: تصح صلاته. [5]")
-        more = lambda said, arabic=False: one(f"{said}\nMORE 6 better not to; 99 no such piece; no number", arabic)
-        part, short = more("He says it is valid. Elsewhere he says it is better not to.")
+        more = lambda said, mark="same", arabic=False, number=6: one(f"{'يقول إنها تصح.' if arabic else 'He says it is valid.'}\nELSEWHERE {number} | of what | {mark} | {said}\n7 | same | no such form\nVERDICT valid", arabic)
+        part, short = more("Elsewhere he says it is better not to.")
         self.assertEqual((part["position"], short), ("He says it is valid. [5] Elsewhere he says it is better not to. [6]", "Sheikh A says it is valid. [5] Elsewhere he says it is better not to. [6]"))
-        self.assertEqual(more("يقول إنها تصح، ويقول في موضع آخر إن تركها أولى.", True)[0]["position"], "يقول إنها تصح [5]، ويقول في موضع آخر إن تركها أولى. [6]")
-        self.assertEqual(more("He says it is valid.")[0]["position"], "He says it is valid. [5] [6]")
-        self.assertEqual(one("He says it is valid.\nMORE -")[0]["position"], "He says it is valid. [5]")
+        self.assertEqual(more("وفي موضع آخر يقول إن تركها أولى.", "same", True)[0]["position"], "يقول إنها تصح. [5] وفي موضع آخر يقول إن تركها أولى. [6]")
+        for left_out in (more("Elsewhere he says it is better not to.", "other"), more("Elsewhere he says it is better not to.", number=99), more("It is better not to."), more("وفي موضع آخر يقول إن تركها أولى.")):
+            self.assertEqual(left_out[0]["position"], "He says it is valid. [5]")
+        self.assertEqual(one("He says it is valid.\nELSEWHERE -\nVERDICT valid")[0]["position"], "He says it is valid. [5]")
         self.assertIsNone(one("It is valid."))
         lines = {"lines": {9: "so it is valid if he could not find water and then"}, "on": {}, "n": 9, "told": "It is valid if he found none"}
         self.assertEqual(app._near_said({**lines, "said": "it is valid if he could not find water"}, False), (9, "it is valid if he could not find water", "It is valid if he found none"))
