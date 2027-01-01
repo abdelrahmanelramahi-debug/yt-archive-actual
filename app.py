@@ -7690,7 +7690,7 @@ UNSAID what the part says that no piece says, or that a piece says otherwise, co
 MENDED "-" if CASE is same, no line that would change what the visitor does is missing, and NEARER and UNSAID are "-". Else the part again with only that put right, in {language}: one sentence of 60 words at most with "he says" in it ("يقول" in Arabic), never a bare ruling, the nearer ruling first; and only if needed one more sentence, 35 words at most, that opens with "Elsewhere, of <his case there>, he says" or "وفي موضع آخر، في <المسألة>، يقول". Nothing else of the part is changed or lost
 QUOTE "-" if MENDED is "-" or the part's quote still holds the words that decide the ruling told first; else his words for it, copied exactly from the pieces, 8 to 40 words
 TRANSLATION of that new quote into {language}, or -
-PIECES "-" if MENDED is "-"; else the number of the piece that MENDED's first sentence rests on, and after a comma that of its "Elsewhere" sentence if it has one
+PIECES "-" if MENDED is "-"; else for each sentence of MENDED in turn, with ";" between the sentences, the number of the piece it rests on, and after it, with commas, those of up to two other pieces where he says a thing the sentence tells that isn't said there or right after it. Single numbers, each the piece where those words begin, like "12, 40; 57"
 FIT only with MENDED: 3 if its first sentence rules on the visitor's act in the visitor's circumstance, however he words it, 2 if on something else that tells the visitor what to do in theirs, 1 if the visitor is no wiser after it
 VERDICT only with MENDED: what it comes to for the visitor, one of these words alone: allowed | disliked | forbidden | must | needn't | valid | invalid | steps | depends | open
 
@@ -8132,30 +8132,58 @@ def _near_warm(ctx, language):
         return 0.0
 
 
+def _near_pieces(text, many):
+    """The pieces each of `many` sentences rests on, "12, 40; 57" -> [[12, 40], [57]], or None where one of them has none. A range counts as its first piece:
+    "209-210, 219-220" are two places, and read as four they gave the second sentence the first one's link."""
+    groups = [[int(x) for x in re.findall(r"(\d+)(?:\s*[-–—]\s*\d+)?", part)] for part in re.split("[;؛]", text)]
+    if len(groups) != many or not all(groups):
+        flat = [n for g in groups for n in g]
+        groups = [[n] for n in flat[:many - 1]] + [flat[many - 1:]]
+    return groups if all(groups) else None
+
+
 def _near_mended(text, card, arabic, got):
     """A part with what the second look put right in it, or as it was where that left it alone or its reply can't be used."""
     field = lambda name: m[1].strip() if (m := re.search(rf"(?m)^\W*{name}\b[ :|]*(.*)", text)) else ""
-    told, quote, pieces = field("MENDED").strip(' "“”'), field("QUOTE").strip(' "“”«»'), re.findall(r"\d+", field("PIECES"))
-    if len(told) < 6 or not pieces:
+    told, quote = field("MENDED").strip(' "“”'), field("QUOTE").strip(' "“”«»')
+    if len(told) < 6:
         return got
-    p, numbers = got[0], card[3]
-    words, at = set((quote if len(quote) > 5 else p["said"]).split()), int(pieces[0])
-    if at not in numbers:
-        return got
+    p, numbers, starts = got[0], card[3], [0, *(m.start() for m in _NEAR_ELSEWHERE.finditer(told) if m.start())]
+    first, *more = [told[i:j].strip(" ,،;؛") for i, j in zip(starts, [*starts[1:], len(told)])]
+    pieces = _near_pieces(field("PIECES"), 1 + len(more))
+    if not pieces or any(g[0] not in numbers for g in pieces):
+        return got  # what can't be heard anywhere isn't shown
+    words, at = set((quote if len(quote) > 5 else p["said"]).split()), pieces[0][0]
     if len(quote) < 6 and not any(len(words & set(numbers[n][1].split())) >= min(5, len(words)) for n in range(at - 2, at + 3) if n in numbers):
         at = p["quote"][0]  # its quote stays, and so does its place
-    cut = _NEAR_ELSEWHERE.search(told)
-    first, more = (told[:cut.start()], told[cut.start():].strip(" ,،;؛")) if cut and cut.start() else (told, "")
-    if more and len(pieces) < 2:
-        return got  # a second ruling that can't be heard anywhere isn't shown
     fit, verdict = re.search("[123]", field("FIT")), re.search("[a-z]", field("VERDICT"))
-    form = lambda first, more: _near_one("\n".join([
-        f"NAME {p['name']}", f"PLACE {at - 2}-{at + 2}", f"FIT {fit[0] if fit else p['fit']}", f"SENTENCE {first.strip()}", f"ELSEWHERE {pieces[1]} | - | same | {more}" if more else "ELSEWHERE -",
+    new = _near_one("\n".join([
+        f"NAME {p['name']}", f"PLACE {at - 2}-{at + 2}", f"FIT {fit[0] if fit else p['fit']}", f"SENTENCE {first}", "ELSEWHERE -",
         f"VERDICT {field('VERDICT') if verdict else p['verdict']}", f"QUOTE {quote if len(quote) > 5 else p['said']}", f"TRANSLATION {field('TRANSLATION') if len(quote) > 5 else p['meaning']}"]), card, arabic)
-    new = form(first, more)
-    if more and new and new[0] and more.split()[-1] not in new[0]["position"]:
-        new = form(told, "") if abs(int(pieces[1]) - int(pieces[0])) < 3 else None  # both in one minute: one link opens them
-    return new if new and new[0] else got
+    if not new or not new[0]:
+        return got
+    links = lambda ns: "".join(f" [{n}]" for n in dict.fromkeys(ns) if n in numbers)
+    rest = links([n for n in pieces[0] if abs(n - at) > 2][:2]) + "".join(f" {x}{links(ns[:3])}" for x, ns in zip(more, pieces[1:]))
+    return {**new[0], "position": new[0]["position"] + rest}, new[1] + rest
+
+
+def _near_heard(text, card, got):
+    """The part with more links behind its first ruling, where the second look found that it's told over more than the minute its quote stands in."""
+    numbers, groups = card[3], re.search(r"(?m)^\W*TELLS\b(.*)", text)
+    first = re.search(r"(?:\s*\[\d+\])+", got[0]["position"])
+    if not groups or not first:
+        return got
+    have = [int(n) for n in re.findall(r"\d+", first[0])]
+    told = [n for a, b in re.findall(r"(\d+)(?:\s*[-–—]\s*(\d+))?", groups[1]) for n in range(int(a), min(int(b or a), int(a) + 60) + 1) if n in numbers]
+    if not any(abs(n - have[0]) < 3 for n in told):
+        return got  # it has another ruling first now
+    video, new = numbers[have[0]][0]["video_id"], list(have)
+    for n in told:
+        if len(new) < 4 and numbers[n][0]["video_id"] == video and not any(c - 2 < n < c + 4 for c in new):
+            new.append(n)
+    links = "".join(f" [{n}]" for n in new)
+    put = lambda x: re.sub(r"(?:\s*\[\d+\])+", links, x, count=1)
+    return {**got[0], "position": put(got[0]["position"])}, put(got[1])
 
 
 def _near_checked(ctx, q, card, language, arabic, got):
@@ -8171,7 +8199,7 @@ def _near_checked(ctx, q, card, language, arabic, got):
             print(f"agent near: no second look: {type(e).__name__}: {str(e)[:200]}", flush=True)
         if re.search(r"(?m)^\W*MENDED\b", text):
             break
-    return _near_mended(text, card, arabic, got), usd
+    return _near_heard(text, card, _near_mended(text, card, arabic, got)), usd
 
 
 def _near_alone(ctx, q, card, language, arabic):

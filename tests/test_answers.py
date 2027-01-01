@@ -287,7 +287,17 @@ class Near(unittest.TestCase):
         part, _ = look("Asked about a flat, he says it is valid.", "it is valid and he is asked about a flat", "N", "8", "3", "allowed")  # a nearer ruling, with its own words
         self.assertEqual((part["position"], part["said"], part["meaning"], part["quote"], part["fit"], part["verdict"]), ("Asked about a flat, he says it is valid. [8]", "it is valid and he is asked about a flat", "N", [8], 3, "allowed"))
         part, _ = look("He says it is valid. Elsewhere, he says it is better not to.", "-", "-", "5, 5", "-", "-")
-        self.assertEqual(part["position"], "He says it is valid. Elsewhere, he says it is better not to. [5]")
+        self.assertEqual(part["position"], "He says it is valid. [5] Elsewhere, he says it is better not to. [5]")
+        for pieces, links in (("4-5, 12-13", (" [5]", " [12]")), ("5, 12; 8", (" [5] [12]", " [8]")), ("5; 8, 12", (" [5]", " [8] [12]")), ("5, 8, 12", (" [5]", " [8] [12]"))):  # a range is one place, and each sentence has its own
+            part, short = look("He says it is valid. Elsewhere, he says it is better not to.", "-", "-", pieces, "-", "-")
+            self.assertEqual((part["position"], short), tuple(f"{who}{links[0]} Elsewhere, he says it is better not to.{links[1]}" for who in ("He says it is valid.", "Sheikh A says it is valid.")), pieces)
+        self.assertEqual(look("He says it is valid, but better not.", "-", "-", "5, 12", "-", "-")[0]["position"], "He says it is valid, but better not. [5] [12]")
+        far = {**numbers, **{n: ({"video_id": "a"}, f"piece {n}") for n in (20, 21, 22, 23, 24, 30, 40)}}  # a ruling told over several minutes has a link to each
+        heard = lambda tells, position="He says it is valid. [22] Elsewhere, he says no. [12]": app._near_heard(f"TELLS {tells}\nCASE", (*card[:3], far), ({"position": position}, "S" + position))
+        self.assertEqual(heard("20-24, 30")[0]["position"], "He says it is valid. [22] [20] [30] Elsewhere, he says no. [12]")
+        self.assertEqual(heard("20–23، 30")[1], "SHe says it is valid. [22] [20] [30] Elsewhere, he says no. [12]")
+        for same in ("22-24", "21", "5, 8", "12", "-"):
+            self.assertIn("valid. [22] Else", heard(same)[0]["position"], same)
         for unusable in (("It is valid.", "-", "-", "5"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5"), ("He says it is valid.", "-", "-", "99"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5, 99"), ("He says it is valid.", "-", "-", "-")):
             self.assertEqual(look(*unusable, "-", "-"), got, unusable)
         with mock.patch.object(app, "_near_say", side_effect=[TimeoutError(), (reply.format("Of travel, he says it is valid there.", "-", "-", "5", "-", "-"), .01)]):  # asked once more
