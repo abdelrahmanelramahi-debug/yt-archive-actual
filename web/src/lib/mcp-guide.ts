@@ -64,7 +64,7 @@ const WRITING = `- First, one to three sentences with who answers it and what he
 - Never guess who is speaking, merge differing views or pick a side. If his view changed, give the dates, latest first.`;
 
 const OTHER_TOOLS = `- sheikhs, on every search and on research: use it when the user wants only certain sheikhs. It covers each one's own channel and the shared ones he speaks on, without the others there. Otherwise leave it out.
-- research when the user wants La Tafti's own full answer, or asks for "research" or "deep". It takes a minute or more and uses one of the account's daily answers, so not for a quick lookup. Depth: quick for a narrow point, standard by default, deep for broad or disputed topics. If it's still writing, call check_research with its job_id.
+- research when the user wants La Tafti's own full answer, or asks for "research" or "deep". It takes a minute or more and uses one of the account's daily answers, so not for a quick lookup. If it's still writing, call check_research with its job_id.
 - find_videos when the user names a book, a lesson series or a lecture.
 - my_history and open_saved when the user refers to something they asked La Tafti before.`;
 
