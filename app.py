@@ -8037,13 +8037,22 @@ def _near_elsewhere(text, arabic):
     return list(dict(got).items())[:2]
 
 
+_NEAR_LABEL = r"(?m)^[^\w\n]*(?:NAMED?|TURNS|PLACES?|WHOSE|FIT|CASE|MORE|SENTENCE|ELSEWHERE|VERDICT|QUOTE|TRANSLATION|TELLS|CLAIMS|MISSING|NEARER|MENDED|PROVES|PIECES|DROP)\b"
+
+
+def _near_field(text, name):
+    """What the cheap writer put after a label, up to the next label: now and then it stands on a line of its own."""
+    m = re.search(rf"(?m)^[^\w\n]*{name}\b[^\w\n]{{0,3}}", text)
+    return " ".join(re.split(_NEAR_LABEL, text[m.end():])[0].split()) if m else ""
+
+
 def _near_one(text, card, arabic):
     """The cheap writer's reply on one scholar taken apart: (his part, or None where it leaves him out, his opening sentence), or None for a reply that can't be used."""
     if re.match(r"\W*DROP\b", text):
         return None, ""
     if re.search(r"(?mi)^\W*WHOSE\b\W*(?:another|(?:a |the )?caller)['’]?s", text):
         return None, "not his"
-    field = lambda name: " ".join(re.search(rf"(?m)^\W*{name}\b\W{{0,3}}(.*)|\Z", text)[1].split()) if re.search(rf"(?m)^\W*{name}\b", text) else ""
+    field = lambda name: _near_field(text, name)
     numbers, sentence, quote = card[3], re.sub(r"\s*\[[\d, –-]+\]", "", field("SENTENCE")).strip(), field("QUOTE").strip(' "“”«»')
     at = [int(x) for x in re.findall(r"\d+", field("PLACE"))]
     place = [n for n in numbers if at and at[0] <= n <= max(at[-1], at[0])]
@@ -8209,12 +8218,12 @@ _NEAR_SILENT = re.compile(r"\bhe (?:says nothing|does(?: not|n[’']t) (?:say|me
 
 def _near_mended(text, card, arabic, got):
     """A part with what the second look put right in it, as it was where that left it alone, or None where it asks for a change that can't be used."""
-    field = lambda name: m[1].strip() if (m := re.search(rf"(?m)^\W*{name}\b[ :|]*(.*)", text)) else ""
+    field = lambda name: _near_field(text, name)
     told, quote = field("MENDED").strip(' "“”'), field("QUOTE").strip(' "“”«»')
     p, numbers = got[0], card[3]
     links, requoted = [[int(n) for n in re.findall(r"\d+", x)] for x in re.findall(r"(?:\s*\[\d+\])+", p["position"])], False
-    if len(told) < 6:  # right as it stands
-        if re.search(r"(?m)\|\s*(?:name|book|drop)\W*$", text.partition("CLAIMS")[2].partition("MISSING")[0]):
+    if len(told) < 6:  # right as it stands, if it says so
+        if not re.search(r"(?m)^\W*MENDED\b[ :|\n]*[-–—]", text) or re.search(r"(?m)\|\s*(?:name|book|drop)\W*$", text.partition("CLAIMS")[2].partition("MISSING")[0]):
             return None  # it found a fault, and didn't mend it
         if len(quote) < 6 or quote in p["said"]:
             return got
@@ -8276,9 +8285,9 @@ def _near_heard(text, card, got):
         heard = lambda n, by: any(0 <= n - x < NEAR_HEARD and video(x) == video(n) for x in by)
         new = [g[0]]
         for n in sorted(told[k]):
-            if not heard(n, new) and n + 1 not in new:  # it opens a word or two late at most
+            if not heard(n, new) and not (n + 1 in new and video(n + 1) == video(n)):  # it opens a word or two late at most
                 new.append(next((x for x in g if heard(n, [x])), n))
-        new += [n for n in g if n not in new and not any(abs(n - x) < NEAR_HEARD for x in new)]
+        new += [n for n in g if n not in new and not any(abs(n - x) < NEAR_HEARD and video(x) == video(n) for x in new)]
         groups[k] = list(dict.fromkeys(new))[:5]
     def put(x):
         links = iter(groups)
@@ -8306,7 +8315,7 @@ def _near_checked(ctx, q, card, language, arabic, got):
 
 
 def _near_alone(ctx, q, card, language, arabic):
-    """One scholar by the cheap writer: ({his place: his part, or None when he is left out}, [his opening sentence], usd), {} for no usable reply.
+    """One scholar by the cheap writer: ({his place: his part, None when he is left out, or False when nothing usable came of the second look}, [his opening sentence], usd), {} for no usable reply.
     One it leaves out, or answers in the wrong form, is asked for once more: the second time it often is sure of him."""
     best, usd = {}, 0.0
     for _ in range(2):
@@ -8323,7 +8332,7 @@ def _near_alone(ctx, q, card, language, arabic):
             if NEAR_CHECKER:
                 got, cost = _near_checked(ctx, q, card, language, arabic, got)
                 usd += cost
-            return {card[0]: got[0]}, [(card[0], got[1])] if got[0] else [], usd
+            return {card[0]: got[0] or False}, [(card[0], got[1])] if got[0] else [], usd
         if got:
             best = {card[0]: None}
             if got[1]:  # not his words: asked again, it might only call them his
@@ -8550,10 +8559,11 @@ def _near_answer(ctx, q, desk, timing):
     usd += sum(cost for _, _, cost in done)
     written = {h: p for parts, _, _ in done for h, p in parts.items()}
     lost = [who["name"] for h, who, _, _ in cards if h not in written]
-    left = [who["name"] for h, who, _, _ in cards if h in written and not written[h]]
-    desk.thin = bool(lost)  # a scholar is missing because a call failed: this answer isn't kept for the next asker
+    unread = [who["name"] for h, who, _, _ in cards if written.get(h) is False]
+    left = [who["name"] for h, who, _, _ in cards if h in written and written[h] is None]
+    desk.thin = bool(lost or unread)  # a scholar is missing because a call failed: this answer isn't kept for the next asker
     timing.append((f"{len(cards) if NEAR_WRITER else many} writers, {sum(map(bool, written.values()))} parts, ${sum(x[2] for x in done):.3f}, {sum(n for n, _ in calls)} tokens" + (f", {len(todo)} by Claude's main model" if NEAR_WRITER and todo else "")
-                   + "".join(f", {what}: {', '.join(x)}" for what, x in (("not sure of", left), ("lost", lost), ("no place for", cut)) if x), time.monotonic() - t))
+                   + "".join(f", {what}: {', '.join(x)}" for what, x in (("not sure of", left), ("lost", lost), ("without a second look, so not shown", unread), ("no place for", cut)) if x), time.monotonic() - t))
     parts, places = [], {}
     for h, who, _, numbers in cards:
         p = written.get(h)

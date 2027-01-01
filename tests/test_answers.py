@@ -357,7 +357,17 @@ class Near(unittest.TestCase):
             self.assertIn("valid there", app._near_checked(self.ctx, "q", card, "English", False, got)[0][0]["position"])
         with mock.patch.object(app, "_near_say", side_effect=TimeoutError()):
             self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), ((None, ""), 0.0))  # never read a second time: not shown
-        for blank in ("", "CLAIMS\n5 | it is valid | a flat | his | drop\nMISSING -\nMENDED -\nQUOTE -"):  # nothing said, or a fault named and not mended
+        own_line = reply.replace("MENDED ", "MENDED\n").replace("PIECES ", "PIECES\n")  # a label on a line of its own
+        with mock.patch.object(app, "_near_say", return_value=(own_line.format("Of travel, he says it is valid there.", "-", "-", "5", "-", "-"), .01)):
+            self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got)[0][0]["position"], "Of travel, he says it is valid there. [5]")
+        with mock.patch.object(app, "_near_say", return_value=(own_line.format("-", "-", "-", "-", "-", "-"), .01)):
+            self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), (got, .01))
+        sides = {2: ({"video_id": "a"}, "it is valid"), 3: ({"video_id": "b"}, "it is better not to")}  # the first piece of the next talk isn't heard from the last one of this
+        self.assertEqual(app._near_heard("MENDED -", (*card[:3], sides), ({"position": "He says it is valid. [2] [3]"}, ""))[0]["position"], "He says it is valid. [2] [3]")
+        draft = "PLACE 4-5\nFIT 2\nSENTENCE Of travel, he says it is valid.\nVERDICT valid\nQUOTE it is valid if he could not find water\nTRANSLATION T"
+        with mock.patch.object(app, "NEAR_CHECKER", "quick"), mock.patch.object(app, "_near_say", side_effect=[(draft, .01), TimeoutError(), TimeoutError()]):
+            self.assertEqual(app._near_alone(self.ctx, "q", card, "English", False), ({1: False}, [], .01))  # lost, not left out as unsure
+        for blank in ("", "MENDED\nQUOTE -", "CLAIMS\n5 | it is valid | a flat | his | drop\nMISSING -\nMENDED -\nQUOTE -"):  # nothing said, or a fault named and not mended
             with mock.patch.object(app, "_near_say", return_value=(blank, .01)):
                 self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), ((None, ""), .02))
 
