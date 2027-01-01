@@ -7783,8 +7783,9 @@ def _near_pick(ctx, q, who):
 
 
 def _near_verdicts(pieces, kind):
-    """Adds to the pieces chosen of one scholar (`kind`: their marks) the ones close by where he says which view is right."""
-    minutes = {(pieces[i][0]["video_id"], pieces[i][0]["_at"] + d) for i in kind for d in range(-NEAR_BESIDE, NEAR_BESIDE + 1)}
+    """Adds to the pieces chosen of one scholar (`kind`: their marks) the ones close to a ruling where he says which view is right.
+    Near his limits and the rest it isn't looked for: that made the writer's text three times as much longer and mended nothing more."""
+    minutes = {(pieces[i][0]["video_id"], pieces[i][0]["_at"] + d) for i, name in kind.items() if name == "ruling" for d in range(-NEAR_BESIDE, NEAR_BESIDE + 1)}
     place = lambda i: (pieces[i][0]["video_id"], pieces[i][0]["_at"])
     for i, (_, words) in enumerate(pieces):
         after = pieces[i + 1][1].split()[:2] if i + 1 < len(pieces) and place(i + 1)[0] == place(i)[0] else []  # the words can lie across two pieces
