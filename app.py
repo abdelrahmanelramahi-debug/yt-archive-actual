@@ -6887,8 +6887,25 @@ def _panel_place(words, n, texts):
 _TURNS = re.compile(r"(?<!\w)[وف]?(?:لا|لم|لن|ما|ليس|ليست|لست|غير|بدون|بلا|إلا|الا|سوى|لولا)(?!\w)|\b(?:not|no|never|unless|except|without|cannot|\w+n['’]t)\b", re.I)
 
 
+_AMOUNTS = {w: n for n, ws in {
+    2: "اثنان اثنين اثنتان اثنتين two", 3: "ثلاث ثلاثه three", 4: "اربع اربعه four", 5: "خمس خمسه five", 6: "ست سته six", 7: "سبع سبعه seven", 8: "ثمان ثماني ثمانيه eight", 9: "تسع تسعه nine",
+    10: "عشر عشره ten", 11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen", 15: "fifteen", 20: "عشرون عشرين twenty", 30: "ثلاثون ثلاثين thirty", 40: "اربعون اربعين forty",
+    50: "خمسون خمسين fifty", 60: "ستون ستين sixty", 70: "سبعون سبعين seventy", 80: "ثمانون ثمانين eighty", 90: "تسعون تسعين ninety", 100: "مئه مائه ميه hundred", 200: "مئتان مئتين مائتان مائتين ميتين",
+    1000: "الف الاف thousand", 2000: "الفان الفين", 10**6: "مليون ملايين million", .5: "نصف half", .25: "ربع quarter", .1: "العشر", .05: "عشريه"}.items() for w in ws.split()}
+
+
+def _amounts(text):
+    """The numbers in a text, in figures or words, in their order."""
+    bare = re.sub("[\u064b-\u0652\u0670]", "", text.lower()).translate(str.maketrans("أإآىة٠١٢٣٤٥٦٧٨٩٫", "ااايه0123456789."))
+    named = lambda w: next((_AMOUNTS[x] for x in (w, w[1:] if w[0] in "وفبل" else w, re.sub("^[وفبل]?(?:ال|لل)", "", w)) if x in _AMOUNTS), None)
+    out = [(m[0].replace(",", "").replace(" ", "") if m[0][0].isdigit() else named(m[0])) for m in re.finditer(r"\d+(?:[.,/]\d+)*\s?[%٪]?|[^\W\d_]+", bare)]
+    return [str(float(x)) if re.fullmatch(r"[\d.]+", str(x)) and str(x).count(".") < 2 else str(x) for x in out if x is not None]
+
+
 def _panel_other(copied, stands):
-    """Whether a word of a quote stands as another word in the captions, "five" for "three", "less" for "more", and not only spelled otherwise."""
+    """Whether a word of a quote stands as another word in the captions, "five" for "three", "less" for "more", and not only spelled otherwise, or an amount came, went or changed."""
+    if _amounts(copied) != _amounts(stands):
+        return True
     from difflib import SequenceMatcher
     plain = lambda x: [w for w in re.findall(r"\w+", re.sub("[\u064b-\u0652\u0670]", "", x.lower()).translate(str.maketrans("أإآىة", "ااايه")))]
     a, b = plain(copied), plain(stands)
@@ -6901,7 +6918,7 @@ def _panel_turned(copied, stands, line, arabic, before=""):
     bare = lambda x: re.sub("[\u064b-\u0652\u0670]", "", x)
     words = lambda x: Counter(w.lower().lstrip("وف").replace("إ", "ا") for w in _TURNS.findall(re.sub(r"(?<!\w)([وف]?لا)(?=يجوز|يصح|يلزم|يجب|يحل|ينبغي|يشترط)", r"\1 ", bare(x))))
     first, _, last = line.partition(stands)
-    return bool(re.search(r"(?<!\w)(?:[وف]?(?:لا|لم|لن|ليس)|not|never)\s*$", bare(f"{before} {first}"), re.I) or re.match(r"[\s،,;؛:.-]*(?:[إا]لا|unless|except)(?!\w)", bare(last), re.I)
+    return bool(re.search(r"(?<!\w)(?:[وف]?(?:لا|لم|لن|ليس)|not|never)\s*$", bare(f"{before} {first}"), re.I) or re.match(r"[\s،,;؛:.-]*(?:[إا]لا|ما لم|unless|except)(?!\w)", bare(last), re.I)
                 ) or _panel_other(copied, stands) or not arabic and copied.split() != stands.split() and words(copied) != words(stands)
 
 
@@ -8097,8 +8114,8 @@ def _near_kept(fits):
 
 
 def _near_otherwise(parts, order):
-    """The closest to the asker's case who rules the opposite of one of those who open the answer, on that very case, by each one's own verdict; None when
-    both sides already open it or nobody does. A count of hands missed a lone scholar on the other side in half the questions where there was one."""
+    """The closest to the asker's case who rules the opposite of one of those who open the answer, on that very case, by each one's own verdict, or who of
+    the three does so alone as the last of them; None when both sides open it anyway or nobody does. A count of hands missed a lone scholar on the other side in half the questions where there was one."""
     sides = ({"allowed", "disliked"}, {"forbidden"}), ({"must"}, {"needn't"}), ({"valid"}, {"invalid"})
     rules = lambda i, side: parts[i]["fit"] == 3 and parts[i].get("verdict") in side
     for pair in sides:
@@ -8106,6 +8123,10 @@ def _near_otherwise(parts, order):
             if any(rules(i, one) for i in order[:3]) and not any(rules(i, other) for i in order[:3]):
                 if (found := next((i for i in order[3:] if rules(i, other)), None)) is not None:
                     return found
+    for pair in sides:  # the third who opens it may be the only one on his side: a short opening keeps him
+        for one, other in (pair, pair[::-1]):
+            if len(order) > 2 and rules(order[2], one) and not any(rules(i, one) for i in order[:2]) and any(rules(i, other) for i in order[:2]):
+                return order[2]
     return None
 
 
@@ -8124,11 +8145,11 @@ def _near_opening(shorts, order, differs):
     first = [i for i in order if i in said][:3]
     if differs in said and differs not in first:
         first = first[:2] + [differs]
-    if len(re.sub(r"\[\d+\]", "", " ".join(said[i] for i in first)).split()) > NEAR_OPENING:
-        said = {i: x[:cut.start()].rstrip(" ;؛,،") if (cut := _NEAR_ELSEWHERE.search(x)) and cut.start() else x for i, x in said.items()}
     words = lambda: len(re.sub(r"\[\d+\]", "", " ".join(said[i] for i in first)).split())
-    while len(first) > 2 and words() > NEAR_OPENING + 20:  # two are enough then: the closest, and the other side where there is one; all have their parts below
+    while len(first) > 2 and words() > NEAR_OPENING:  # two are enough then: the closest, and the other side where there is one; all have their parts below
         first.remove(next(i for i in reversed(first) if i != differs))
+    if words() > NEAR_OPENING + 20:  # last, since a condition can stand there
+        said = {i: x[:cut.start()].rstrip(" ;؛,،") if (cut := _NEAR_ELSEWHERE.search(x)) and cut.start() else x for i, x in said.items()}
     return [(i, _near_joined(said[i])) for i in first]
 
 
@@ -8164,11 +8185,13 @@ def _near_say(ctx, prompt, most=12000, model=None, then=""):
 
 def _near_warm(ctx, language):
     """Stores the cheap writer's instructions while the scholars' talks are still being read: its calls start together, too late to store them for one another. The cost."""
-    try:
-        return sum(_near_say(ctx, NEAR_WRITE_ONE.partition("\n\nQUESTION: ")[0].format(language=language), model=model)[1] for model in dict.fromkeys((NEAR_WRITER, NEAR_CHECKER)) if "/" in model)
-    except Exception as e:
-        print(f"agent near: instructions not stored: {type(e).__name__}: {str(e)[:200]}", flush=True)
-        return 0.0
+    usd = 0.0
+    for model in dict.fromkeys(m for m in (NEAR_WRITER, NEAR_CHECKER) if "/" in m):
+        try:
+            usd += _near_say(ctx, NEAR_WRITE_ONE.partition("\n\nQUESTION: ")[0].format(language=language), model=model)[1]
+        except Exception as e:
+            print(f"agent near: instructions not stored: {type(e).__name__}: {str(e)[:200]}", flush=True)
+    return usd
 
 
 def _near_pieces(text, many):
@@ -8191,6 +8214,8 @@ def _near_mended(text, card, arabic, got):
     p, numbers = got[0], card[3]
     links, requoted = [[int(n) for n in re.findall(r"\d+", x)] for x in re.findall(r"(?:\s*\[\d+\])+", p["position"])], False
     if len(told) < 6:  # right as it stands
+        if re.search(r"(?m)\|\s*(?:name|book|drop)\W*$", text.partition("CLAIMS")[2].partition("MISSING")[0]):
+            return None  # it found a fault, and didn't mend it
         if len(quote) < 6 or quote in p["said"]:
             return got
         told, requoted = re.sub(r"\s*\[\d+\]", "", p["position"]), True  # all but its quote, which proves something else
@@ -8265,14 +8290,16 @@ def _near_checked(ctx, q, card, language, arabic, got):
     """A second look at one scholar's finished part, as if somebody else had written it: (the part, mended where it has to be, and his opening sentence), usd."""
     p = got[0]
     part = "\n".join([re.sub(r"\s*\[\d+\]", "", p["position"]), "Quote: " + p["said"]] + ([] if arabic else ["Translation: " + p["meaning"]]))
-    text, usd, new = "", 0.0, got
-    for _ in range(2):  # a part isn't shown unread for one call that failed, or with a fault that was found in it
+    usd, new, text = 0.0, None, ""
+    for _ in range(2):  # a part isn't shown unread, nor with a fault that was found in it
         try:
             text, cost = _near_say(ctx, NEAR_WRITE_ONE.format(language=language, q=q, cards=card[2]), 4000, NEAR_CHECKER, "\n\n" + NEAR_CHECK.replace("{language}", language) + part)
             usd += cost
         except Exception as e:
+            if is_credit_error(e):
+                raise
             print(f"agent near: no second look: {type(e).__name__}: {str(e)[:200]}", flush=True)
-            text = ""
+            continue
         if re.search(r"(?m)^\W*MENDED\b", text) and (new := _near_mended(text, card, arabic, got)):
             break
     return (_near_heard(text, card, new) if new else (None, "")), usd
@@ -8362,6 +8389,9 @@ def _near_quotes(ctx, q, parts, language):
                 if line in on and words not in lines[line] and words in lines[on[line]]:
                     line = on[line]
                 size, (least, most, limit) = len(words.split()), NEAR_QUOTE
+                if ">>" in words.strip("> "):
+                    wrong[i] = "somebody else begins to speak in the middle of it (>>)"
+                    continue
                 if size <= 3 or size < .7 * len(cells[2].split()) or _panel_turned(cells[2], words, across(parts[i]).get(line, ""), arabic, next((lines[k] for k, x in on.items() if x == line), "")):
                     wrong[i] = "it wasn't copied word for word"
                     continue
@@ -8391,7 +8421,7 @@ def _near_said(p, arabic):
     if line in p["on"] and words not in p["lines"][line] and words in p["lines"][p["on"][line]]:
         line = p["on"][line]
     size, asked = len(words.split()), len(p["said"].split())
-    if line is not None and _panel_turned(p["said"], words, across.get(line, ""), arabic, next((p["lines"][k] for k, x in p["on"].items() if x == line), "")):
+    if line is not None and ">>" in words.strip("> ") or line is not None and _panel_turned(p["said"], words, across.get(line, ""), arabic, next((p["lines"][k] for k, x in p["on"].items() if x == line), "")):
         return None  # asked for afresh
     return (line, words, "-" if arabic else p["told"]) if NEAR_QUOTE[0] <= size <= NEAR_QUOTE[1] and .9 * asked <= size <= 1.1 * asked else None
 
@@ -8521,6 +8551,7 @@ def _near_answer(ctx, q, desk, timing):
     written = {h: p for parts, _, _ in done for h, p in parts.items()}
     lost = [who["name"] for h, who, _, _ in cards if h not in written]
     left = [who["name"] for h, who, _, _ in cards if h in written and not written[h]]
+    desk.thin = bool(lost)  # a scholar is missing because a call failed: this answer isn't kept for the next asker
     timing.append((f"{len(cards) if NEAR_WRITER else many} writers, {sum(map(bool, written.values()))} parts, ${sum(x[2] for x in done):.3f}, {sum(n for n, _ in calls)} tokens" + (f", {len(todo)} by Claude's main model" if NEAR_WRITER and todo else "")
                    + "".join(f", {what}: {', '.join(x)}" for what, x in (("not sure of", left), ("lost", lost), ("no place for", cut)) if x), time.monotonic() - t))
     parts, places = [], {}
@@ -9183,7 +9214,7 @@ def _agent_answer_stream(ctx, q, channels=None, mode=None, channel_names=None, s
         yield ("status", "reading")
         try:
             written, cost = _near_answer(ctx, q, desk, timing)
-            usd += cost
+            usd, stand_in = usd + cost, bool(written) and getattr(desk, "thin", False)
         except Exception as e:
             if is_credit_error(e):
                 raise

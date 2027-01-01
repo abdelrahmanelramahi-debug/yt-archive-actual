@@ -126,14 +126,15 @@ class Near(unittest.TestCase):
         side = lambda *x: [{"fit": f, "verdict": v} for f, v in x]
         for rules, differs in ((((3, "forbidden"), (3, "forbidden"), (3, "depends"), (2, "allowed"), (3, "disliked")), 4),  # only who rules on the very case counts
                                (((3, "must"), (3, "needn't"), (3, "must"), (3, "needn't")), None), (((3, "must"), (3, "allowed"), (3, "must"), (3, "allowed")), None),
-                               (((3, "steps"), (3, ""), (1, "valid"), (3, "invalid")), None)):
+                               (((3, "steps"), (3, ""), (1, "valid"), (3, "invalid")), None),
+                               (((3, "valid"), (3, "valid"), (3, "invalid")), 2), (((3, "valid"), (3, "invalid"), (3, "valid")), None)):  # the third alone on his side stays when the opening is cut short
             self.assertEqual(app._near_otherwise(side(*rules), list(range(len(rules)))), differs, rules)
         said = [(0, "a."), (1, "b."), (2, "c."), (4, "e."), (0, "a again")]
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], None), [(2, "c."), (1, "b."), (0, "a.")])
         for fits, kept in (((3, 2, 1, 2, 3), [0, 1, 3, 4]), ((3, 1, 1, 2), [0, 1, 2, 3]), ((3, 1, 1, 1, 2, 2), [0, 1, 4, 5]), ((2, *[3] * 16, 1), list(range(1, 17))), ((2, 2, *[3] * 15), [0, *range(2, 17)])):
             self.assertEqual(app._near_kept(list(fits)), kept)
         self.assertIn("elsewhere", app._near_opening([(0, "Dr. One says it is allowed. [3] Elsewhere he says it is disliked. [4]")], [0], None)[0][1])
-        cut = app._near_opening([(0, "Dr. One says it is allowed. [3] Elsewhere he says " + "word " * 90 + ". [4]"), (1, "Dr. Two says it is not. [5]")], [0, 1], None)
+        cut = app._near_opening([(0, "Dr. One says it is allowed. [3] Elsewhere he says " + "word " * 110 + ". [4]"), (1, "Dr. Two says it is not. [5]")], [0, 1], None)
         self.assertEqual(cut, [(0, "Dr. One says it is allowed. [3]"), (1, "Dr. Two says it is not. [5]")])
         two = app._near_opening([(0, "Dr. Two: If he was able, his heirs pay. Do yours first.")], [0], None)[0][1]
         self.assertEqual((two, app._own_voice(two)), ("Dr. Two: If he was able, his heirs pay; do yours first.", False))
@@ -355,13 +356,27 @@ class Near(unittest.TestCase):
         with mock.patch.object(app, "_near_say", side_effect=[TimeoutError(), (reply.format("Of travel, he says it is valid there.", "-", "-", "5", "-", "-"), .01)]):  # asked once more
             self.assertIn("valid there", app._near_checked(self.ctx, "q", card, "English", False, got)[0][0]["position"])
         with mock.patch.object(app, "_near_say", side_effect=TimeoutError()):
-            self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), (got, 0.0))
+            self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), ((None, ""), 0.0))  # never read a second time: not shown
+        for blank in ("", "CLAIMS\n5 | it is valid | a flat | his | drop\nMISSING -\nMENDED -\nQUOTE -"):  # nothing said, or a fault named and not mended
+            with mock.patch.object(app, "_near_say", return_value=(blank, .01)):
+                self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), ((None, ""), .02))
+
+    def test_a_quote_has_one_voice(self):
+        part = lambda line, said: {"said": said, "told": "a translation of it", "n": 1, "on": {}, "lines": {1: line}}
+        said = "the book may be kept for two weeks by a member"
+        self.assertEqual(app._near_said(part(f"he says >> {said} >> thank you", said), False)[1], said)
+        self.assertIsNone(app._near_said(part("the book may be kept >> for two weeks by a member", said), False))
+        self.assertIsNone(app._near_said(part("the book may be kept >> for two weeks by a member", "the book may be kept >> for two weeks by a member"), False))
 
     def test_a_word_that_stands_otherwise_in_the_captions(self):
         line = "يجوز للزائر ان يستعير اكثر من ثلاثة كتب في الاسبوع ، إلا المخطوطات"
         turned = lambda copied, stands: app._panel_turned(copied, stands, line, True)
         self.assertFalse(turned("يجوز للزائر أن يستعير أكثر من", "يجوز للزائر ان يستعير اكثر من"))  # only spelled otherwise
         self.assertTrue(turned("يستعير أكثر من خمسة كتب", "يستعير اكثر من ثلاثة كتب"))
+        for a, b in (("100 درهم", "1000 درهم"), ("١٠٠ درهم", "١٥٠ درهم"), ("ثلاثة أيام", "ثلاثين يوما"), ("ثلاثة أيام", "ثلاثة عشر يوما"), ("10% of it", "10 of it"), ("three books", "thirty books")):
+            self.assertTrue(app._panel_other(a, b), (a, b))
+        for a, b in (("وثلاثة أيام", "ثلاثه ايام"), ("1,000 درهم", "1000 درهم"), ("أربعة أشهر وعشرا", "اربعه اشهر وعشرا")):
+            self.assertFalse(app._panel_other(a, b), (a, b))
         self.assertTrue(turned("يستعير أقل من ثلاثة كتب", "يستعير اكثر من ثلاثة كتب"))
         self.assertTrue(turned("يستعير اكثر من ثلاثة كتب في الاسبوع", "يستعير اكثر من ثلاثة كتب في الاسبوع"))  # the exception after it is left out
 
