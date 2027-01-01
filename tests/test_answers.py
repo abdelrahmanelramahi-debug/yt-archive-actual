@@ -113,6 +113,11 @@ class Near(unittest.TestCase):
             self.assertEqual(app.re.findall(r"(?m)^## (.*)", self.answer(pick(bad))[0]), ["Sheikh One", "Sheikh Two", "Sheikh Three"], bad)
         self.assertEqual(app._near_vote([([2, 0, 1], {0}), ([2, 1, 0], {1}), ([0, 2, 1], {2, 1})], [0, 1, 2]), ([2, 0, 1], 0))  # the third began from the other side
         self.assertEqual(app._near_vote([([2, 0, 1], {0}), ([2, 1, 0], set())], [0, 1, 2])[1], None)
+        side = lambda *x: [{"fit": f, "verdict": v} for f, v in x]
+        for rules, differs in ((((3, "forbidden"), (3, "forbidden"), (3, "depends"), (2, "allowed"), (3, "disliked")), 4),  # only who rules on the very case counts
+                               (((3, "must"), (3, "needn't"), (3, "must"), (3, "needn't")), None), (((3, "must"), (3, "allowed"), (3, "must"), (3, "allowed")), None),
+                               (((3, "steps"), (3, ""), (1, "valid"), (3, "invalid")), None)):
+            self.assertEqual(app._near_otherwise(side(*rules), list(range(len(rules)))), differs, rules)
         said = [(0, "a."), (1, "b."), (2, "c."), (4, "e."), (0, "a again")]
         self.assertEqual(app._near_opening(said, [2, 3, 1, 0, 4], None), [(2, "c."), (1, "b."), (0, "a.")])
         two = app._near_opening([(0, "Dr. Two: If he was able, his heirs pay. Do yours first.")], [0], None)[0][1]
