@@ -17,6 +17,7 @@ import os
 import re
 import threading
 import time
+import unicodedata
 import uuid
 from contextlib import asynccontextmanager
 
@@ -157,12 +158,9 @@ class AskRequest(BaseModel):
     channel_names: dict[str, dict[str, str]] | None = None  # slug -> {en, ar} admin name overrides
 
 
-# Answer cache: the same question (same words, channels and depth) asked again is served from the
-# saved answer - instant and free. Matching is EXACT after light normalisation (case, punctuation, spacing,
-# Arabic harakat and letter forms), never "similar": a reworded question can mean something different, so
-# it gets its own answer. Every entry is tied to the data + code version, so a publish or a code change
-# starts the cache afresh; entries also expire after CACHE_TTL. It lives on the volume (output/), which
-# the entrypoint keeps across restarts (it only clears channel folders).
+# Reuse answers only for the same question and search settings. Signs, numbers and harakat count, since they can turn
+# a question round (<80 km and >80 km, 1/2 and 1.2); only spacing, capitals and the sign at the very end don't.
+# A code or data change starts the cache afresh. Entries on the persistent volume expire after CACHE_TTL.
 CACHE_PATH = brain.OUTPUT / "answer_cache.db"
 CACHE_TTL = 30 * 24 * 3600
 _CACHE = {"ver": None}
@@ -193,7 +191,7 @@ def _cache_version(ctx):
 
 
 def _norm_question(q):
-    return " ".join(brain._quote_words(q))
+    return re.sub(r"[\s?؟.!]+$", "", unicodedata.normalize("NFC", " ".join(q.split()))).lower()
 
 
 def _cache_key(req, q):

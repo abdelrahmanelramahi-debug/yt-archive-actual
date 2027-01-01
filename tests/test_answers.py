@@ -52,6 +52,16 @@ class Near(unittest.TestCase):
         self.vec.start()
         self.addCleanup(self.vec.stop)
 
+    def test_an_opening_sentence_names_its_scholar(self):
+        for said, name, shown in (
+            ("He says it is allowed.", "Shaykh Salih al-Fawzan", "Shaykh Salih al-Fawzan says it is allowed."),
+            ("يقول إنه جائز.", "الشيخ صالح الفوزان", "الشيخ صالح الفوزان: يقول إنه جائز."),
+            ("يقول الشيخ ابن باز: يجوز.", "الشيخ ابن باز", "يقول الشيخ ابن باز: يجوز."),
+            ("Of a debt, Shaykh al-Fawzan says it is due.", "Shaykh Salih al-Fawzan", "Of a debt, Shaykh al-Fawzan says it is due."),
+            ("He who forgets makes it up.", "Shaykh Salih al-Fawzan", "He who forgets makes it up."),
+        ):
+            self.assertEqual(app._near_named(said, name), shown)
+
     def picks(self, reply):
         create = mock.Mock(side_effect=lambda **k: mock.Mock(content=[mock.Mock(type="text", text=reply(k["messages"][0]["content"]) if callable(reply) else reply)], usage=None))
         self.ctx["anth"] = mock.Mock()
