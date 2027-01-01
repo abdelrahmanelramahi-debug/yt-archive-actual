@@ -305,14 +305,21 @@ class Near(unittest.TestCase):
             part, short = look("He says it is valid. Elsewhere, he says it is better not to.", "-", "-", pieces, "-", "-")
             self.assertEqual((part["position"], short), tuple(f"{who}{links[0]} Elsewhere, he says it is better not to.{links[1]}" for who in ("He says it is valid.", "Sheikh A says it is valid.")), pieces)
         self.assertEqual(look("He says it is valid, but better not.", "-", "-", "5, 12", "-", "-")[0]["position"], "He says it is valid, but better not. [5] [12]")
-        far = {**numbers, **{n: ({"video_id": "a"}, f"piece {n}") for n in (20, 21, 22, 23, 24, 30, 40)}}  # a ruling told over several minutes has a link to each
-        heard = lambda tells, position="He says it is valid. [22] Elsewhere, he says no. [12]": app._near_heard(f"TELLS {tells}\nCASE", (*card[:3], far), ({"position": position}, "S" + position))
-        self.assertEqual(heard("20-24, 30")[0]["position"], "He says it is valid. [22] [20] [30] Elsewhere, he says no. [12]")
-        self.assertEqual(heard("20–23، 30")[1], "SHe says it is valid. [22] [20] [30] Elsewhere, he says no. [12]")
-        self.assertEqual(heard("30\nMENDED -\nQUOTE -")[0]["position"], "He says it is valid. [22] [30] Elsewhere, he says no. [12]")
-        self.assertIn("valid. [22] Else", heard("30\nMENDED He says")[0]["position"])
-        for same in ("22-24", "21", "8", "12", "-"):
-            self.assertIn("valid. [22] Else", heard(same)[0]["position"], same)
+        text, quoted = "it is valid if he could not find water", reply.format("-", "it is better not to", "N", "-", "-", "-")  # right as it stands, but its quote proves something else
+        with mock.patch.object(app, "_near_say", return_value=(quoted, .01)):
+            part, short = app._near_checked(self.ctx, "q", card, "English", False, got)[0]
+        self.assertEqual((part["position"], part["said"], part["meaning"], short), ("Of travel, he says it is valid. [12] [5]", "it is better not to", "N", "Of travel, Sheikh A says it is valid. [12] [5]"))
+        for kept in (text, "if he could not find", "words that stand in none of them"):
+            self.assertEqual(look("-", kept, "N", "-", "-", "-"), got)
+        far = {**numbers, **{n: ({"video_id": "a"}, f"piece{n} says so{n} indeed{n}") for n in range(20, 42)}}  # a ruling told over several minutes has a link to each
+        def heard(*claims, position="He says it is valid. [22] Elsewhere, he says no. [12]"):
+            rows = "".join(f"{n} | piece{at} says so{at} | a flat | his | {what}\n" for n, at, what in claims)
+            return app._near_heard(f"TELLS 22\nCLAIMS\n{rows}MISSING -\nMENDED -", (*card[:3], far), ({"position": position}, "S" + position))
+        self.assertEqual(heard((22, 22, "keep"), (30, 30, "keep"))[1], "SHe says it is valid. [22] [30] Elsewhere, he says no. [12]")
+        self.assertEqual(heard((28, 30, "name"))[0]["position"], "He says it is valid. [22] [30] Elsewhere, he says no. [12]")  # the piece his words stand in, not the one it names
+        self.assertEqual(heard((25, 25, "keep"), (30, 30, "drop"), (21, 21, "keep"))[0]["position"], "He says it is valid. [22] Elsewhere, he says no. [12]")
+        self.assertEqual(heard((26, 26, "keep"), (35, 35, "keep"), position="He says it is valid. [22] [24] [41]")[0]["position"], "He says it is valid. [22] [24] [35] [41]")
+        self.assertEqual(heard((99, 99, "keep"))[0]["position"], "He says it is valid. [22] Elsewhere, he says no. [12]")
         for unusable in (("It is valid.", "-", "-", "5"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5"), ("He says it is valid.", "-", "-", "99"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5, 99"), ("He says it is valid.", "-", "-", "-"), ("He says it is valid; he says nothing about a flat.", "-", "-", "5")):
             with mock.patch.object(app, "_near_say", return_value=(reply.format(*unusable, "-", "-"), .01)) as say:  # a fault was found, and never mended: he is left out
                 self.assertEqual((app._near_checked(self.ctx, "q", card, "English", False, got), say.call_count), (((None, ""), .02), 2), unusable)

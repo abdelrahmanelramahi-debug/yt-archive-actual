@@ -7704,7 +7704,8 @@ piece number | his words that decide it, copied, 3 to 12 | what he speaks of the
 MISSING what the part leaves out that someone in the visitor's case would do wrong without, two lines at most, in the same form, and only what would be "keep": said by him, as his own view or told as the book's, of that very act. What it needs to be allowed or to count; what ends it; whom it isn't for; that it is better not to. Most parts lack nothing: then "-"
 NEARER the numbers of pieces where he rules on a case clearly nearer to the visitor's than the one the part tells first, and what he rules there, in 15 words at most; or -
 MENDED "-" if every claim is keep and right as it stands, and MISSING and NEARER are "-". Else the part again with only that put right, in {language}: one sentence of 55 words at most with "he says" in it ("يقول" in Arabic), never a bare ruling, the nearer ruling first; and only where a claim of another place is worth it one more sentence, 35 words at most, that opens with "Elsewhere, of <his case there>, he says" or "وفي موضع آخر، في <المسألة>، يقول". A "name" claim is told with its case, a "book" one as the book's ("Explaining <the book>, he says ..."), an "idle" or "drop" one is left out. Every "keep" claim stays, in the same words. Never a sentence on what he doesn't say
-QUOTE "-" if MENDED is "-" or the part's quote still holds the words that decide the ruling told first; else his words for it, copied exactly from the pieces, 8 to 40 words
+PROVES what the part's first sentence rules first (the new first sentence, where there is one), in 2 to 6 words: then the words of the part's quote that say just that, copied, 2 to 8, or "no" where the quote doesn't say it. A reader who sees the quote alone must find that ruling in it: one that only says which view is stronger, tells the exception, the reason or what follows from it, or answers the second thing the sentence tells, doesn't
+QUOTE "-" if PROVES gives the words; where it says "no", his words for that ruling, copied exactly from the pieces, 8 to 40 words, from where he gives it himself
 TRANSLATION of that new quote into {language}, or -
 PIECES "-" if MENDED is "-"; else for each sentence of MENDED in turn, with ";" between the sentences, the number of the piece it rests on, and after it, with commas, those of up to three other pieces where he says a thing the sentence tells that isn't said there or right after it. Single numbers, each the piece where those words begin, like "12, 40; 57"
 FIT only with MENDED: 3 if its first sentence rules on the visitor's act in the visitor's circumstance, however he words it, 2 if on something else that tells the visitor what to do in theirs, 1 if the visitor is no wiser after it
@@ -8174,14 +8175,22 @@ def _near_mended(text, card, arabic, got):
     """A part with what the second look put right in it, as it was where that left it alone, or None where it asks for a change that can't be used."""
     field = lambda name: m[1].strip() if (m := re.search(rf"(?m)^\W*{name}\b[ :|]*(.*)", text)) else ""
     told, quote = field("MENDED").strip(' "“”'), field("QUOTE").strip(' "“”«»')
-    if len(told) < 6:
-        return got
-    p, numbers, starts = got[0], card[3], [0, *(m.start() for m in _NEAR_ELSEWHERE.finditer(told) if m.start())]
+    p, numbers = got[0], card[3]
+    links, requoted = [[int(n) for n in re.findall(r"\d+", x)] for x in re.findall(r"(?:\s*\[\d+\])+", p["position"])], False
+    if len(told) < 6:  # right as it stands
+        if len(quote) < 6 or quote in p["said"]:
+            return got
+        told, requoted = re.sub(r"\s*\[\d+\]", "", p["position"]), True  # all but its quote, which proves something else
+    starts = [0, *(m.start() for m in _NEAR_ELSEWHERE.finditer(told) if m.start())]
     first, *more = [told[i:j].strip(" ,،;؛") for i, j in zip(starts, [*starts[1:], len(told)])]
-    pieces = _near_pieces(field("PIECES"), 1 + len(more))
+    pieces = (links if len(links) == 1 + len(more) else None) if requoted else _near_pieces(field("PIECES"), 1 + len(more))
     if not pieces or any(g[0] not in numbers for g in pieces) or _NEAR_SILENT.search(told):
-        return None  # what can't be heard anywhere isn't shown
+        return got if requoted else None  # what can't be heard anywhere isn't shown
     words, at = set((quote if len(quote) > 5 else p["said"]).split()), pieces[0][0]
+    if requoted:  # wherever in his pieces it stands
+        at = max(numbers, key=lambda n: (len(words & set(numbers[n][1].split())), -abs(n - at)))
+        if len(words & set(numbers[at][1].split())) < min(4, len(words)):
+            return got
     if len(quote) < 6 and not any(len(words & set(numbers[n][1].split())) >= min(5, len(words)) for n in range(at - 2, at + 3) if n in numbers):
         at = p["quote"][0]  # its quote stays, and so does its place
     fit, verdict = re.search("[123]", field("FIT")), re.search("[a-z]", field("VERDICT"))
@@ -8189,28 +8198,53 @@ def _near_mended(text, card, arabic, got):
         f"NAME {p['name']}", f"PLACE {at - 2}-{at + 2}", f"FIT {fit[0] if fit else p['fit']}", f"SENTENCE {first}", "ELSEWHERE -",
         f"VERDICT {field('VERDICT') if verdict else p['verdict']}", f"QUOTE {quote if len(quote) > 5 else p['said']}", f"TRANSLATION {field('TRANSLATION') if len(quote) > 5 else p['meaning']}"]), card, arabic)
     if not new or not new[0]:
-        return None
+        return got if requoted else None
     links = lambda ns: "".join(f" [{n}]" for n in dict.fromkeys(ns) if n in numbers)
     rest = links([n for n in pieces[0] if abs(n - at) > 2][:4]) + "".join(f" {x}{links(ns[:3])}" for x, ns in zip(more, pieces[1:]))
     return {**new[0], "position": new[0]["position"] + rest}, new[1] + rest
 
 
+NEAR_HEARD = 4  # pieces that whoever opens a link surely hears, its own included: some forty seconds
+
+
+def _near_claims(text, numbers):
+    """What the second look found a part to tell, and where he says it: [(piece, his words)], without what it would leave out. The piece is the one his words
+    do stand in: it is sometimes named one or two off."""
+    out = []
+    for cells in ([x.strip(' "“”«»') for x in row.split("|")] for row in text.partition("CLAIMS")[2].partition("MISSING")[0].splitlines()):
+        n = [int(x) for x in re.findall(r"\d+", cells[0])]
+        if len(cells) < 5 or not n or re.search("idle|drop", cells[4]):
+            continue
+        words = set(cells[1].split())
+        held = {k: len(words & set(numbers[k][1].split())) for k in range(n[0] - 3, max(n[-1], n[0]) + 4) if k in numbers}
+        if held and max(held.values()) >= max(2, .5 * len(words)):
+            out.append((max(held, key=lambda k: (held[k], -abs(k - n[0]))), cells[1], "read" in cells[3]))
+    return out
+
+
 def _near_heard(text, card, got):
-    """The part with more links behind its first ruling, where the second look found that it's told over more than the minute its quote stands in."""
-    numbers, groups = card[3], re.search(r"(?m)^\W*TELLS\b(.*)", text)
-    first = re.search(r"(?:\s*\[\d+\])+", got[0]["position"])
-    if not groups or not first:
+    """The part with links to everything it tells: a ruling told over more than the minute its quote stands in was heard only in part."""
+    numbers, claims = card[3], _near_claims(text, card[3])
+    groups = [[int(n) for n in re.findall(r"\d+", m)] for m in re.findall(r"(?:\s*\[\d+\])+", got[0]["position"])]
+    if not groups or not all(n in numbers for g in groups for n in g):
         return got
-    have = [int(n) for n in re.findall(r"\d+", first[0])]
-    told = [n for a, b in re.findall(r"(\d+)(?:\s*[-–—]\s*(\d+))?", groups[1]) for n in range(int(a), min(int(b or a), int(a) + 60) + 1) if n in numbers]
-    if re.search(r"(?m)^\W*MENDED[^\w\n]*\w", text) and not any(abs(n - have[0]) < 3 for n in told):
-        return got  # it may have another ruling first now
-    video, new = numbers[have[0]][0]["video_id"], list(have)
-    for n in told:
-        if len(new) < 4 and numbers[n][0]["video_id"] == video and not any(c - 2 < n < c + 4 for c in new):
-            new.append(n)
-    links = "".join(f" [{n}]" for n in new)
-    put = lambda x: re.sub(r"(?:\s*\[\d+\])+", links, x, count=1)
+    video = lambda n: numbers[n][0]["video_id"]
+    told = [[] for _ in groups]
+    for n, _, _ in claims:
+        far, k = min((min((abs(n - x) for x in g if video(x) == video(n)), default=10**6), k) for k, g in enumerate(groups))
+        if far < 10**6:
+            told[k].append(n)
+    for k, g in enumerate(groups):
+        heard = lambda n, by: any(0 <= n - x < NEAR_HEARD and video(x) == video(n) for x in by)
+        new = [g[0]]
+        for n in sorted(told[k]):
+            if not heard(n, new) and n + 1 not in new:  # it opens a word or two late at most
+                new.append(next((x for x in g if heard(n, [x])), n))
+        new += [n for n in g if n not in new and not any(abs(n - x) < NEAR_HEARD for x in new)]
+        groups[k] = list(dict.fromkeys(new))[:5]
+    def put(x):
+        links = iter(groups)
+        return re.sub(r"(?:\s*\[\d+\])+", lambda m: "".join(f" [{n}]" for n in next(links)), x)
     return {**got[0], "position": put(got[0]["position"])}, put(got[1])
 
 
