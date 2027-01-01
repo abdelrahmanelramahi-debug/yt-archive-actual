@@ -132,6 +132,19 @@ class Near(unittest.TestCase):
         self.assertIn("(ruling) his prayer is valid", card)
         self.assertIn("] but he must cover next time", card)
 
+    def test_his_verdict_beside_the_book_s_rule_reaches_the_writer(self):
+        """Explaining a book, he told its conditions at length and said two minutes on which of them he holds."""
+        piece = lambda at, words, vid="aaaaaaaaaaa": ({"video_id": vid, "_at": at, "_seen": at == 5, "title": "شرح الكتاب", "channel": "Sheikh One"}, words)
+        pieces = [piece(1, "والراجح في مسألة أخرى بعيدة"), piece(5, "ويشترط في الخف أن يثبت بنفسه"), piece(6, "ثم كذلك أن يلبس على طهارة"), piece(6, "وأن يغطي محل الفرض"),
+                  piece(7, "وأما الشروط الأخرى"), piece(7, "ففيها خلاف والأظهر والعلم عند الله"), piece(7, "أنها لا تشترط"), piece(7, "ننتقل إلى المدة"),
+                  piece(6, "والصحيح من حديث عثمان", "bbbbbbbbbbb")]
+        kind = {1: "ruling", 2: ""}
+        app._near_verdicts(pieces, kind)
+        self.assertEqual(kind, {1: "ruling", 2: "", 4: "", 5: "verdict", 6: ""})
+        for words, is_one in (("وهذا القول ليس بصحيح", False), ("ثبت في الصحيح من حديث عثمان", False), ("الصحيح أن التسمية", True), ("ترجح مذهب الجمهور", True),
+                              ("the stronger opinion is", True), ("a stronger man", False)):
+            self.assertEqual(bool(app._NEAR_VERDICT.search(words)), is_one, words)
+
     def test_a_starred_scholar_comes_first(self):
         self.desk.prefer = ["three"]
         text, _ = self.answer()
