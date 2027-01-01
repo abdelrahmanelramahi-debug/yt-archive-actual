@@ -7702,9 +7702,16 @@ def _near_rows(ctx):
         return ctx["near_rows"]
 
 
+def _near_people(ctx, desk):
+    """{speaker: [(slug, rows)]} as in _near_rows, of the people and the channels this question may use."""
+    mine = {who: [x for x in rows if not desk.channels or x[0] in desk.channels] for who, rows in _near_rows(ctx).items() if who in desk.people}
+    return {who: rows for who, rows in mine.items() if rows}
+
+
 def _near_fits(ctx, q, desk):
-    """Whether a question can go this way: it isn't about certain people, nor limited to some channels, which may have no meaning index."""
-    if not ctx.get("meaning") or desk.speakers is not None or desk.channels:
+    """Whether a question can go this way: it isn't about certain people, nor limited to so few channels that there is hardly anyone to
+    choose from. Visitors' questions always come with a list, everything but the hidden channels: that alone is no reason."""
+    if not ctx.get("meaning") or desk.speakers is not None or (desk.channels and len(_near_people(ctx, desk)) < NEAR_SCHOLARS):
         return False
     if re.search(r"\b(?:sh(?:ei|ai|ay)kh?|dr|ibn|bin|according to)\b|الشيخ|الدكتور", q, re.I):  # a name can be spelled in many ways
         return False
@@ -7712,20 +7719,24 @@ def _near_fits(ctx, q, desk):
     return not any(len(k) > 4 and k in said for p in read_obj(SPEAKERS_PATH).get("speakers") or [] for k in map(_name_key, p.get("names") or []))
 
 
-def _near_find(ctx, q, desk):
+def _near_find(ctx, q, desk, steps=None):
     """The closest scholars, each with the pieces of his talks: [{id, name, person, pieces: [(line, words)]}].
     The minute before and after what the quick model reads comes along unread (`_seen` False): a ruling's "at the grave" or
-    "unless nobody prayed over him" can be the first words of the next minute, and the writer must have them."""
+    "unless nobody prayed over him" can be the first words of the next minute, and the writer must have them.
+    `steps`: a list that gets the seconds of each step, for the timing note."""
     import numpy as np
+    clock = [time.monotonic()]
     vec = _ar_query_vecs([q])
+    clock.append(time.monotonic())
     if vec is None:
         return []
-    score = {}
-    for slug, (mat, _, _) in ctx["meaning"].items():
+    rows, score = _near_people(ctx, desk), {}
+    for slug in {slug for x in rows.values() for slug, _ in x}:
+        mat = ctx["meaning"][slug][0]
         score[slug] = np.concatenate([mat[a:a + 16384].astype(np.float32) @ vec[0] for a in range(0, len(mat), 16384)])
-    rows = {who: x for who, x in _near_rows(ctx).items() if who in desk.people}
     best = {who: max(float(score[slug][at].max()) for slug, at in x) for who, x in rows.items()}
     order = sorted(best, key=lambda who: (who not in desk.prefer, -best[who]))[:NEAR_SCHOLARS]
+    clock.append(time.monotonic())
     cache, lock = {}, Lock()
 
     def video(slug, vid):
@@ -7771,7 +7782,11 @@ def _near_find(ctx, q, desk):
         return {"id": who, "name": lines[0]["channel"] if lines else "", "person": ctx["speakers"][who]["person"], "pieces": pieces}
 
     with ThreadPoolExecutor(max_workers=4) as ex:
-        return [x for x in ex.map(one, order) if x["pieces"]]
+        out = [x for x in ex.map(one, order) if x["pieces"]]
+    clock.append(time.monotonic())
+    if steps is not None:
+        steps += [b - a for a, b in zip(clock, clock[1:])]
+    return out
 
 
 def _near_pick(ctx, q, who):
@@ -8196,9 +8211,9 @@ def _near_linked(sentence, parts, line, first):
 
 def _near_answer(ctx, q, desk, timing):
     """The whole answer this way: (its text, usd), the text "" when too few scholars rule on the question or something is missing."""
-    t = time.monotonic()
-    people = _near_find(ctx, q, desk)
-    timing.append((f"closest in meaning, {len(people)} scholars", time.monotonic() - t))
+    t, steps = time.monotonic(), []
+    people = _near_find(ctx, q, desk, steps)
+    timing.append((f"closest in meaning, {len(people)} scholars" + (" (Google {:.1f}, ranking {:.1f}, reading the talks {:.1f})".format(*steps) if steps else ""), time.monotonic() - t))
     if len(people) < PANEL_MIN:
         return "", 0.0
     t, arabic = time.monotonic(), _agent_language(ctx, q) == "Arabic"
