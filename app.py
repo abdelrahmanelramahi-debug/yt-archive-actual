@@ -6864,10 +6864,12 @@ def _panel_place(words, n, texts):
     lines = [i for i in ([n] if n in texts else []) + [i for i in texts if i != n]]
     if not want:
         return None, ""
-    # "100" doesn't stand in "1000", "1/2" or "100.5"
-    whole = re.compile((r"(?<!\d)(?<!\d[.,/٫٬])" if want[0].isdigit() else "") + re.escape(want)
-                       + (r"(?![.,/٫٬]?\d)(?!\s?[%٪])" if want[-1].isdigit() else ""))
-    at = next((i for i in lines if whole.search(texts[i])), None)
+    # "100" doesn't stand in "1000", "1/2", "100.5" or "100 %", nor "three" in "thirteen" (ثلاثة عشر)
+    units = r"(?:أحد|إحدى|اثنا|اثني|اثنتا|ثلاثة?|أربعة?|خمسة?|ستة?|سبعة?|ثمانية?|ثماني|تسعة?)"
+    whole = lambda x, line: re.search((r"(?<!\d)(?<!\d[.,/٫٬])(?<!\d / )" if x[0].isdigit() else "") + re.escape(x)
+                                      + (r"(?![.,٫٬]?\d)(?!\s?/\s?\d)(?!\s?[%٪])" if x[-1].isdigit() else
+                                         r"(?!\s?عشرة?(?!\w))" if re.search(rf"(?<!\w)[وبف]?{units}$", x) else ""), line)
+    at = next((i for i in lines if whole(want, texts[i])), None)
     if at:
         return at, want
     a = want.split()
@@ -6876,12 +6878,13 @@ def _panel_place(words, n, texts):
         same = [m for m in SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks() if m.size > 1]
         if same and sum(m.size for m in same) >= 0.7 * len(a):
             span = b[same[0].b:same[-1].b + same[-1].size]
-            if len(span) <= 1.4 * len(a):
+            if len(span) <= 1.4 * len(a) and whole(" ".join(span), texts[i]):
                 return i, " ".join(span)
     # a quote that runs over into the next line: the longest run of its words that stands in one line
     size, i, at = max((m.size, i, m.b) for i in lines
                       for m in [SequenceMatcher(None, a, texts[i].split(), autojunk=False).find_longest_match(0, len(a), 0, len(texts[i].split()))])
-    return (i, " ".join(texts[i].split()[at:at + size])) if size >= 8 else (None, "")
+    span = " ".join(texts[i].split()[at:at + size])
+    return (i, span) if size >= 8 and whole(span, texts[i]) else (None, "")
 
 
 # Only where the speaker or the captions are the subject: "if he does not mention Allah's name" is a ruling.
