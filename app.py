@@ -7641,10 +7641,9 @@ PLACE a-b (the first of PLACES; the numbers of those pieces, the condition and t
 WHOSE his own | the book's | another's | a caller's. In a lesson on a book, what he explains is the book's, unless he says there that it is his view or the correct one ("الصحيح", "الراجح", "الأظهر"), or answers a questioner with it. Look past the ruling: if he goes on to reject it or to prefer another, his ruling is the one he prefers. Where he sets out two views there and takes neither, the sentence gives both, as views he reports.
 FIT 3 if he rules on the visitor's act in the visitor's circumstance, however he words it, 2 if on something else that tells the visitor what to do in theirs, 1 only if the visitor is no wiser on what they asked after it. TURNS has no part in this: his ruling on one of the cases the question could mean is 3, or 2, never 1
 NAMED the words in those pieces that say what he is ruling on, copied as they stand, 5 to 25 words: the question put to him, if anyone puts one there; only where nobody does, his own words or the book's that name the case. What narrows it is copied with it (of which people, from when, in what state, by what kind of deal)
-CASE what NAMED says, all that narrows it included: what he rules on there and for whom, 3 to 15 words in {language}, as he and his questioner name it, with what narrows it (a traveller, someone who did not know, a debt not yet due). A word of his that can mean two things is put the way his answer shows he means it, and never with the visitor's own word unless he means the same thing (his "house" is not their "flat", a ruler who leads the prayer is not any man who leads it); where he says "this" or "in this matter", what it points to in the discussion; the lesson's title counts (in a lesson on Ramadan: "a missed fast of Ramadan"); SAME only with FIT 3, and only if nothing the questioner adds there (he is already late, she has no children, he is ill) could be why he answers so
+CASE what NAMED says, all that narrows it included: what he rules on there and for whom, 3 to 15 words in {language}, as he and his questioner name it, with what narrows it (a traveller, someone who did not know, a debt not yet due); where he says "this" or "in this matter", what it points to in the discussion; the lesson's title counts (in a lesson on Ramadan: "a missed fast of Ramadan"); SAME only with FIT 3, and only if nothing the questioner adds there (he is already late, she has no children, he is ill) could be why he answers so
 TIES everything in that discussion that would change what someone does if they heard only the bare ruling, each in 2 to 10 words, up to six, with ";" between, an "if", "unless", "as long as" or "where there is" of his kept with what it belongs to: his conditions, limits and exceptions; what is still owed either way; which of two allowed things he calls better, correct, or not prescribed; what he says of the one at fault. "-" if there is nothing
-HOLDS gathered from ALL his places, not PLACE alone: what he says has to be so for that very act of the visitor's to be allowed or to count, before it, during it and after it; how long it lasts and what ends it; and what he says of one who is forced to it, who agrees to it or who needs it. Each as the number of the piece, ":" and 2 to 10 words, up to six, with ";" between. Go through the pieces once more for this alone. "-" if there is nothing
-MORE first whatever in HOLDS stands in another place than PLACE; then what he says in another of his places that would change what the visitor does if they heard only PLACE: on that same act, for someone like the visitor (that it is better not to, a condition or exception, whom it is not for, that he rules otherwise there); or on something in TURNS that PLACE leaves open, even where he says it of a like thing. Go through PLACES after the first, one by one: where one of them has something of TURNS that PLACE lacks (the same occasion, the same purpose, the same kind of thing), his ruling there always belongs here, with its case. Each as the number of the piece, his case there in 2 to 8 words as he and his questioner name it, ":" and what he rules in 2 to 12 words, up to three, with ";" between; where he gives it there as a school's or a book's, or as what follows for those who hold something, the case says so ("by the school's view"). Look through the other places for it before you write "-". Nothing from a place that has neither the act nor anything in TURNS, nothing that only repeats PLACE
+MORE what he says in another of his places that would change what the visitor does if they heard only PLACE: on that same act, for someone like the visitor (that it is better not to, a condition or exception, whom it is not for, that he rules otherwise there); or on something in TURNS that PLACE leaves open, even where he says it of a like thing. Go through PLACES after the first, one by one: where one of them has something of TURNS that PLACE lacks (the same occasion, the same purpose, the same kind of thing), his ruling there always belongs here, with its case. Each as the number of the piece, his case there in 2 to 8 words as he and his questioner name it, ":" and what he rules in 2 to 12 words, up to three, with ";" between; where he gives it there as a school's or a book's, or as what follows for those who hold something, the case says so ("by the school's view"). Look through the other places for it before you write "-". Nothing from a place that has neither the act nor anything in TURNS, nothing that only repeats PLACE
 SENTENCE in {language}, the ruling of PLACE alone, one sentence, 55 words at most, told as his: "He says ..." or "يقول ..." always stands in it, never a bare ruling:
 - with FIT 2 or 1, or where CASE isn't SAME and holds something the visitor didn't say, it opens with the whole CASE, narrow as it is: "Of a missed fast of Ramadan, he says ..."; with "Asked about ...", only where somebody asks him there
 - where WHOSE is the book's: "Explaining <the book, from the title, its name in {language}>, he says ..."; "Explaining the book he teaches" where the title names none. Never for a book of his own
@@ -7667,7 +7666,25 @@ Reply only DROP if WHOSE is another's or a caller's, if the deciding words are t
 QUESTION: {q}
 
 {cards}"""
+NEAR_CHECK = """Instead of writing that form: somebody else has already written this scholar's part, and you check it. It is below, after PART. Most parts are right; about one in eight leaves out or blurs something that would change what the visitor does. Find out which this is. Don't judge by how well it reads, only by the pieces.
+
+Reply with this form and nothing else, labels in English, in this order:
+TELLS which piece numbers the part's first ruling comes from
+CASE the words there that say what he rules on, and about whom, copied, 4 to 20 words | the part's own words for it, copied | same or other. Other if a reader of the part would think of another thing, person, occasion or time than he speaks of (he says it of what is past, of a ruler, of one who didn't know, of another kind of the thing), or would take it for the visitor's own case where it isn't
+LIMITS go through all the pieces, to the last. A line for each thing he says that someone in the visitor's case has to go by with that ruling: what it needs to be allowed or to count, before, during and after it; how long it holds and what ends it; whom it isn't for; what he says of one who is forced to it, needs it or has the other's consent; that it is better not to; that it is only the book's or the school's view. Each line: piece number | his words, copied, 3 to 12 | told, or missing. Eight lines at most, those that would change most first. "-" if there are none
+NEARER the numbers of pieces where he rules on a case clearly nearer to the visitor's than the one the part tells first, and what he rules there, in 15 words at most; or -
+UNSAID what the part says that no piece says, or that a piece says otherwise, copied from the part; or -
+MENDED "-" if CASE is same, no line that would change what the visitor does is missing, and NEARER and UNSAID are "-". Else the part again with only that put right, in {language}: one sentence of 60 words at most with "he says" in it ("يقول" in Arabic), never a bare ruling, the nearer ruling first; and only if needed one more sentence, 35 words at most, that opens with "Elsewhere, of <his case there>, he says" or "وفي موضع آخر، في <المسألة>، يقول". Nothing else of the part is changed or lost
+QUOTE "-" if MENDED is "-" or the part's quote still holds the words that decide the ruling told first; else his words for it, copied exactly from the pieces, 8 to 40 words
+TRANSLATION of that new quote into {language}, or -
+PIECES "-" if MENDED is "-"; else the number of the piece that MENDED's first sentence rests on, and after a comma that of its "Elsewhere" sentence if it has one
+FIT only with MENDED: 3 if its first sentence rules on the visitor's act in the visitor's circumstance, however he words it, 2 if on something else that tells the visitor what to do in theirs, 1 if the visitor is no wiser after it
+VERDICT only with MENDED: what it comes to for the visitor, one of these words alone: allowed | disliked | forbidden | must | needn't | valid | invalid | steps | depends | open
+
+PART
+"""
 NEAR_WRITER = "openai/gpt-6.1-terra"  # writes each scholar in a call of his own, at under half of Sonnet's price; what it can't put in the right form, or can't be reached for, Sonnet does. "" for Sonnet alone
+NEAR_CHECKER = "openai/gpt-6.1-terra"  # reads each finished part against the same pieces and mends it: a third of the slips were left on used-up questions, where more instructions to the writer only moved them about. "" for none
 NEAR_EFFORT = "low"
 NEAR_GATEWAY = "https://ai-gateway.vercel.sh/v1/chat/completions"  # for a model named "maker/model": other makers' models, through hosts that keep nothing of what they are sent
 NEAR_GATEWAY_PRICES = {"openai/gpt-6.1-terra": (1.0, 5.0), "openai/gpt-6-luna": (0.10, 0.50)}
@@ -8061,16 +8078,17 @@ def _near_opening(shorts, order, differs):
     return [(i, _near_joined(said[i])) for i in first]
 
 
-def _near_say(ctx, prompt, most=12000, model=None):
-    """The cheap writer's reply, or another cheap model's, "" when it was cut short, and its cost."""
+def _near_say(ctx, prompt, most=12000, model=None, then=""):
+    """The cheap writer's reply, or another cheap model's, "" when it was cut short, and its cost. then: what is asked about the same instructions and pieces, which are read from the store where the writer is the same model."""
     model = model or NEAR_WRITER
     if "/" not in model:
         msg = ctx["anth"].with_options(timeout=NEAR_TIMEOUT, max_retries=2).messages.create(
-            model=model, max_tokens=most, messages=[{"role": "user", "content": prompt}], extra_body={"output_config": {"effort": NEAR_EFFORT}})
+            model=model, max_tokens=most, messages=[{"role": "user", "content": prompt + then}], extra_body={"output_config": {"effort": NEAR_EFFORT}})
         text = "".join(getattr(b, "text", "") or "" for b in msg.content if getattr(b, "type", "") == "text")
         return (text if msg.stop_reason == "end_turn" else ""), claude_cost(model, msg.usage)
     fixed, mark, rest = prompt.partition("\n\nQUESTION: ")  # the instructions, the same for every scholar, are stored once and then read at a twentieth of the price
-    said = [{"type": "text", "text": fixed, "prompt_cache_breakpoint": {"mode": "explicit"}}] + ([{"type": "text", "text": mark + rest}] if mark else [])
+    stored = {"prompt_cache_breakpoint": {"mode": "explicit"}}
+    said = [{"type": "text", "text": fixed, **stored}] + ([{"type": "text", "text": mark + rest, **(stored if NEAR_CHECKER == NEAR_WRITER == model else {})}] if mark else []) + ([{"type": "text", "text": then}] if then else [])
     body = {"model": model, "max_tokens": most, "messages": [{"role": "user", "content": said}], "reasoning": {"effort": NEAR_EFFORT},
             "prompt_cache_options": {"mode": "explicit", **({} if mark else {"prewarm": True})}, "prompt_cache_key": "near-writer",
             "providerOptions": {"gateway": {"zeroDataRetention": True, "disallowPromptTraining": True}}}
@@ -8092,13 +8110,49 @@ def _near_say(ctx, prompt, most=12000, model=None):
 
 def _near_warm(ctx, language):
     """Stores the cheap writer's instructions while the scholars' talks are still being read: its calls start together, too late to store them for one another. The cost."""
-    if "/" not in NEAR_WRITER:
-        return 0.0
     try:
-        return _near_say(ctx, NEAR_WRITE_ONE.partition("\n\nQUESTION: ")[0].format(language=language))[1]
+        return sum(_near_say(ctx, NEAR_WRITE_ONE.partition("\n\nQUESTION: ")[0].format(language=language), model=model)[1] for model in dict.fromkeys((NEAR_WRITER, NEAR_CHECKER)) if "/" in model)
     except Exception as e:
         print(f"agent near: instructions not stored: {type(e).__name__}: {str(e)[:200]}", flush=True)
         return 0.0
+
+
+def _near_mended(text, card, arabic, got):
+    """A part with what the second look put right in it, or as it was where that left it alone or its reply can't be used."""
+    field = lambda name: m[1].strip() if (m := re.search(rf"(?m)^\W*{name}\b[ :|]*(.*)", text)) else ""
+    told, quote, pieces = field("MENDED").strip(' "“”'), field("QUOTE").strip(' "“”«»'), re.findall(r"\d+", field("PIECES"))
+    if len(told) < 6 or not pieces:
+        return got
+    p, numbers = got[0], card[3]
+    words, at = set((quote if len(quote) > 5 else p["said"]).split()), int(pieces[0])
+    if at not in numbers:
+        return got
+    if len(quote) < 6 and not any(len(words & set(numbers[n][1].split())) >= min(5, len(words)) for n in range(at - 2, at + 3) if n in numbers):
+        at = p["quote"][0]  # its quote stays, and so does its place
+    cut = _NEAR_ELSEWHERE.search(told)
+    first, more = (told[:cut.start()], told[cut.start():].strip(" ,،;؛")) if cut and cut.start() else (told, "")
+    if more and len(pieces) < 2:
+        return got  # a second ruling that can't be heard anywhere isn't shown
+    fit, verdict = re.search("[123]", field("FIT")), re.search("[a-z]", field("VERDICT"))
+    form = lambda first, more: _near_one("\n".join([
+        f"NAME {p['name']}", f"PLACE {at - 2}-{at + 2}", f"FIT {fit[0] if fit else p['fit']}", f"SENTENCE {first.strip()}", f"ELSEWHERE {pieces[1]} | - | same | {more}" if more else "ELSEWHERE -",
+        f"VERDICT {field('VERDICT') if verdict else p['verdict']}", f"QUOTE {quote if len(quote) > 5 else p['said']}", f"TRANSLATION {field('TRANSLATION') if len(quote) > 5 else p['meaning']}"]), card, arabic)
+    new = form(first, more)
+    if more and new and new[0] and more.split()[-1] not in new[0]["position"]:
+        new = form(told, "") if abs(int(pieces[1]) - int(pieces[0])) < 3 else None  # both in one minute: one link opens them
+    return new if new and new[0] else got
+
+
+def _near_checked(ctx, q, card, language, arabic, got):
+    """A second look at one scholar's finished part, as if somebody else had written it: (the part, mended where it has to be, and his opening sentence), usd."""
+    p = got[0]
+    part = "\n".join([re.sub(r"\s*\[\d+\]", "", p["position"]), "Quote: " + p["said"]] + ([] if arabic else ["Translation: " + p["meaning"]]))
+    try:
+        text, usd = _near_say(ctx, NEAR_WRITE_ONE.format(language=language, q=q, cards=card[2]), 4000, NEAR_CHECKER, "\n\n" + NEAR_CHECK.replace("{language}", language) + part)
+    except Exception as e:
+        print(f"agent near: no second look: {type(e).__name__}: {str(e)[:200]}", flush=True)
+        return got, 0.0
+    return _near_mended(text, card, arabic, got), usd
 
 
 def _near_alone(ctx, q, card, language, arabic):
@@ -8116,6 +8170,9 @@ def _near_alone(ctx, q, card, language, arabic):
         usd += cost
         got = _near_one(text, card, arabic) if text else None
         if got and got[0]:
+            if NEAR_CHECKER:
+                got, cost = _near_checked(ctx, q, card, language, arabic, got)
+                usd += cost
             return {card[0]: got[0]}, [(card[0], got[1])], usd
         if got:
             best = {card[0]: None}

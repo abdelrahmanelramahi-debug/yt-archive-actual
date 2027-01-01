@@ -210,7 +210,7 @@ class Near(unittest.TestCase):
                 h, n = app.re.search(r"(?m)^## (\d+) \|", prompt)[1], app.re.search(r"\[(\d+)\] \(ruling\)", prompt)[1]
                 asked.append(h)
                 return (two[min(asked.count("2"), len(two)) - 1] if h == "2" and two else good).replace("{n}", n), .01
-            with mock.patch.object(app, "NEAR_WRITER", "quick"), mock.patch.object(app, "_near_say", side_effect=say):
+            with mock.patch.object(app, "NEAR_WRITER", "quick"), mock.patch.object(app, "NEAR_CHECKER", ""), mock.patch.object(app, "_near_say", side_effect=say):
                 return self.answer(self.mark)[0]
         text = answer()
         self.assertEqual((text.count("\n## "), sorted(asked), self.ask.call_count), (3, ["1", "2", "3"], 0))
@@ -243,6 +243,30 @@ class Near(unittest.TestCase):
         self.assertIsNone(app._near_said({**lines, "said": "it is valid ... could not find the sea or a well there at all"}, False))
         self.assertIsNone(app._near_said({**lines, "said": ""}, False))
 
+    def test_a_second_look_at_a_part(self):
+        numbers = {n: ({"video_id": v}, w) for n, v, w in ((4, "a", "he asks if it is valid"), (5, "a", "it is valid if he could not find water"), (8, "b", "it is valid and he is asked about a flat"), (12, "c", "it is better not to"))}
+        card = (1, {"person": True, "name": "Sheikh A"}, "## 1 | Sheikh A", numbers)
+        got = app._near_one("PLACE 4-5\nFIT 2\nSENTENCE Of travel, he says it is valid.\nVERDICT valid\nQUOTE it is valid if he could not find water\nTRANSLATION T", card, False)
+        reply = "TELLS 5\nLIMITS\n12 | better not to | missing\nMENDED {}\nQUOTE {}\nTRANSLATION {}\nPIECES {}\nFIT {}\nVERDICT {}"
+        def look(*fields):
+            with mock.patch.object(app, "_near_say", return_value=(reply.format(*fields), .01)) as say:
+                out, usd = app._near_checked(self.ctx, "q", card, "English", False, got)
+            self.assertEqual(usd, .01)
+            self.assertTrue(say.call_args[0][4].endswith("PART\nOf travel, he says it is valid.\nQuote: it is valid if he could not find water\nTranslation: T"), say.call_args[0][4][-200:])
+            return out
+        self.assertEqual(look("-", "-", "-", "-", "-", "-"), got)
+        part, short = look("Of travel, he says it is valid if he finds no water. Elsewhere, of travel, he says it is better not to.", "-", "-", "5, 12", "-", "-")
+        self.assertEqual((part["position"], part["said"], part["verdict"], part["fit"]), ("Of travel, he says it is valid if he finds no water. [5] Elsewhere, of travel, he says it is better not to. [12]", got[0]["said"], "valid", 2))
+        self.assertEqual(short, "Of travel, Sheikh A says it is valid if he finds no water. [5] Elsewhere, of travel, he says it is better not to. [12]")
+        part, _ = look("Asked about a flat, he says it is valid.", "it is valid and he is asked about a flat", "N", "8", "3", "allowed")  # a nearer ruling, with its own words
+        self.assertEqual((part["position"], part["said"], part["meaning"], part["quote"], part["fit"], part["verdict"]), ("Asked about a flat, he says it is valid. [8]", "it is valid and he is asked about a flat", "N", [8], 3, "allowed"))
+        part, _ = look("He says it is valid. Elsewhere, he says it is better not to.", "-", "-", "5, 5", "-", "-")
+        self.assertEqual(part["position"], "He says it is valid. Elsewhere, he says it is better not to. [5]")
+        for unusable in (("It is valid.", "-", "-", "5"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5"), ("He says it is valid.", "-", "-", "99"), ("He says it is valid. Elsewhere, he says no.", "-", "-", "5, 99"), ("He says it is valid.", "-", "-", "-")):
+            self.assertEqual(look(*unusable, "-", "-"), got, unusable)
+        with mock.patch.object(app, "_near_say", side_effect=TimeoutError()):
+            self.assertEqual(app._near_checked(self.ctx, "q", card, "English", False, got), (got, 0.0))
+
     def test_another_makers_writer(self):
         said = lambda text, end="stop": mock.MagicMock(**{"__enter__.return_value": io.BytesIO(app.json.dumps(
             {"usage": {"prompt_tokens": 1000, "completion_tokens": 200}, "choices": [{"finish_reason": end, "message": {"content": text}}]}).encode())})
@@ -259,6 +283,10 @@ class Near(unittest.TestCase):
             app._near_warm(self.ctx, "English")
             one, warm = [app.json.loads(c[0][0].data) for c in ask.call_args_list[-2:]]
             self.assertEqual([x["text"] for x in one["messages"][0]["content"]], ["the rules", "\n\nQUESTION: q"])
+            self.assertTrue(all("prompt_cache_breakpoint" in x for x in one["messages"][0]["content"]))  # the second look reads both from the store
+            ask.side_effect = [said("a")]
+            app._near_say(self.ctx, "the rules\n\nQUESTION: q", then="\n\ncheck it")
+            self.assertEqual(app.json.loads(ask.call_args[0][0].data)["messages"][0]["content"], one["messages"][0]["content"] + [{"type": "text", "text": "\n\ncheck it"}])
             self.assertTrue("prewarm" not in one["prompt_cache_options"] and warm["prompt_cache_options"]["prewarm"])
             self.assertTrue(app.NEAR_WRITE_ONE.format(language="English", q="q", cards="c").startswith(warm["messages"][0]["content"][0]["text"] + "\n\nQUESTION: q"))
 
