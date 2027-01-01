@@ -8625,6 +8625,7 @@ def _near_answer(ctx, q, desk, timing):
         quotes.update({rest[k]: x for k, x in found.items()})
         order, shorts, linked, more = opening.result()
     usd += cost + more
+    desk.thin = desk.thin or len(quotes) < len(parts) / 2  # the call failed, rather than one scholar's words
     for i, p in enumerate(parts):  # where no try held the ruling, none: the start of his lines may be another voice, or say something else
         p["n"], p["quote"], p["meaning"] = quotes.get(i) or (p["n"], "", "-")
     timing.append((f"quotes, {len(quotes)} of {len(parts)} ${cost:.3f}, links for {sum(map(bool, linked.values()))} of {len(linked)} opening sentences ${more:.3f}", time.monotonic() - t))
