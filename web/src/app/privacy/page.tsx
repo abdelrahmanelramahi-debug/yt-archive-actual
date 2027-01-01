@@ -37,6 +37,11 @@ export default function PrivacyPage() {
           come back. The limits reset each day; the daily numbers are kept. They say nothing about what you
           asked.
         </li>
+        <li>
+          <strong>How often questions repeat.</strong> For each question we also keep a short code, from which
+          its words can&rsquo;t be read, to count how often the same matter is asked again. It is kept without
+          your account or the time.
+        </li>
       </ul>
       <p>
         We do not use tracking cookies or third-party advertising, and we do not build advertising profiles.
