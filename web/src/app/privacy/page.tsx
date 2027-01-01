@@ -38,9 +38,9 @@ export default function PrivacyPage() {
           asked.
         </li>
         <li>
-          <strong>How often questions repeat.</strong> For each question we also keep a short code, from which
-          its words can&rsquo;t be read, to count how often the same matter is asked again. It is kept without
-          your account or the time.
+          <strong>How often questions repeat.</strong> For each question we also keep a short code that holds none of
+          its words, to count how often the same matter is asked again. It is kept without your account or the
+          time, so we can&rsquo;t tell which one is yours.
         </li>
       </ul>
       <p>

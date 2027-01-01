@@ -241,9 +241,10 @@ def _cache_put(ctx, req, q, answer, sources, coverage, relevant=None):
 
 
 # How often do visitors ask what somebody has asked before? Saving checked answers is only worth it if they often do.
-# For each question only a fingerprint is kept: 256 yes/no signs of its vector, from which the words can't be read, with no
-# account, no time and no order. Beside them stand totals: how near each new question came to the nearest earlier one.
-# Admins' own questions are left out.
+# For each question only a fingerprint is kept: 256 yes/no signs of its vector, which hold no words, with no account, no time
+# and no order. (Whoever has the file could still check a guess: was something like this ever asked?) Beside them stand
+# totals: how near each new question came to the nearest earlier one. Admins' own questions are left out. One person asking
+# twice counts as a repeat, so the totals are an upper limit.
 REPEATS_PATH = brain.OUTPUT / "repeat_counts.db"
 _REPEATS_LOCK = threading.Lock()
 
@@ -255,7 +256,7 @@ def _fingerprint(vec):
 
 
 def _count_repeat(q):
-    """Adds one question to the totals and prints them. Returns how many of the 256 signs differ from the nearest
+    """Adds one question to the totals, and prints them now and then. Returns how many of the 256 signs differ from the nearest
     earlier question's (0 = the same words), or None for the first one or on any trouble."""
     import random
     import sqlite3
@@ -277,7 +278,9 @@ def _count_repeat(q):
                 totals = dict(con.execute("SELECT signs, n FROM totals ORDER BY signs"))
             finally:
                 con.close()
-        print(f"[repeats] asked {sum(totals.values())}; signs differing from the nearest earlier question: {totals}", flush=True)
+        asked = sum(totals.values())
+        if asked % 10 == 0:  # the log stamps the time, so a line for every question would show when each was asked and how near it came
+            print(f"[repeats] asked {asked}; signs differing from the nearest earlier question: {totals}", flush=True)
         return near
     except Exception as e:
         print(f"[repeats] not counted: {type(e).__name__}", flush=True)
@@ -303,6 +306,7 @@ def _run_job(job, ctx, q, req):
             job["events"].append(_sse(event, data))
             job["cond"].notify_all()
 
+    answered = False
     try:
         hit = _cache_get(ctx, req, q)
         if hit:  # asked before with the same data: replay the saved answer, no Claude call
@@ -312,6 +316,7 @@ def _run_job(job, ctx, q, req):
                 put("source", s)
             put("done", {"coverage": hit["coverage"], "cost_usd": 0.0, "cached": True,
                          "relevant": hit.get("relevant") or []})
+            answered = True
             return
         text, sources = [], []
         for kind, payload in brain.answer_question_stream(ctx, q, channels=req.channels, mode=req.mode, channel_names=req.channel_names,
@@ -328,7 +333,9 @@ def _run_job(job, ctx, q, req):
                 put("source", payload)
             elif kind == "empty":
                 put("empty", {})
+                answered = True
             elif kind == "done":
+                answered = True
                 brain.add_spend("claude", payload["usd"], "web question")
                 put("done", {"coverage": payload["coverage"], "cost_usd": round(payload["usd"], 4),
                              "relevant": payload.get("relevant") or [],
@@ -342,8 +349,8 @@ def _run_job(job, ctx, q, req):
         with job["cond"]:
             job["done"] = True
             job["cond"].notify_all()
-    if job.get("count"):  # after the answer, so nobody waits for it
-        _count_repeat(q)
+        if job.get("count") and answered:  # after the answer, so nobody waits for it; one that failed is asked again, which is no repeat
+            _count_repeat(q)
 
 
 def _start_job(ctx, q, req, uid, count=False):

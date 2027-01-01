@@ -292,6 +292,13 @@ class RepeatCounter(unittest.TestCase):
                         break
                     time.sleep(0.02)
                 self.assertEqual(count.called, flag)
+        saved = {"answer": "a", "sources": [], "coverage": {}}
+        for hit, stream, counted in ((saved, None, True), (None, lambda *a, **k: 1 / 0, False)):  # from the cache: a repeat; failed: not one
+            with mock.patch.object(server, "_cache_get", lambda *a: hit), mock.patch.object(server.brain, "answer_question_stream", stream), \
+                    mock.patch.object(server, "_count_repeat") as count:
+                job = {"id": "j", "events": [], "done": False, "cond": server.threading.Condition(), "count": True}
+                server._run_job(job, {}, "q?", server.AskRequest(question="q?"))
+                self.assertEqual(count.called, counted)
         with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "k"}), \
                 mock.patch.object(server.brain, "_ar_query_vecs", lambda qs: None):
             self.assertIsNone(server._count_repeat("anything"))
