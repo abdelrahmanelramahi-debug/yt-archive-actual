@@ -127,6 +127,9 @@ class Near(unittest.TestCase):
         self.assertEqual(cut, [(0, "Dr. One says it is allowed. [3]"), (1, "Dr. Two says it is not. [5]")])
         two = app._near_opening([(0, "Dr. Two: If he was able, his heirs pay. Do yours first.")], [0], None)[0][1]
         self.assertEqual((two, app._own_voice(two)), ("Dr. Two: If he was able, his heirs pay; do yours first.", False))
+        long = [(i, f"Dr. {i} says " + "word " * 40 + f"[{i}]") for i in range(4)]
+        self.assertEqual([i for i, _ in app._near_opening(long, [0, 1, 2, 3], None)], [0, 1])
+        self.assertEqual([i for i, _ in app._near_opening(long, [0, 1, 2, 3], 3)], [0, 3])
         self.assertEqual(app._near_named("He says it is allowed.", "Shaykh Salih al-Fawzan"), "Shaykh Salih al-Fawzan says it is allowed.")
         for said_by in ("Salih al-Fawzan: it is allowed.", "Of a debt, Shaykh al-Fawzan says it is due."):
             self.assertEqual(app._near_named(said_by, "Shaykh Salih al-Fawzan"), said_by)

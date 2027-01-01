@@ -8099,6 +8099,9 @@ def _near_opening(shorts, order, differs):
         first = first[:2] + [differs]
     if len(re.sub(r"\[\d+\]", "", " ".join(said[i] for i in first)).split()) > NEAR_OPENING:
         said = {i: x[:cut.start()].rstrip(" ;؛,،") if (cut := _NEAR_ELSEWHERE.search(x)) and cut.start() else x for i, x in said.items()}
+    words = lambda: len(re.sub(r"\[\d+\]", "", " ".join(said[i] for i in first)).split())
+    while len(first) > 2 and words() > NEAR_OPENING + 20:  # two are enough then: the closest, and the other side where there is one; all have their parts below
+        first.remove(next(i for i in reversed(first) if i != differs))
     return [(i, _near_joined(said[i])) for i in first]
 
 
